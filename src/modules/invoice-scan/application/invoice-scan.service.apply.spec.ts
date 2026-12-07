@@ -439,9 +439,10 @@ describe('InvoiceScanService.apply', () => {
     scan.appliedTo.supplierId = supplierId;
     scan.lineDecisions[1]!.productId = new Types.ObjectId();
     scan.lineDecisions[1]!.createProduct = false;
+    // Las dos mercancías completas (24 gaseosas y 10 arroces).
     deps.purchasing.get.mockResolvedValue({
       id: 'po1',
-      lines: [{ qtyReceived: 1 }],
+      lines: [{ qtyReceived: 24 }, { qtyReceived: 10 }],
     });
 
     await TenantContext.run(ctx, () => service.apply(scan.id, user));
@@ -466,6 +467,30 @@ describe('InvoiceScanService.apply', () => {
 
     expect(deps.purchasing.create).not.toHaveBeenCalled();
     expect(deps.purchasing.receive).toHaveBeenCalledTimes(1);
+  });
+
+  it('si entró una parte, el reintento recibe solo lo que faltó', async () => {
+    // Dos renglones de mercancía: el primero entró en el intento anterior y el
+    // segundo falló. Antes, con algo recibido, el reintento no recibía nada y
+    // el segundo se quedaba fuera del inventario para siempre.
+    scan.appliedTo.purchaseOrderId = new Types.ObjectId();
+    scan.appliedTo.supplierId = supplierId;
+    scan.lineDecisions[1]!.productId = new Types.ObjectId();
+    scan.lineDecisions[1]!.createProduct = false;
+    deps.purchasing.get.mockResolvedValue({
+      id: 'po1',
+      lines: [{ qtyReceived: 24 }, { qtyReceived: 0 }],
+    });
+
+    await TenantContext.run(ctx, () => service.apply(scan.id, user));
+
+    expect(deps.purchasing.receive).toHaveBeenCalledTimes(1);
+    const recepcion = deps.purchasing.receive.mock.calls[0]![1] as {
+      lines: { lineIndex: number; qty: number }[];
+    };
+    expect(recepcion.lines).toEqual([
+      expect.objectContaining({ lineIndex: 1, qty: 10 }),
+    ]);
   });
 
   it('un perecedero sin vencimiento frena la factura antes de crear nada', async () => {
