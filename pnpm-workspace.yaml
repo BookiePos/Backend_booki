@@ -16,3 +16,6 @@ overrides:
   baseline-browser-mapping: '>=2.11.0 <3'
   # Transitiva de @vercel/functions (oidc → cli-config): GHSA-mrhx-c7xc-m3w5.
   zod: '>=4.6.6 <5'
+  # Transitivas de @vercel/functions (cli-exec → execa) y @sentry/node (glob): gate de pnpm audit --prod.
+  'cross-spawn@>=7.0.0 <7.1.1': '>=7.1.1 <8'
+  'minimatch@>=11.0.0 <11.0.7': '>=11.0.7 <12'
