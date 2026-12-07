@@ -19,30 +19,21 @@ import {
   StockMovement,
   StockMovementDocument,
 } from '../infrastructure/schemas/stock-movement.schema';
-import { Product, ProductDocument } from '../infrastructure/schemas/product.schema';
+import {
+  Product,
+  ProductDocument,
+} from '../infrastructure/schemas/product.schema';
 import { ProductCategory } from '../infrastructure/schemas/product-category.schema';
 import { Sede } from '../../sedes/infrastructure/schemas/sede.schema';
 import { ProductsService } from './products.service';
 import { SedesService } from '../../sedes/application/sedes.service';
 import { StockEntryDto } from './dto/stock-entry.dto';
 import { StockAdjustDto } from './dto/stock-adjust.dto';
-import {
-  StockCountDto,
-  StockCountResult,
-} from './dto/stock-count.dto';
+import { StockCountDto, StockCountResult } from './dto/stock-count.dto';
 import { StockTransferDto } from './dto/stock-transfer.dto';
-import {
-  ImportStockRow,
-  ImportStockResult,
-} from './dto/import-stock.dto';
-import {
-  MovementType,
-  WASTE_REASONS,
-} from '../domain/inventory.constants';
-import {
-  packsToStockQty,
-  unitCostFromPack,
-} from '../domain/purchase-unit';
+import { ImportStockRow, ImportStockResult } from './dto/import-stock.dto';
+import { MovementType, WASTE_REASONS } from '../domain/inventory.constants';
+import { packsToStockQty, unitCostFromPack } from '../domain/purchase-unit';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { cop } from '../../finance/domain/money.util';
@@ -162,12 +153,15 @@ export class StockService {
     // pantalla: es la misma cuenta para la recepción, el POS y lo que venga
     // después, y tenerla repetida en cada pantalla fue justo lo que obligó a
     // poner un parche que adivinaba la unidad de compra.
-    if (dto.inPurchaseUnits && !product.purchaseFactor) {
+    // El renglón puede traer su propio tamaño (la bolsa de 2,5 kg de este
+    // proveedor); si no, manda la presentación de la ficha.
+    const factorEntrada = dto.purchaseFactor ?? product.purchaseFactor;
+    if (dto.inPurchaseUnits && !factorEntrada) {
       throw new BadRequestException(
         `${product.name} no tiene definida una presentación de compra`,
       );
     }
-    const factor = dto.inPurchaseUnits ? product.purchaseFactor : undefined;
+    const factor = dto.inPurchaseUnits ? factorEntrada : undefined;
     const qty = packsToStockQty(dto.qty, factor);
     // Se guarda aparte del costo efectivo porque abajo decide si el producto
     // actualiza su "último costo de compra": solo cuando el usuario lo digitó.
@@ -310,7 +304,9 @@ export class StockService {
         {
           $group: {
             _id: null,
-            sembrado: { $sum: { $cond: [{ $gt: ['$delta', 0] }, '$delta', 0] } },
+            sembrado: {
+              $sum: { $cond: [{ $gt: ['$delta', 0] }, '$delta', 0] },
+            },
             bajas: { $sum: { $cond: [{ $lt: ['$delta', 0] }, 1, 0] } },
           },
         },
@@ -325,7 +321,11 @@ export class StockService {
     const baja = Math.min(resumen.sembrado, actual?.qty ?? 0);
     if (baja <= 0) return;
     const item = await this.stockItemModel
-      .findOneAndUpdate({ productId, sedeId }, { $inc: { qty: -baja } }, { new: true, session })
+      .findOneAndUpdate(
+        { productId, sedeId },
+        { $inc: { qty: -baja } },
+        { new: true, session },
+      )
       .exec();
     await this.movementModel.create(
       [
@@ -593,11 +593,7 @@ export class StockService {
 
     // Índice de sedes por nombre y por código (normalizados) → id.
     const norm = (s: string): string =>
-      s
-        .trim()
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[̀-ͯ]/g, '');
+      s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
     const sedes = await this.sedes.list();
     const sedeByKey = new Map<string, string>();
     for (const s of sedes) {
@@ -862,7 +858,9 @@ export class StockService {
         // Reparte la devolución en las porciones de lote consumidas; si no había
         // lotes (producto sin trackLots), una sola porción por el total.
         const portions =
-          consumedLots.length > 0 ? consumedLots : [{ qty, unitCost: undefined }];
+          consumedLots.length > 0
+            ? consumedLots
+            : [{ qty, unitCost: undefined }];
         let balance = item.qty - qty; // saldo antes de la devolución
         for (const portion of portions) {
           if (portion.lotId) {
@@ -1003,7 +1001,10 @@ export class StockService {
 
     // Resumen de lotes vigentes por producto+sede para vencimientos y valor.
     // `value` = Σ (qty × unitCost) del lote: costo real de lo que hay en bodega.
-    const lotFilter: Record<string, unknown> = { qty: { $gt: 0 }, ...sedeMatch };
+    const lotFilter: Record<string, unknown> = {
+      qty: { $gt: 0 },
+      ...sedeMatch,
+    };
     const lotSummary = await this.lotModel.aggregate<{
       _id: { productId: Types.ObjectId; sedeId: Types.ObjectId };
       lotCount: number;
@@ -1027,31 +1028,33 @@ export class StockService {
       ]),
     );
 
-    return items
-      // Descarta referencias huérfanas (producto o sede borrados físicamente).
-      .filter((item) => item.productId && item.sedeId)
-      .map((item) => {
-        const product = item.productId as unknown as ProductDocument;
-        const key = `${product._id.toString()}:${(
-          item.sedeId as unknown as { _id: Types.ObjectId }
-        )._id.toString()}`;
-        const summary = summaryMap.get(key);
-        // Valor a costo real: si hay lotes, suma su (qty × unitCost); si el
-        // producto no maneja lotes, se aproxima con qty × costo del producto.
-        const value = summary
-          ? summary.value
-          : item.qty * (product.cost ?? 0);
-        return {
-          id: item._id.toString(),
-          product,
-          sede: item.sedeId,
-          qty: item.qty,
-          minStock: item.minStock ?? product.minStock ?? 0,
-          lotCount: summary?.lotCount ?? 0,
-          nextExpiresAt: summary?.nextExpiresAt ?? null,
-          value,
-        };
-      });
+    return (
+      items
+        // Descarta referencias huérfanas (producto o sede borrados físicamente).
+        .filter((item) => item.productId && item.sedeId)
+        .map((item) => {
+          const product = item.productId as unknown as ProductDocument;
+          const key = `${product._id.toString()}:${(
+            item.sedeId as unknown as { _id: Types.ObjectId }
+          )._id.toString()}`;
+          const summary = summaryMap.get(key);
+          // Valor a costo real: si hay lotes, suma su (qty × unitCost); si el
+          // producto no maneja lotes, se aproxima con qty × costo del producto.
+          const value = summary
+            ? summary.value
+            : item.qty * (product.cost ?? 0);
+          return {
+            id: item._id.toString(),
+            product,
+            sede: item.sedeId,
+            qty: item.qty,
+            minStock: item.minStock ?? product.minStock ?? 0,
+            lotCount: summary?.lotCount ?? 0,
+            nextExpiresAt: summary?.nextExpiresAt ?? null,
+            value,
+          };
+        })
+    );
   }
 
   /** Lotes vigentes de un producto (FEFO). */
@@ -1155,7 +1158,11 @@ export class StockService {
           select: 'sku name unit',
           model: this.productModel,
         })
-        .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
+        .populate({
+          path: 'sedeId',
+          select: 'code name',
+          model: this.sedeModel,
+        })
         .populate({
           path: 'lotId',
           select: 'lotCode expiresAt',

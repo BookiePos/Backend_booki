@@ -22,6 +22,49 @@ import { InvoiceMatchingService } from './invoice-matching.service';
  * clic (y la pantalla de revisión sugiere los parecidos). Por eso el criterio
  * es estricto: nombre claramente igual y sin otro candidato igual de bueno.
  */
+describe('InvoiceMatchingService · tamaño de lo que vende el proveedor', () => {
+  const catalog = [
+    { id: 'azucar', sku: 'AZ-MOR', name: 'Azúcar morena', unit: 'g' },
+  ];
+
+  const servicio = (aliases: unknown[]) =>
+    new InvoiceMatchingService(
+      { list: vi.fn().mockResolvedValue(catalog) } as never,
+      {} as never,
+      { find: vi.fn(() => ({ exec: async () => aliases })) } as never,
+    );
+
+  it('lo lee del nombre del renglón como propuesta', async () => {
+    const [m] = await servicio([]).matchLines(
+      [{ description: 'AZUCAR MORENA 2.5KG', qty: 4, unitCost: 9000 }],
+      '6b15fa6019774e58334bd2c5',
+    );
+    expect(m).toMatchObject({
+      productId: 'azucar',
+      contenido: 2500,
+      contenidoFuente: 'texto',
+    });
+  });
+
+  it('el tamaño ya confirmado con el nombre aprendido manda sobre el texto', async () => {
+    const [m] = await servicio([
+      {
+        rawText: 'azucar imperial morena',
+        productId: { toString: () => 'azucar' },
+        contenido: 1000,
+      },
+    ]).matchLines(
+      [{ description: 'AZUCAR IMPERIAL MORENA', qty: 4, unitCost: 9000 }],
+      '6b15fa6019774e58334bd2c5',
+    );
+    expect(m).toMatchObject({
+      matchedBy: 'alias',
+      contenido: 1000,
+      contenidoFuente: 'alias',
+    });
+  });
+});
+
 describe('InvoiceMatchingService · emparejamiento por nombre', () => {
   const catalog = [
     { id: 'coca', sku: 'COCA-ORIG', name: 'Coca cola original' },

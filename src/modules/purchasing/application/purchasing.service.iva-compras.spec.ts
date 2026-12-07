@@ -77,7 +77,10 @@ describe('PurchasingService.receive · IVA de compras', () => {
     };
   }
 
-  function build(responsabilidadFiscal: string) {
+  function build(
+    responsabilidadFiscal: string,
+    opts: { perishable?: boolean; entradaFalla?: boolean } = {},
+  ) {
     const po: any = orden();
     const orders = {
       findById: vi.fn(() => ({ exec: () => Promise.resolve(po) })),
@@ -95,7 +98,11 @@ describe('PurchasingService.receive · IVA de compras', () => {
         Promise.resolve(docs.map((d) => ({ ...d, _id: new Types.ObjectId() }))),
       ),
     };
-    const stock = { entry: vi.fn().mockResolvedValue(undefined) };
+    const stock = {
+      entry: opts.entradaFalla
+        ? vi.fn().mockRejectedValue(new Error('el inventario rechazó la entrada'))
+        : vi.fn().mockResolvedValue(undefined),
+    };
     const ledger = {
       findBySource: vi.fn().mockResolvedValue(null),
       post: vi.fn().mockResolvedValue(undefined),
@@ -110,13 +117,14 @@ describe('PurchasingService.receive · IVA de compras', () => {
       payables as never,
       {} as never,
       stock as never,
-      {} as never,
+      // products: la recepción mira si el renglón es perecedero.
+      { getOrFail: async () => ({ perishable: Boolean(opts.perishable) }) } as never,
       {} as never,
       new LedgerPostingService(ledger as never, { registrar: vi.fn() } as never),
       sedes as never,
       { findById: async () => null } as never,
     );
-    return { service, po, payables, stock, ledger };
+    return { service, po, payables, stock, ledger, orders };
   }
 
   async function recibir(
@@ -141,6 +149,31 @@ describe('PurchasingService.receive · IVA de compras', () => {
     const total = (side: 'debit' | 'credit') => lines.reduce((a, l) => a + (l[side] ?? 0), 0);
     return { ...ctx, lines, on, total, cxp };
   }
+
+  const ctxTenant = { businessId: 'b1', dbName: 'biz_b1', tipoNegocio: 'retail' as BusinessType };
+  const recepcion = { date: '2026-10-13', lines: [{ lineIndex: 0, qty: 10 }] } as never;
+
+  it('un perecedero sin vencimiento se rechaza antes de reservar nada', async () => {
+    const ctx = build('responsable_iva', { perishable: true });
+    await expect(
+      TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', recepcion, user)),
+    ).rejects.toThrow(/vencimiento/);
+    expect(ctx.orders.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(ctx.stock.entry).not.toHaveBeenCalled();
+  });
+
+  it('si la entrada al inventario falla, devuelve la reserva del renglón', async () => {
+    // Sin esto el renglón quedaba "recibido" sin mercancía y el reintento ya
+    // no lo recibía.
+    const ctx = build('responsable_iva', { entradaFalla: true });
+    await expect(
+      TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', recepcion, user)),
+    ).rejects.toThrow(/rechazó/);
+    expect(ctx.orders.updateOne).toHaveBeenCalledWith(
+      { _id: ctx.po._id },
+      { $inc: { 'lines.0.qtyReceived': -10 } },
+    );
+  });
 
   it('a crédito, responsable de IVA: CxP por el total, IVA a la 2408, inventario a la base', async () => {
     const r = await recibir('retail', 'responsable_iva', { generatePayable: true });

@@ -19,8 +19,12 @@ import { InvoiceScanService } from './application/invoice-scan.service';
 import { InvoiceMatchingService } from './application/invoice-matching.service';
 import { QwenExtractorService } from './application/qwen-extractor.service';
 import { GlmExtractorService } from './application/glm-extractor.service';
-import { INVOICE_EXTRACTOR, InvoiceExtractor } from './application/invoice-extractor';
+import {
+  INVOICE_EXTRACTOR,
+  InvoiceExtractor,
+} from './application/invoice-extractor';
 import { InvoiceScanController } from './infrastructure/invoice-scan.controller';
+import { NombresProveedorController } from './infrastructure/nombres-proveedor.controller';
 
 /**
  * Facturas de compra cargadas por foto.
@@ -47,7 +51,7 @@ import { InvoiceScanController } from './infrastructure/invoice-scan.controller'
     PurchasingModule,
     FinanceModule,
   ],
-  controllers: [InvoiceScanController],
+  controllers: [InvoiceScanController, NombresProveedorController],
   providers: [
     InvoiceScanService,
     InvoiceMatchingService,
@@ -61,9 +65,9 @@ import { InvoiceScanController } from './infrastructure/invoice-scan.controller'
         qwen: QwenExtractorService,
         glm: GlmExtractorService,
       ): InvoiceExtractor => {
-        const provider = (
-          config.get<string>('INVOICE_AI_PROVIDER') ?? 'qwen'
-        ).trim().toLowerCase();
+        const provider = (config.get<string>('INVOICE_AI_PROVIDER') ?? 'qwen')
+          .trim()
+          .toLowerCase();
         const chosen = provider === 'glm' ? glm : qwen;
         const logger = new Logger('InvoiceScanModule');
         if (!chosen.enabled) {

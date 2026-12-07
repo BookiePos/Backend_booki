@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { ProductsService } from '../../inventory/application/products.service';
@@ -12,6 +17,7 @@ import { ExtractedInvoice, ExtractedLine } from '../domain/invoice-extraction';
 import { normalizeText } from '../domain/text-normalize';
 import { productSimilarity } from '../../inventory/domain/product-similarity';
 import { proposeLineTarget } from '../domain/line-classification';
+import { contenidoDesdeTexto } from '../domain/contenido-texto';
 import {
   LineTarget,
   NAME_MATCH_THRESHOLD,
@@ -32,6 +38,18 @@ export interface LineMatch {
   matchedBy: 'alias' | 'barcode' | 'sku' | 'name' | 'none';
   /** Motivo legible, para explicarle a la persona por qué se propuso esto. */
   reason: string;
+  /**
+   * Cuánto trae una unidad del renglón, en la unidad de consumo del producto.
+   * De un nombre ya aprendido ('alias') o leído del texto ('texto').
+   */
+  contenido?: number;
+  contenidoFuente?: 'alias' | 'texto';
+}
+
+/** Nombre aprendido: a qué producto va y cuánto trae una unidad. */
+interface AliasAprendido {
+  productId: string;
+  contenido?: number;
 }
 
 /**
@@ -61,7 +79,11 @@ export class InvoiceMatchingService {
         docNumber,
       );
       if (found) {
-        return { supplierId: found.id as string, supplierName: found.name, mode: 'matched' };
+        return {
+          supplierId: found.id as string,
+          supplierName: found.name,
+          mode: 'matched',
+        };
       }
     }
     // Sin coincidencia: si al menos hay nombre, la interfaz ofrece crearlo con
@@ -81,7 +103,42 @@ export class InvoiceMatchingService {
   ): Promise<LineMatch[]> {
     const catalog = await this.products.list();
     const aliasMap = await this.aliasMap(supplierId);
+    const porId = new Map(catalog.map((p) => [p.id as string, p]));
 
+    const propuestas = this.proponer(lines, catalog, aliasMap);
+    // El tamaño de lo que vende este proveedor: el que ya confirmó una
+    // persona manda; si no hay, se lee del texto ("2.5KG") como propuesta.
+    return propuestas.map((m) => {
+      if (m.target !== 'inventory' || !m.productId) return m;
+      const aprendido =
+        m.matchedBy === 'alias'
+          ? aliasMap.get(normalizeText(lines[m.lineIndex]?.description ?? ''))
+          : undefined;
+      if (aprendido?.contenido) {
+        return {
+          ...m,
+          contenido: aprendido.contenido,
+          contenidoFuente: 'alias' as const,
+        };
+      }
+      const producto = porId.get(m.productId);
+      const leido = producto
+        ? contenidoDesdeTexto(
+            lines[m.lineIndex]?.description ?? '',
+            producto.unit,
+          )
+        : undefined;
+      return leido
+        ? { ...m, contenido: leido, contenidoFuente: 'texto' as const }
+        : m;
+    });
+  }
+
+  private proponer(
+    lines: ExtractedLine[],
+    catalog: ProductDocument[],
+    aliasMap: Map<string, AliasAprendido>,
+  ): LineMatch[] {
     const bySku = new Map<string, ProductDocument>();
     const byBarcode = new Map<string, ProductDocument[]>();
     for (const product of catalog) {
@@ -105,12 +162,12 @@ export class InvoiceMatchingService {
         };
       }
 
-      const aliasId = aliasMap.get(normalizeText(line.description));
-      if (aliasId) {
+      const alias = aliasMap.get(normalizeText(line.description));
+      if (alias) {
         return {
           lineIndex,
           target: 'inventory',
-          productId: aliasId,
+          productId: alias.productId,
           createProduct: false,
           matchedBy: 'alias',
           reason: 'Ya habías emparejado esta línea de este proveedor',
@@ -178,17 +235,23 @@ export class InvoiceMatchingService {
     supplierId: string,
     rawText: string,
     productId: string,
+    contenido?: number,
   ): Promise<void> {
     const normalized = normalizeText(rawText);
     if (!normalized) return;
+    const set: Record<string, unknown> = {
+      productId: new Types.ObjectId(productId),
+      lastUsedAt: new Date(),
+    };
+    // Solo se guarda un contenido confirmado: un renglón sin contenido no
+    // borra el que ya se había aprendido (pudo venir en unidad de consumo).
+    if (contenido && contenido > 0) set.contenido = contenido;
     await this.aliases
       .updateOne(
         { supplierId: new Types.ObjectId(supplierId), rawText: normalized },
         {
-          $set: {
-            productId: new Types.ObjectId(productId),
-            lastUsedAt: new Date(),
-          },
+          $set: set,
+          $setOnInsert: { textoOriginal: rawText.trim() },
           $inc: { hits: 1 },
         },
         { upsert: true },
@@ -196,12 +259,123 @@ export class InvoiceMatchingService {
       .exec();
   }
 
-  private async aliasMap(supplierId?: string): Promise<Map<string, string>> {
+  // ─── Nombres del proveedor, a mano ─────────────────────────────────────────
+  //
+  // Hasta ahora solo se aprendían al aplicar una factura por foto, y un cruce
+  // mal hecho no se podía deshacer desde ninguna pantalla. Con esto se ven en
+  // la ficha del insumo, se corrigen y se cargan sin esperar la primera
+  // factura (el paso de proveedores de la implementación guiada).
+
+  /** Nombres del proveedor, de un insumo o de un proveedor. */
+  async listarNombres(filtro: { productId?: string; supplierId?: string }) {
+    const query: Record<string, unknown> = {};
+    if (filtro.productId)
+      query.productId = this.oid(filtro.productId, 'insumo');
+    if (filtro.supplierId)
+      query.supplierId = this.oid(filtro.supplierId, 'proveedor');
+    const filas = await this.aliases
+      .find(query)
+      .sort({ lastUsedAt: -1, updatedAt: -1 })
+      .limit(500)
+      .lean()
+      .exec();
+    const proveedores = new Map<string, string>();
+    for (const id of new Set(filas.map((f) => f.supplierId.toString()))) {
+      const s = await this.suppliers.getOrFail(id).catch(() => null);
+      if (s) proveedores.set(id, s.name);
+    }
+    return filas.map((f) => ({
+      id: f._id.toString(),
+      supplierId: f.supplierId.toString(),
+      supplierName:
+        proveedores.get(f.supplierId.toString()) ?? 'Proveedor borrado',
+      productId: f.productId.toString(),
+      texto: f.textoOriginal || f.rawText,
+      contenido: f.contenido ?? null,
+      veces: f.hits ?? 0,
+      ultimaVez: f.lastUsedAt ?? null,
+    }));
+  }
+
+  async crearNombre(dto: {
+    supplierId: string;
+    texto: string;
+    productId: string;
+    contenido?: number;
+  }) {
+    const rawText = normalizeText(dto.texto);
+    if (!rawText)
+      throw new BadRequestException(
+        'Escribe el nombre como viene en la factura.',
+      );
+    await this.suppliers.getOrFail(dto.supplierId);
+    await this.products.getOrFail(dto.productId);
+    const supplierId = this.oid(dto.supplierId, 'proveedor');
+    const existe = await this.aliases.findOne({ supplierId, rawText }).exec();
+    if (existe) {
+      throw new ConflictException(
+        'Ese proveedor ya tiene ese nombre enlazado a un insumo. Corrígelo en vez de crear otro.',
+      );
+    }
+    const creado = await this.aliases.create({
+      supplierId,
+      rawText,
+      textoOriginal: dto.texto.trim(),
+      productId: this.oid(dto.productId, 'insumo'),
+      contenido: dto.contenido,
+      hits: 0,
+    });
+    return { id: creado.id as string };
+  }
+
+  async actualizarNombre(
+    id: string,
+    dto: { productId?: string; contenido?: number | null },
+  ) {
+    const fila = await this.aliases.findById(this.oid(id, 'nombre')).exec();
+    if (!fila)
+      throw new NotFoundException('Ese nombre del proveedor ya no existe.');
+    if (dto.productId) {
+      await this.products.getOrFail(dto.productId);
+      fila.productId = this.oid(dto.productId, 'insumo');
+    }
+    if (dto.contenido !== undefined)
+      fila.contenido = dto.contenido ?? undefined;
+    await fila.save();
+    return { id };
+  }
+
+  async borrarNombre(id: string) {
+    const r = await this.aliases
+      .deleteOne({ _id: this.oid(id, 'nombre') })
+      .exec();
+    if (r.deletedCount === 0)
+      throw new NotFoundException('Ese nombre del proveedor ya no existe.');
+    return { id };
+  }
+
+  private oid(id: string, que: string): Types.ObjectId {
+    if (!Types.ObjectId.isValid(id))
+      throw new BadRequestException(`Identificador de ${que} inválido.`);
+    return new Types.ObjectId(id);
+  }
+
+  private async aliasMap(
+    supplierId?: string,
+  ): Promise<Map<string, AliasAprendido>> {
     if (!supplierId || !Types.ObjectId.isValid(supplierId)) return new Map();
     const rows = await this.aliases
       .find({ supplierId: new Types.ObjectId(supplierId) })
       .exec();
-    return new Map(rows.map((r) => [r.rawText, r.productId.toString()]));
+    return new Map(
+      rows.map((r) => [
+        r.rawText,
+        {
+          productId: r.productId.toString(),
+          contenido: r.contenido ?? undefined,
+        },
+      ]),
+    );
   }
 }
 

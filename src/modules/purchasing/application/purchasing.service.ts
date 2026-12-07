@@ -27,7 +27,10 @@ import {
   assertSedeAccess,
 } from '../../core-auth/domain/sede-access';
 import { PurchaseOrderStatus } from '../domain/purchasing.constants';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+import {
+  Sede,
+  SedeDocument,
+} from '../../sedes/infrastructure/schemas/sede.schema';
 import { BusinessService } from '../../control/application/business.service';
 import { perfilFiscalDeSede } from '../../core-tax/application/perfil-fiscal';
 import { admiteIvaDescontable } from '../../core-tax/domain/sale-tax';
@@ -112,13 +115,19 @@ export class PurchasingService {
           );
         }
         const product = await this.products.getOrFail(l.productId);
-        if (!product.purchaseUnit || !product.purchaseFactor) {
-          throw new BadRequestException(
-            `${product.name} no tiene definida una presentación de compra: defínela en su ficha o registra la cantidad en ${product.unit}`,
-          );
+        // El tamaño del renglón (el del proveedor) manda sobre el de la ficha.
+        if (l.purchaseFactor) {
+          purchaseUnit = product.purchaseUnit || 'unidad del proveedor';
+          purchaseFactor = l.purchaseFactor;
+        } else {
+          if (!product.purchaseUnit || !product.purchaseFactor) {
+            throw new BadRequestException(
+              `${product.name} no tiene definida una presentación de compra: defínela en su ficha o registra la cantidad en ${product.unit}`,
+            );
+          }
+          purchaseUnit = product.purchaseUnit;
+          purchaseFactor = product.purchaseFactor;
         }
-        purchaseUnit = product.purchaseUnit;
-        purchaseFactor = product.purchaseFactor;
       }
 
       lines.push({
@@ -276,6 +285,22 @@ export class PurchasingService {
       ),
     );
 
+    // Lo que el inventario va a rechazar se rechaza aquí, ANTES de reservar
+    // nada: un perecedero sin vencimiento dejaba el renglón marcado como
+    // recibido sin que entrara al inventario, y el reintento ya no lo recibía.
+    for (const rl of dto.lines) {
+      const line = po.lines[rl.lineIndex];
+      if (!line?.productId || rl.expiresAt) continue;
+      const product = await this.products
+        .getOrFail(line.productId.toString())
+        .catch(() => null);
+      if (product?.perishable) {
+        throw new BadRequestException(
+          `"${line.description}" es perecedero: indica la fecha de vencimiento del lote`,
+        );
+      }
+    }
+
     let receivedValue = 0;
     let receivedTax = 0;
     for (const rl of dto.lines) {
@@ -316,7 +341,8 @@ export class PurchasingService {
       // la que ya llevaban las recepciones anteriores. Las parciales suman
       // exactamente el IVA del renglón, sin fracciones de peso.
       const ivaRenglon = line.taxAmount ?? 0;
-      const acumulado = advanced.lines[rl.lineIndex]?.qtyReceived ?? line.qtyReceived + rl.qty;
+      const acumulado =
+        advanced.lines[rl.lineIndex]?.qtyReceived ?? line.qtyReceived + rl.qty;
       const lineTax =
         line.qty > 0
           ? cop((ivaRenglon * acumulado) / line.qty) -
@@ -325,28 +351,46 @@ export class PurchasingService {
 
       // Entra al inventario únicamente si el renglón está mapeado a un producto.
       if (line.productId) {
-        await this.stock.entry(
-          {
-            productId: line.productId.toString(),
-            sedeId: po.sedeId.toString(),
-            qty: rl.qty,
-            // Sin IVA descontable, el IVA es costo: el lote lo lleva para que
-            // el costo de venta (FEFO) lo recoja.
-            unitCost:
-              descuentaIva || line.qty <= 0
-                ? line.unitCost
-                : line.unitCost + ivaRenglon / line.qty,
-            // Si el renglón vino en bultos, el inventario convierte: entran
-            // 75.000 g a $3,80 y no 3 unidades a $95.000.
-            inPurchaseUnits: line.inPurchaseUnits || undefined,
-            lotCode: rl.lotCode,
-            supplier: po.supplierName,
-            supplierId: po.supplierId?.toString(),
-            expiresAt: rl.expiresAt,
-            note: `Recepción ${po.number}`,
-          },
-          user,
-        );
+        try {
+          await this.stock.entry(
+            {
+              productId: line.productId.toString(),
+              sedeId: po.sedeId.toString(),
+              qty: rl.qty,
+              // Sin IVA descontable, el IVA es costo: el lote lo lleva para que
+              // el costo de venta (FEFO) lo recoja.
+              unitCost:
+                descuentaIva || line.qty <= 0
+                  ? line.unitCost
+                  : line.unitCost + ivaRenglon / line.qty,
+              // Si el renglón vino en bultos, el inventario convierte: entran
+              // 75.000 g a $3,80 y no 3 unidades a $95.000.
+              inPurchaseUnits: line.inPurchaseUnits || undefined,
+              // El factor quedó congelado al crear la orden: si la ficha cambió
+              // entre el pedido y la llegada, manda lo que se pidió.
+              purchaseFactor: line.inPurchaseUnits
+                ? line.purchaseFactor || undefined
+                : undefined,
+              lotCode: rl.lotCode,
+              supplier: po.supplierName,
+              supplierId: po.supplierId?.toString(),
+              expiresAt: rl.expiresAt,
+              note: `Recepción ${po.number}`,
+            },
+            user,
+          );
+        } catch (err) {
+          // La entrada va en su propia transacción: si lanzó, no movió nada.
+          // Se devuelve la reserva para que el renglón se pueda recibir otra
+          // vez, en vez de quedar "recibido" sin mercancía.
+          await this.orders
+            .updateOne(
+              { _id: po._id },
+              { $inc: { [`lines.${rl.lineIndex}.qtyReceived`]: -rl.qty } },
+            )
+            .exec();
+          throw err;
+        }
       }
       // Mantén el documento en memoria sincronizado con el avance persistido.
       line.qtyReceived += rl.qty;

@@ -26,6 +26,18 @@ export class SupplierItemAlias {
   @Prop({ type: Types.ObjectId, ref: 'Product', required: true })
   productId!: Types.ObjectId;
 
+  /** Texto tal como vino la primera vez, para mostrarlo legible. */
+  @Prop({ trim: true })
+  textoOriginal?: string;
+
+  /**
+   * Cuánto trae una unidad con este nombre, en la unidad de consumo del
+   * producto ("2.5KG" ⇒ 2500 si se consume en gramos). Vacío = la factura
+   * viene en la misma unidad de consumo, o en la presentación de la ficha.
+   */
+  @Prop()
+  contenido?: number;
+
   /** Veces que se ha usado. Sirve para depurar emparejamientos dudosos. */
   @Prop({ default: 1 })
   hits!: number;
@@ -37,7 +49,4 @@ export class SupplierItemAlias {
 export const SupplierItemAliasSchema =
   SchemaFactory.createForClass(SupplierItemAlias);
 
-SupplierItemAliasSchema.index(
-  { supplierId: 1, rawText: 1 },
-  { unique: true },
-);
+SupplierItemAliasSchema.index({ supplierId: 1, rawText: 1 }, { unique: true });
