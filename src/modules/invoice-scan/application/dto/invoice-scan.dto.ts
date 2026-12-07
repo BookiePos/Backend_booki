@@ -9,12 +9,19 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsPositive,
+  Matches,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
+import { MAX_PURCHASE_FACTOR } from '../../../inventory/domain/purchase-unit';
 import { LINE_TARGETS, LineTarget } from '../../domain/invoice-scan.constants';
-import { ITEM_TYPES, ItemType } from '../../../inventory/domain/inventory.constants';
+import {
+  ITEM_TYPES,
+  ItemType,
+} from '../../../inventory/domain/inventory.constants';
 import {
   PAYMENT_METHODS,
   type FinancePaymentMethod,
@@ -34,7 +41,14 @@ export class ApplyInvoiceScanDto {
 }
 
 /** Cómo se emparejó un renglón; mismos valores que `LineDecision.matchedBy`. */
-export const MATCHED_BY = ['alias', 'barcode', 'sku', 'name', 'manual', 'none'] as const;
+export const MATCHED_BY = [
+  'alias',
+  'barcode',
+  'sku',
+  'name',
+  'manual',
+  'none',
+] as const;
 export type MatchedBy = (typeof MATCHED_BY)[number];
 
 /** Datos con los que crear un producto que no existe en el inventario. */
@@ -143,6 +157,27 @@ export class LineDecisionDto {
   @IsBoolean()
   inPurchaseUnits?: boolean;
 
+  /** Contenido de una unidad del renglón, en la unidad de consumo. */
+  @IsOptional()
+  @IsPositive()
+  @Max(MAX_PURCHASE_FACTOR)
+  contenido?: number;
+
+  /**
+   * Lo devuelve el propio API y la pantalla lo reenvía tal cual. Se acepta
+   * para no rechazar la petición, pero se ignora: el servicio lo recalcula.
+   */
+  @IsOptional()
+  @IsString()
+  contenidoFuente?: string;
+
+  /** Vencimiento del lote, para insumos perecederos. */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'La fecha de vencimiento debe ser AAAA-MM-DD',
+  })
+  expiresAt?: string;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => NewProductDto)
@@ -191,6 +226,36 @@ export class MergeInvoiceScanDto {
   /** Factura que se absorbe como página adicional de esta. */
   @IsMongoId()
   sourceId!: string;
+}
+
+/** Nombre del proveedor escrito a mano (sin esperar a la primera factura). */
+export class CreateSupplierAliasDto {
+  @IsMongoId()
+  supplierId!: string;
+
+  @IsString()
+  @MaxLength(200)
+  texto!: string;
+
+  @IsMongoId()
+  productId!: string;
+
+  @IsOptional()
+  @IsPositive()
+  @Max(MAX_PURCHASE_FACTOR)
+  contenido?: number;
+}
+
+export class UpdateSupplierAliasDto {
+  @IsOptional()
+  @IsMongoId()
+  productId?: string;
+
+  /** null borra el contenido: la factura viene en la unidad de consumo. */
+  @IsOptional()
+  @IsPositive()
+  @Max(MAX_PURCHASE_FACTOR)
+  contenido?: number | null;
 }
 
 export class SplitInvoiceScanDto {

@@ -21,7 +21,10 @@ import { InvoiceScanService } from './invoice-scan.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import type { ExtractedInvoice } from '../domain/invoice-extraction';
-import type { AppliedRefs, LineDecision } from '../infrastructure/schemas/invoice-scan.schema';
+import type {
+  AppliedRefs,
+  LineDecision,
+} from '../infrastructure/schemas/invoice-scan.schema';
 
 /**
  * Aplicar una factura es la operación irreversible del módulo: crea productos,
@@ -59,11 +62,31 @@ describe('InvoiceScanService.apply', () => {
   // (code, inPurchaseUnits, purchaseOrderId...) que el servicio sí lee.
   function draft(): ExtractedInvoice {
     return {
-      supplier: { name: 'Distribuidora El Sol', docNumber: '900123456', docType: 'NIT' },
-      invoice: { number: 'FV-4821', issueDate: '2026-08-30', paymentTerms: 'credito' },
+      supplier: {
+        name: 'Distribuidora El Sol',
+        docNumber: '900123456',
+        docType: 'NIT',
+      },
+      invoice: {
+        number: 'FV-4821',
+        issueDate: '2026-08-30',
+        paymentTerms: 'credito',
+      },
       lines: [
-        { description: 'Gaseosa 350 ml', qty: 24, unitCost: 1200, ivaRate: 19, lineTotal: 28800 },
-        { description: 'Arroz 500 g', qty: 10, unitCost: 2500, ivaRate: 5, lineTotal: 25000 },
+        {
+          description: 'Gaseosa 350 ml',
+          qty: 24,
+          unitCost: 1200,
+          ivaRate: 19,
+          lineTotal: 28800,
+        },
+        {
+          description: 'Arroz 500 g',
+          qty: 10,
+          unitCost: 2500,
+          ivaRate: 5,
+          lineTotal: 25000,
+        },
         { description: 'Transporte', lineTotal: 15000 },
       ],
       totals: { total: 68800 },
@@ -98,7 +121,10 @@ describe('InvoiceScanService.apply', () => {
         },
         { lineIndex: 2, target: 'expense', categoryId, createProduct: false },
       ],
-      appliedTo: { expenseIds: [], createdProductIds: [] } as Partial<AppliedRefs>,
+      appliedTo: {
+        expenseIds: [],
+        createdProductIds: [],
+      } as Partial<AppliedRefs>,
       history: [],
       pages: [],
       save: vi.fn().mockResolvedValue(undefined),
@@ -109,7 +135,11 @@ describe('InvoiceScanService.apply', () => {
 
   function makeDeps(scan: ReturnType<typeof makeScan>) {
     return {
-      scans: { findById: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }) },
+      scans: {
+        findById: vi
+          .fn()
+          .mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }),
+      },
       extractor: { model: 'test', enabled: true, extract: vi.fn() },
       matching: { rememberAlias: vi.fn().mockResolvedValue(undefined) },
       storage: { upload: vi.fn(), remove: vi.fn() },
@@ -120,12 +150,20 @@ describe('InvoiceScanService.apply', () => {
         getOrFail: vi.fn().mockResolvedValue({ name: 'Distribuidora El Sol' }),
       },
       products: {
-        create: vi.fn().mockResolvedValue({ id: new Types.ObjectId().toString() }),
+        create: vi
+          .fn()
+          .mockResolvedValue({ id: new Types.ObjectId().toString() }),
+        getOrFail: vi.fn().mockResolvedValue({ perishable: false }),
       },
       purchasing: {
         create: vi.fn().mockResolvedValue({
           id: 'po1',
           _id: new Types.ObjectId(),
+        }),
+        // Orden recién creada: nada recibido todavía.
+        get: vi.fn().mockResolvedValue({
+          id: 'po1',
+          lines: [{ qtyReceived: 0 }],
         }),
         receive: vi.fn().mockResolvedValue(undefined),
       },
@@ -165,7 +203,12 @@ describe('InvoiceScanService.apply', () => {
     // Compra: solo las dos líneas de mercancía, con su código de impuesto.
     const order = deps.purchasing.create.mock.calls[0]![0] as {
       sedeId: string;
-      lines: { description: string; qty: number; unitCost: number; taxCode: string }[];
+      lines: {
+        description: string;
+        qty: number;
+        unitCost: number;
+        taxCode: string;
+      }[];
     };
     expect(order.sedeId).toBe(sedeId);
     expect(order.lines).toHaveLength(2);
@@ -208,7 +251,10 @@ describe('InvoiceScanService.apply', () => {
 
   it('de contado, la recepción y el gasto salen del medio con que se pagó (ítem 1.4)', async () => {
     const contado = makeScan({
-      draft: { ...draft(), invoice: { ...draft().invoice, paymentTerms: 'contado' } },
+      draft: {
+        ...draft(),
+        invoice: { ...draft().invoice, paymentTerms: 'contado' },
+      },
     });
     const d = makeDeps(contado);
     await TenantContext.run(ctx, () =>
@@ -225,7 +271,10 @@ describe('InvoiceScanService.apply', () => {
       status: string;
       paymentMethod?: string;
     };
-    expect(expense).toMatchObject({ status: 'paid', paymentMethod: 'transfer' });
+    expect(expense).toMatchObject({
+      status: 'paid',
+      paymentMethod: 'transfer',
+    });
   });
 
   it('crea el producto nuevo con lo que se completó en la revisión', async () => {
@@ -312,7 +361,9 @@ describe('InvoiceScanService.apply', () => {
   it('no toma el código de la factura como SKU sin que la persona lo confirme', async () => {
     // Antes el código impreso se usaba directo. Ahora el SKU sale de la ficha
     // revisada: la pantalla lo propone desde ese código y alguien lo confirma.
-    Object.assign(scan.lineDecisions[1]!.newProduct as object, { sku: undefined });
+    Object.assign(scan.lineDecisions[1]!.newProduct as object, {
+      sku: undefined,
+    });
     scan.draft.lines[1]!.code = 'ARZ-500';
 
     await expect(
@@ -321,12 +372,36 @@ describe('InvoiceScanService.apply', () => {
     expect(deps.products.create).not.toHaveBeenCalled();
   });
 
+  it('el tamaño del renglón viaja a la compra y se aprende con el nombre', async () => {
+    // "GASEOSA 350 ML X12": el proveedor vende pacas de 12 aunque la ficha
+    // no tenga presentación. El tamaño es del renglón, no del producto.
+    scan.lineDecisions[0]!.inPurchaseUnits = true;
+    scan.lineDecisions[0]!.contenido = 12;
+
+    await TenantContext.run(ctx, () => service.apply(scan.id, user));
+
+    const order = deps.purchasing.create.mock.calls[0]![0] as {
+      lines: { inPurchaseUnits?: boolean; purchaseFactor?: number }[];
+    };
+    expect(order.lines[0]).toMatchObject({
+      inPurchaseUnits: true,
+      purchaseFactor: 12,
+    });
+    expect(deps.matching.rememberAlias).toHaveBeenCalledWith(
+      supplierId.toString(),
+      'Gaseosa 350 ml',
+      productId.toString(),
+      12,
+    );
+  });
+
   it('aprende el alias para que la próxima factura empareje sola', async () => {
     await TenantContext.run(ctx, () => service.apply(scan.id, user));
     expect(deps.matching.rememberAlias).toHaveBeenCalledWith(
       supplierId.toString(),
       'Gaseosa 350 ml',
       productId.toString(),
+      undefined,
     );
   });
 
@@ -364,6 +439,10 @@ describe('InvoiceScanService.apply', () => {
     scan.appliedTo.supplierId = supplierId;
     scan.lineDecisions[1]!.productId = new Types.ObjectId();
     scan.lineDecisions[1]!.createProduct = false;
+    deps.purchasing.get.mockResolvedValue({
+      id: 'po1',
+      lines: [{ qtyReceived: 1 }],
+    });
 
     await TenantContext.run(ctx, () => service.apply(scan.id, user));
 
@@ -373,6 +452,42 @@ describe('InvoiceScanService.apply', () => {
     // Los gastos sí faltaban: esos se crean ahora.
     expect(deps.finance.createExpense).toHaveBeenCalledTimes(1);
     expect(scan.status).toBe('applied');
+  });
+
+  it('si la recepción falló, el reintento la completa sin crear otra orden', async () => {
+    // Antes, con la orden ya creada, el reintento se saltaba también la
+    // recepción y la factura quedaba aplicada sin entrar nada al inventario.
+    scan.appliedTo.purchaseOrderId = new Types.ObjectId();
+    scan.appliedTo.supplierId = supplierId;
+    scan.lineDecisions[1]!.productId = new Types.ObjectId();
+    scan.lineDecisions[1]!.createProduct = false;
+
+    await TenantContext.run(ctx, () => service.apply(scan.id, user));
+
+    expect(deps.purchasing.create).not.toHaveBeenCalled();
+    expect(deps.purchasing.receive).toHaveBeenCalledTimes(1);
+  });
+
+  it('un perecedero sin vencimiento frena la factura antes de crear nada', async () => {
+    deps.products.getOrFail.mockResolvedValue({ perishable: true });
+
+    await expect(
+      TenantContext.run(ctx, () => service.apply(scan.id, user)),
+    ).rejects.toThrow(/vencimiento/);
+    expect(deps.purchasing.create).not.toHaveBeenCalled();
+  });
+
+  it('el vencimiento del renglón llega al lote', async () => {
+    deps.products.getOrFail.mockResolvedValue({ perishable: true });
+    scan.lineDecisions[0]!.expiresAt = '2026-12-20';
+    scan.lineDecisions[1]!.expiresAt = '2026-12-21';
+
+    await TenantContext.run(ctx, () => service.apply(scan.id, user));
+
+    const recepcion = deps.purchasing.receive.mock.calls[0]![1] as {
+      lines: { expiresAt?: string }[];
+    };
+    expect(recepcion.lines[0]?.expiresAt).toBe('2026-12-20');
   });
 
   it('una factura ya aplicada se devuelve tal cual, sin repetir nada', async () => {
@@ -388,7 +503,10 @@ describe('InvoiceScanService.apply', () => {
 
     await TenantContext.run(ctx, () => service.apply(scan.id, user));
 
-    expect(deps.suppliers.findByDocNumber).toHaveBeenCalledWith('NIT', '900123456');
+    expect(deps.suppliers.findByDocNumber).toHaveBeenCalledWith(
+      'NIT',
+      '900123456',
+    );
     const created = deps.suppliers.create.mock.calls[0]![0] as {
       name: string;
       docNumber: string;
@@ -408,7 +526,9 @@ describe('InvoiceScanService.apply', () => {
       generatePayable: boolean;
     };
     expect(receipt.generatePayable).toBe(false);
-    const expense = deps.finance.createExpense.mock.calls[0]![0] as { status: string };
+    const expense = deps.finance.createExpense.mock.calls[0]![0] as {
+      status: string;
+    };
     expect(expense.status).toBe('paid');
   });
 
@@ -446,7 +566,9 @@ describe('InvoiceScanService.apply', () => {
   });
 
   it('no crea el producto nuevo si la ficha no se revisó contra la factura', async () => {
-    (scan.lineDecisions[1]!.newProduct as unknown as { reviewed: boolean }).reviewed = false;
+    (
+      scan.lineDecisions[1]!.newProduct as unknown as { reviewed: boolean }
+    ).reviewed = false;
 
     await expect(
       TenantContext.run(ctx, () => service.apply(scan.id, user)),
@@ -464,9 +586,9 @@ describe('InvoiceScanService.apply', () => {
       reviewed: true,
     } as never;
 
-    const error = await TenantContext.run(ctx, () => service.apply(scan.id, user)).catch(
-      (e: unknown) => e,
-    );
+    const error = await TenantContext.run(ctx, () =>
+      service.apply(scan.id, user),
+    ).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(BadRequestException);
     const message = (error as Error).message;

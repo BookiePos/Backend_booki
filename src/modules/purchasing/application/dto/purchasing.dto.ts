@@ -7,8 +7,10 @@ import {
   IsInt,
   IsMongoId,
   IsOptional,
+  IsPositive,
   IsString,
   Matches,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -16,6 +18,7 @@ import {
   PAYMENT_METHODS,
   type FinancePaymentMethod,
 } from '../../../finance/domain/finance.constants';
+import { MAX_PURCHASE_FACTOR } from '../../../inventory/domain/purchase-unit';
 
 export class PurchaseLineDto {
   @IsOptional()
@@ -45,6 +48,16 @@ export class PurchaseLineDto {
   @IsBoolean()
   inPurchaseUnits?: boolean;
 
+  /**
+   * Cuánto trae UNA presentación de este renglón, en la unidad de consumo,
+   * cuando no es la de la ficha: la bolsa de 2,5 kg de un proveedor frente al
+   * bulto de 25 kg de la ficha. Con él, el producto no necesita presentación.
+   */
+  @IsOptional()
+  @IsPositive()
+  @Max(MAX_PURCHASE_FACTOR)
+  purchaseFactor?: number;
+
   @IsOptional()
   @IsString()
   taxCode?: string;
@@ -65,7 +78,9 @@ export class CreatePurchaseOrderDto {
   issueDate!: string;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'expectedDate debe ser YYYY-MM-DD' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'expectedDate debe ser YYYY-MM-DD',
+  })
   expectedDate?: string;
 
   @IsArray()
@@ -94,7 +109,9 @@ export class UpdatePurchaseOrderDto {
   supplierName?: string;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'expectedDate debe ser YYYY-MM-DD' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'expectedDate debe ser YYYY-MM-DD',
+  })
   expectedDate?: string;
 
   @IsOptional()

@@ -155,6 +155,27 @@ export class LineDecision {
   @Prop({ default: false })
   inPurchaseUnits!: boolean;
 
+  /**
+   * Cuánto trae UNA unidad de este renglón, en la unidad de consumo del
+   * insumo: "AZUCAR MORENA 2.5KG" son 2.500 g. Manda sobre la presentación de
+   * la ficha, porque el tamaño es de lo que vende ESTE proveedor. Sale del
+   * nombre aprendido, o se lee del texto, y la persona lo confirma.
+   */
+  @Prop()
+  contenido?: number;
+
+  /** De dónde salió: 'alias' (ya confirmado), 'texto' (leído, por confirmar) o 'manual'. */
+  @Prop()
+  contenidoFuente?: string;
+
+  /**
+   * Vencimiento del lote (YYYY-MM-DD). Obligatorio si el insumo es
+   * perecedero: sin él la entrada al inventario se rechaza, y antes eso pasaba
+   * DESPUÉS de crear la orden de compra, dejando la factura a medias.
+   */
+  @Prop()
+  expiresAt?: string;
+
   /** Cómo se emparejó: alias | barcode | sku | name | manual | none. */
   @Prop()
   matchedBy?: string;
