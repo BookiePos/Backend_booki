@@ -52,7 +52,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
   } as unknown as JwtUser;
 
   /** OC de 10 arrobas de arroz a $10.000 + IVA 19 % ($19.000). */
-  function orden() {
+  function orden(dosRenglones = false) {
     return {
       _id: new Types.ObjectId(),
       id: 'oc1',
@@ -71,6 +71,20 @@ describe('PurchasingService.receive · IVA de compras', () => {
           subtotal: 100_000,
           taxAmount: 19_000,
         },
+        ...(dosRenglones
+          ? [
+              {
+                productId: new Types.ObjectId(),
+                description: 'QUESO TAJADO',
+                qty: 2,
+                qtyReceived: 0,
+                unitCost: 50_000,
+                taxCode: 'IVA_19',
+                subtotal: 100_000,
+                taxAmount: 19_000,
+              },
+            ]
+          : []),
       ],
       receipts: [],
       markModified: vi.fn(),
@@ -79,9 +93,15 @@ describe('PurchasingService.receive · IVA de compras', () => {
 
   function build(
     responsabilidadFiscal: string,
-    opts: { perishable?: boolean; entradaFalla?: boolean } = {},
+    opts: {
+      perishable?: boolean;
+      entradaFalla?: boolean;
+      dosRenglones?: boolean;
+      /** Solo falla la entrada del segundo renglón. */
+      fallaSegunda?: boolean;
+    } = {},
   ) {
-    const po: any = orden();
+    const po: any = orden(opts.dosRenglones);
     const orders = {
       findById: vi.fn(() => ({ exec: () => Promise.resolve(po) })),
       findOneAndUpdate: vi.fn((_f: unknown, upd: any) => {
@@ -101,7 +121,12 @@ describe('PurchasingService.receive · IVA de compras', () => {
     const stock = {
       entry: opts.entradaFalla
         ? vi.fn().mockRejectedValue(new Error('el inventario rechazó la entrada'))
-        : vi.fn().mockResolvedValue(undefined),
+        : opts.fallaSegunda
+          ? vi
+              .fn()
+              .mockResolvedValueOnce(undefined)
+              .mockRejectedValueOnce(new Error('el inventario rechazó la entrada'))
+          : vi.fn().mockResolvedValue(undefined),
     };
     const ledger = {
       findBySource: vi.fn().mockResolvedValue(null),
@@ -173,6 +198,52 @@ describe('PurchasingService.receive · IVA de compras', () => {
       { _id: ctx.po._id },
       { $inc: { 'lines.0.qtyReceived': -10 } },
     );
+  });
+
+  it('si falla el segundo renglón, el primero queda con su recepción, su CxP y su asiento', async () => {
+    // Antes la llamada abortaba antes de crear la CxP y el asiento: el arroz
+    // ya estaba en el inventario sin que se le debiera nada al proveedor.
+    const ctx = build('responsable_iva', { dosRenglones: true, fallaSegunda: true });
+    const dos = {
+      date: '2026-10-13',
+      generatePayable: true,
+      lines: [
+        { lineIndex: 0, qty: 10 },
+        { lineIndex: 1, qty: 2 },
+      ],
+    } as never;
+
+    await expect(
+      TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', dos, user)),
+    ).rejects.toThrow(/QUESO TAJADO.*no entró/);
+
+    // CxP y asiento solo por el arroz: 100.000 + IVA 19.000.
+    expect((ctx.payables.create.mock.calls as any)[0][0][0].amount).toBe(119_000);
+    expect(ctx.ledger.post).toHaveBeenCalledTimes(1);
+    // La recepción lleva solo el renglón que entró.
+    const push = (ctx.orders.updateOne.mock.calls as any[]).find(([, u]) => u.$push);
+    expect(push[1].$push.receipts.lines.map((l: any) => l.lineIndex)).toEqual([0]);
+    // Y la reserva del queso se devolvió para poder recibirlo otra vez.
+    expect(ctx.orders.updateOne).toHaveBeenCalledWith(
+      { _id: ctx.po._id },
+      { $inc: { 'lines.1.qtyReceived': -2 } },
+    );
+  });
+
+  it('una cantidad de más se rechaza antes de que entre ningún renglón', async () => {
+    const ctx = build('responsable_iva', { dosRenglones: true });
+    const malo = {
+      date: '2026-10-13',
+      lines: [
+        { lineIndex: 0, qty: 10 },
+        { lineIndex: 1, qty: 5 },
+      ],
+    } as never;
+    await expect(
+      TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', malo, user)),
+    ).rejects.toThrow(/pendiente/);
+    expect(ctx.stock.entry).not.toHaveBeenCalled();
+    expect(ctx.orders.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('a crédito, responsable de IVA: CxP por el total, IVA a la 2408, inventario a la base', async () => {

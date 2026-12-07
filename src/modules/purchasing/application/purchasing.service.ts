@@ -285,24 +285,10 @@ export class PurchasingService {
       ),
     );
 
-    // Lo que el inventario va a rechazar se rechaza aquí, ANTES de reservar
-    // nada: un perecedero sin vencimiento dejaba el renglón marcado como
-    // recibido sin que entrara al inventario, y el reintento ya no lo recibía.
-    for (const rl of dto.lines) {
-      const line = po.lines[rl.lineIndex];
-      if (!line?.productId || rl.expiresAt) continue;
-      const product = await this.products
-        .getOrFail(line.productId.toString())
-        .catch(() => null);
-      if (product?.perishable) {
-        throw new BadRequestException(
-          `"${line.description}" es perecedero: indica la fecha de vencimiento del lote`,
-        );
-      }
-    }
-
-    let receivedValue = 0;
-    let receivedTax = 0;
+    // Todo lo que se puede rechazar se rechaza aquí, ANTES de reservar nada.
+    // Validar a mitad del recorrido dejaba los renglones anteriores ya
+    // ingresados al inventario y la llamada abortada antes de crear la cuenta
+    // por pagar y el asiento: mercancía adentro que no se le debía a nadie.
     for (const rl of dto.lines) {
       const line = po.lines[rl.lineIndex];
       if (!line) {
@@ -316,6 +302,29 @@ export class PurchasingService {
           `El renglón "${line.description}" solo tiene ${contar(remaining, 'unidad pendiente', 'unidades pendientes')} por recibir`,
         );
       }
+      if (!line.productId || rl.expiresAt) continue;
+      const product = await this.products
+        .getOrFail(line.productId.toString())
+        .catch(() => null);
+      if (product?.perishable) {
+        throw new BadRequestException(
+          `"${line.description}" es perecedero: indica la fecha de vencimiento del lote`,
+        );
+      }
+    }
+
+    let receivedValue = 0;
+    let receivedTax = 0;
+    // Renglones que de verdad entraron en ESTA llamada: son los que lleva la
+    // recepción, su cuenta por pagar y su asiento.
+    const recibidos: typeof dto.lines = [];
+    // Si la entrada al inventario de un renglón falla, los anteriores ya
+    // entraron y no se pueden deshacer: se cierra la recepción con ellos y el
+    // error se informa al final.
+    let fallo: { descripcion: string; error: unknown } | null = null;
+    for (const rl of dto.lines) {
+      const line = po.lines[rl.lineIndex];
+      if (!line) continue; // ya validado arriba
 
       // Reserva ATÓMICA del avance del renglón ANTES de ingresar stock: el
       // guard `qtyReceived <= qty - rl.qty` evita que un reintento (o dos
@@ -389,13 +398,15 @@ export class PurchasingService {
               { $inc: { [`lines.${rl.lineIndex}.qtyReceived`]: -rl.qty } },
             )
             .exec();
-          throw err;
+          fallo = { descripcion: line.description, error: err };
+          break;
         }
       }
       // Mantén el documento en memoria sincronizado con el avance persistido.
       line.qtyReceived += rl.qty;
       receivedValue += cop(line.unitCost * rl.qty);
       receivedTax += lineTax;
+      recibidos.push(rl);
     }
 
     // Genera CxP por el TOTAL de la factura (base + IVA) reservado en ESTA
@@ -430,6 +441,7 @@ export class PurchasingService {
     // Si un reintento no reservó nada (todo estaba ya recibido), no dejamos
     // rastro fantasma: ni receipt, ni asiento contable, ni cambio de estado.
     if (receivedValue === 0) {
+      if (fallo) throw fallo.error;
       return po;
     }
 
@@ -440,7 +452,7 @@ export class PurchasingService {
     const receipt = {
       _id: receiptOid,
       date: dto.date,
-      lines: dto.lines.map((l) => ({
+      lines: recibidos.map((l) => ({
         lineIndex: l.lineIndex,
         qty: l.qty,
         lotCode: l.lotCode,
@@ -477,6 +489,16 @@ export class PurchasingService {
       number: po.number,
       userEmail: user.email,
     });
+
+    if (fallo) {
+      const motivo =
+        fallo.error instanceof Error
+          ? fallo.error.message
+          : String(fallo.error);
+      throw new BadRequestException(
+        `Entraron ${contar(recibidos.length, 'renglón', 'renglones')} con su recepción y su asiento, pero "${fallo.descripcion}" no entró: ${motivo}. Corrígelo y recíbelo otra vez; lo que ya entró no se repite.`,
+      );
+    }
     return po;
   }
 

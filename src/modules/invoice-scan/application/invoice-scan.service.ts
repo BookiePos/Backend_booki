@@ -675,24 +675,28 @@ export class InvoiceScanService {
     //     primera (un perecedero sin vencimiento, un corte), el reintento
     //     encuentra la orden ya creada y antes se saltaba también esto, así que
     //     la factura quedaba "aplicada" sin que entrara nada al inventario.
-    //     Solo se recibe si la orden no tiene nada recibido todavía.
+    //     Se recibe lo PENDIENTE de cada renglón: si la vez anterior entraron
+    //     unos y otro falló, el reintento completa ese y no repite los demás.
     if (plan.inventory.length > 0 && scan.appliedTo.purchaseOrderId) {
       const order = await this.purchasing.get(
         scan.appliedTo.purchaseOrderId.toString(),
         user,
       );
-      const yaRecibida = order.lines.some((l) => (l.qtyReceived ?? 0) > 0);
-      if (!yaRecibida) {
+      const pendientes = plan.inventory
+        .map((item, index) => ({
+          lineIndex: index,
+          // La orden se creó con estas mismas cantidades, renglón por renglón.
+          qty: item.qty - (order.lines[index]?.qtyReceived ?? 0),
+          expiresAt: item.expiresAt,
+        }))
+        .filter((l) => l.qty > 0);
+      if (pendientes.length > 0) {
         const issueDate = draft.invoice.issueDate ?? todayLocal();
         await this.purchasing.receive(
           order.id as string,
           {
             date: issueDate,
-            lines: plan.inventory.map((item, index) => ({
-              lineIndex: index,
-              qty: item.qty,
-              expiresAt: item.expiresAt,
-            })),
+            lines: pendientes,
             generatePayable: draft.invoice.paymentTerms !== 'contado',
             // De contado se acredita el medio real (Caja o Bancos), no uno fijo.
             paymentMethod:
