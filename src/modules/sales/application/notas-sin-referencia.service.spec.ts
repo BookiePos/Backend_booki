@@ -16,13 +16,14 @@ vi.mock('@vercel/functions', () => ({ waitUntil: () => undefined }));
 import { NotasSinReferenciaService } from './notas-sin-referencia.service';
 import { NotaFiscalVentaService } from './nota-fiscal-venta.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { notasSinReferenciaEnMemoria, nuevoIdDePrueba } from '../testing/repositorios-en-memoria.test';
 
 /** Descuento sin referencia (Fase 6C): nota primero, caja y libro después, idempotente. */
 describe('NotasSinReferenciaService', () => {
-  const sedeId = new Types.ObjectId().toString();
-  const customerId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const customerId = nuevoIdDePrueba();
   const user = { userId: 'u1', email: 'sup@b.co', sedeIds: [sedeId], permissions: [] } as unknown as JwtUser;
-  let registros: any[];
+  let model: ReturnType<typeof notasSinReferenciaEnMemoria>;
   let orden: string[];
   let puerto: any;
   let caja: any;
@@ -30,12 +31,11 @@ describe('NotasSinReferenciaService', () => {
   let svc: NotasSinReferenciaService;
   let cxcs: any[];
   let receivables: any;
-  let model: any;
 
   const dto = (o: Record<string, unknown> = {}) =>
     ({
       sedeId,
-      customerId: customerId.toString(),
+      customerId,
       concepto: '6',
       desde: '2026-11-01',
       hasta: '2026-11-30',
@@ -47,7 +47,7 @@ describe('NotasSinReferenciaService', () => {
     }) as never;
 
   beforeEach(() => {
-    registros = [];
+    model = notasSinReferenciaEnMemoria();
     orden = [];
     cxcs = [];
     receivables = {
@@ -74,32 +74,6 @@ describe('NotasSinReferenciaService', () => {
       })),
       updateOne: vi.fn(() => ({ exec: async () => ({}) })),
     };
-    model = {
-      findOne: vi.fn((f: any) => ({ exec: async () => registros.find((r) => r.idempotencyKey === f.idempotencyKey) ?? null })),
-      create: vi.fn(async (d: any) => {
-        const r = { ...d, _id: new Types.ObjectId(), cajaHecha: false, asientoHecho: false, sedeId: new Types.ObjectId(sedeId), save: vi.fn(async () => undefined) };
-        registros.push(r);
-        return r;
-      }),
-      deleteOne: vi.fn((f: any) => ({ exec: async () => void (registros = registros.filter((r) => String(r._id) !== String(f._id))) })),
-      updateOne: vi.fn(() => ({ exec: async () => ({}) })),
-      findOneAndUpdate: vi.fn((f: any, u: any) => ({
-        exec: async () => {
-          const r = registros.find((x) => String(x._id) === String(f._id));
-          if (!r || r.estado === 'completa' || (r.procesandoHasta && r.procesandoHasta >= new Date())) return null;
-          return Object.assign(r, u.$set);
-        },
-      })),
-      findById: vi.fn((id: any) => ({ exec: async () => registros.find((x) => String(x._id) === String(id)) ?? null })),
-      find: vi.fn(() => ({
-        sort: () => ({
-          limit: () => ({
-            exec: async () =>
-              registros.filter((r) => r.estado === 'en_curso' && (!r.procesandoHasta || r.procesandoHasta < new Date())),
-          }),
-        }),
-      })),
-    };
     puerto = {
       emitirNota: vi.fn(),
       transmitir: vi.fn(async () => undefined),
@@ -110,7 +84,7 @@ describe('NotasSinReferenciaService', () => {
     };
     caja = { movement: vi.fn(async () => void orden.push('caja')) };
     ledger = { postSaleReturn: vi.fn(async () => void orden.push('libro')) };
-    const customers = { getOrFail: vi.fn(async () => ({ _id: customerId, name: 'Empresa SAS', docNumber: '900555111' })) };
+    const customers = { getOrFail: vi.fn(async () => ({ _id: { toString: () => customerId }, toString: () => customerId, name: 'Empresa SAS', docNumber: '900555111' })) };
     svc = new NotasSinReferenciaService(
       model,
       customers as never,
@@ -125,7 +99,7 @@ describe('NotasSinReferenciaService', () => {
     const r: any = await svc.create(dto(), user);
     expect(orden).toEqual(['nota', 'caja', 'libro']);
     expect(puerto.emitirNotaSinReferencia.mock.calls[0][0]).toMatchObject({
-      origen: `sin_referencia:${String(r._id)}`,
+      origen: `sin_referencia:${r.id}`,
       docNumber: '900555111',
       concepto: '6',
       monto: 4_000,
@@ -144,7 +118,8 @@ describe('NotasSinReferenciaService', () => {
   it('saldo a favor no toca la caja; el reintento con la misma llave no repite nada', async () => {
     const a: any = await svc.create(dto({ refundMethod: 'credit_note' }), user);
     const b: any = await svc.create(dto({ refundMethod: 'credit_note' }), user);
-    expect(b).toBe(a);
+    expect(b.id).toBe(a.id);
+    expect(model.filas).toHaveLength(1);
     expect(caja.movement).not.toHaveBeenCalled();
     expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
     await expect(svc.create(dto({ amount: 5_000, refundMethod: 'credit_note' }), user)).rejects.toBeInstanceOf(ConflictException);
@@ -153,7 +128,7 @@ describe('NotasSinReferenciaService', () => {
   it('si la nota falla (tope, sin facturas) no queda nada', async () => {
     puerto.emitirNotaSinReferencia.mockRejectedValueOnce(new ConflictException('tope'));
     await expect(svc.create(dto(), user)).rejects.toThrow('tope');
-    expect(registros).toHaveLength(0);
+    expect(model.filas).toHaveLength(0);
     expect(caja.movement).not.toHaveBeenCalled();
     expect(ledger.postSaleReturn).not.toHaveBeenCalled();
   });
@@ -163,7 +138,6 @@ describe('NotasSinReferenciaService', () => {
     const r: any = await svc.create(dto(), user);
     expect(r.estado).toBe('pendiente_caja');
     expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
-    r.procesandoHasta = null;
     const b: any = await svc.create(dto(), user);
     expect(b.estado).toBe('completa');
     expect(caja.movement).toHaveBeenCalledTimes(2);
@@ -175,7 +149,7 @@ describe('NotasSinReferenciaService', () => {
     const r: any = await svc.create(dto(), user);
     expect(r.abonoCartera).toBe(3_000);
     expect(cxcs[0]).toMatchObject({ amount: 7_000, status: 'paid' });
-    expect(cxcs[0].ajustes[0].returnId).toBe(`sin_referencia:${String(r._id)}`);
+    expect(cxcs[0].ajustes[0].returnId).toBe(`sin_referencia:${r.id}`);
     expect(caja.movement.mock.calls[0][0].amount).toBe(1_000);
     expect(ledger.postSaleReturn.mock.calls[0][0]).toMatchObject({ refundTotal: 4_000, toReceivable: 3_000 });
   });
@@ -189,25 +163,25 @@ describe('NotasSinReferenciaService', () => {
   });
 
   it('guarda el reparto de la nota por venta y producto (tope cruzado)', async () => {
-    const saleId = new Types.ObjectId().toString();
+    const saleId = nuevoIdDePrueba();
     puerto.emitirNotaSinReferencia.mockImplementationOnce(async (s: any) => ({
       estado: 'emitida', documentoId: 'n1', fullNumber: 'NC7', concepto: s.concepto, total: s.monto, iva: 0, inc: 0,
       asignaciones: [{ saleId, productId: 'p1', valor: 4_000, impuesto: 0 }],
     }));
     const r: any = await svc.create(dto(), user);
-    expect(r.asignaciones).toEqual([{ saleId: new Types.ObjectId(saleId), productId: 'p1', amount: 4_000, tax: 0 }]);
+    expect(r.asignaciones).toEqual([{ saleId, productId: 'p1', amount: 4_000, tax: 0 }]);
   });
 
   it('barrido de varadas: completa libro sin tocar la caja (queda pendiente_caja)', async () => {
     const r: any = await svc.create(dto(), user);
     // Simula que se cortó tras la nota: sin caja ni asiento.
-    Object.assign(r, { estado: 'en_curso', cajaHecha: false, asientoHecho: false, procesandoHasta: null });
+    Object.assign(model.filas[0]!, { estado: 'en_curso', cajaHecha: false, asientoHecho: false, procesandoHasta: null, createdAt: new Date(0) });
     caja.movement.mockClear();
     ledger.postSaleReturn.mockClear();
     const res = await svc.completarVaradas();
     expect(res).toEqual({ completadas: 0, pendientesCaja: 1, fallidas: 0 });
     expect(caja.movement).not.toHaveBeenCalled();
     expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
-    expect(r.estado).toBe('pendiente_caja');
+    expect(model.filas[0]!.estado).toBe('pendiente_caja');
   });
 });
