@@ -64,6 +64,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT, INSERT, UPDATE, DELETE ON T
 --> statement-breakpoint
 ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT USAGE, SELECT ON SEQUENCES TO booki_app;
 --> statement-breakpoint
+-- Toda función nace con EXECUTE para PUBLIC y un default por schema no lo puede
+-- quitar: cada función nueva de `app` repite este REVOKE + GRANT en su migración.
 REVOKE ALL ON FUNCTION app.current_business_id() FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app.current_business_id() TO booki_app;

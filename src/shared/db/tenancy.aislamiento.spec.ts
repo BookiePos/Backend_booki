@@ -135,6 +135,18 @@ describe('Postgres · aislamiento entre empresas (RLS)', () => {
     expect(r.rows[0]).toEqual({ anon: false, auth: false, anon_tabla: false });
   });
 
+  it('PUBLIC no ejecuta funciones de app ni toca el schema; booki_app sí ejecuta', async () => {
+    const r = await db.execute(
+      sql`select
+            bool_or(has_function_privilege('public', p.oid, 'EXECUTE')) as publico,
+            bool_and(has_function_privilege('booki_app', p.oid, 'EXECUTE')) as app,
+            has_schema_privilege('public', 'app', 'USAGE') as esquema
+          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'app'`,
+    );
+    expect(r.rows[0]).toEqual({ publico: false, app: true, esquema: false });
+  });
+
   it('booki_app no salta RLS y la tabla tiene RLS forzada', async () => {
     const r = await db.execute(
       sql`select r.rolbypassrls as bypass, r.rolcanlogin as login, c.relrowsecurity as rls, c.relforcerowsecurity as forzada
