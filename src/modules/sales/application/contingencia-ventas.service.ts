@@ -1,19 +1,20 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { waitUntil } from '@vercel/functions';
-import { Sale, type SaleDocument } from '../infrastructure/schemas/sale.schema';
-import { SaleReturn, type SaleReturnDocument } from '../infrastructure/schemas/sale-return.schema';
+import type { VentaLeida } from '../domain/venta';
+import { esIdValido } from '../domain/id-valido';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
+import { DEVOLUCION_REPOSITORY, type DevolucionRepository } from '../domain/repositories/devolucion.repository';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
-import { anulacionPorContar, anulacionSinNota, FILTRO_RETORNO_POR_CONTAR, FILTRO_RETORNO_SIN_NOTA } from '../domain/notas-pendientes';
+import { anulacionPorContar, anulacionSinNota } from '../domain/notas-pendientes';
 import { origenNotaAnulacion, type DocumentoFiscalVenta } from '../domain/documento-fiscal';
 import {
   EMISION_DOCUMENTO_FISCAL,
@@ -67,8 +68,8 @@ export class ContingenciaVentasService {
 
   constructor(
     private readonly moduleRef: ModuleRef,
-    @InjectModel(Sale.name) private readonly saleModel: Model<SaleDocument>,
-    @InjectModel(SaleReturn.name) private readonly returnModel: Model<SaleReturnDocument>,
+    @Inject(VENTA_REPOSITORY) private readonly ventas: VentaRepository,
+    @Inject(DEVOLUCION_REPOSITORY) private readonly registros: DevolucionRepository,
     private readonly notas: NotaFiscalVentaService,
     private readonly devoluciones: SaleReturnsService,
   ) {}
@@ -87,10 +88,10 @@ export class ContingenciaVentasService {
     user: JwtUser,
     opts: OpcionesTranscripcion = {},
   ): Promise<ResultadoTranscripcion> {
-    const sale = Types.ObjectId.isValid(saleId) ? await this.saleModel.findById(saleId).exec() : null;
+    const sale = esIdValido(saleId) ? await this.ventas.buscarPorId(saleId) : null;
     if (!sale) throw new NotFoundException('Venta no encontrada');
-    assertSedeAccess(user, sale.sedeId.toString());
-    const fiscal = (sale as { documentoFiscal?: DocumentoFiscalVenta }).documentoFiscal;
+    assertSedeAccess(user, sale.sedeId);
+    const fiscal = sale.documentoFiscal;
     // Pendiente, o ya transcrita (reintento para terminar sus notas).
     if (!fiscal || (fiscal.estado !== 'pendiente_contingencia_07' && fiscal.estado !== 'emitido')) {
       throw new BadRequestException(MENSAJE_NO_PENDIENTE);
@@ -134,14 +135,8 @@ export class ContingenciaVentasService {
     const deContingencia = candidatas.filter((v) => porTransmitir[v.documentoFiscal!.documentoId!] !== undefined);
     const sinEmitir = new Map<string, number>();
     if (deContingencia.length > 0) {
-      const registros = await this.returnModel
-        .find({ saleId: { $in: deContingencia.map((v) => v._id as Types.ObjectId) }, ...FILTRO_RETORNO_POR_CONTAR })
-        .select({ saleId: 1 })
-        .lean()
-        .exec();
-      for (const r of registros as unknown as { saleId: unknown }[]) {
-        sinEmitir.set(String(r.saleId), (sinEmitir.get(String(r.saleId)) ?? 0) + 1);
-      }
+      const cuenta = await this.registros.contarSinNotaPorVenta(deContingencia.map((v) => String(v._id)));
+      for (const [id, n] of cuenta) sinEmitir.set(id, n);
     }
     return planas.map((v) => {
       if (!v.documentoFiscal) return v;
@@ -160,7 +155,7 @@ export class ContingenciaVentasService {
 
   /** La venta pasa a `emitido` con su documento de contingencia. No pisa otro documento. */
   private async marcarEmitido(
-    sale: SaleDocument,
+    sale: VentaLeida,
     fiscal: DocumentoFiscalVenta,
     d: DocumentoFiscalEmitido,
   ): Promise<void> {
@@ -174,15 +169,7 @@ export class ContingenciaVentasService {
       qrUrl: d.qrUrl,
       dianStatus: d.dianStatus,
     };
-    await this.saleModel
-      .updateOne(
-        {
-          _id: sale._id,
-          $or: [{ 'documentoFiscal.estado': 'pendiente_contingencia_07' }, { 'documentoFiscal.documentoId': d.documentoId }],
-        },
-        { $set: { documentoFiscal: estado } },
-      )
-      .exec();
+    await this.ventas.fijarDocumentoFiscalSiPendienteOIgual(sale.id, d.documentoId, estado);
   }
 
   /**
@@ -191,18 +178,15 @@ export class ContingenciaVentasService {
    * anuló, la anulación al final (después de anular no hay más operaciones).
    * Se detiene en la primera que falle.
    */
-  private async emitirNotasPendientes(sale: SaleDocument, user: JwtUser): Promise<NotaTranscrita[]> {
-    const registros = await this.returnModel
-      .find({ saleId: sale._id, ...FILTRO_RETORNO_SIN_NOTA })
-      .sort({ createdAt: 1, _id: 1 })
-      .exec();
+  private async emitirNotasPendientes(sale: VentaLeida, user: JwtUser): Promise<NotaTranscrita[]> {
+    const pendientes = await this.registros.listarSinNota(sale.id);
     const out: NotaTranscrita[] = [];
-    for (const registro of registros) {
+    for (const registro of pendientes) {
       const operacion = registro.kind === 'rebaja' ? 'rebaja' : 'devolucion';
       const id = String(registro._id);
       try {
         const nota = await this.notas.emitir(sale, this.devoluciones.solicitudNota(registro, sale), user);
-        await this.returnModel.updateOne({ _id: registro._id }, { $set: { notaFiscal: nota } }).exec();
+        await this.registros.actualizar(registro.id, { notaFiscal: nota as unknown as Record<string, unknown> });
         out.push({ operacion, id, nota });
       } catch (err) {
         out.push({ operacion, id, error: this.motivo(err) });
@@ -217,7 +201,7 @@ export class ContingenciaVentasService {
           { origen: origenNotaAnulacion(id), concepto: '2', motivo: `Anulación de la venta ${sale.saleNumber}` },
           user,
         );
-        await this.saleModel.updateOne({ _id: sale._id }, { $set: { notaAnulacion: nota } }).exec();
+        await this.ventas.fijarNotaAnulacion(sale.id, nota as unknown as Record<string, unknown>);
         out.push({ operacion: 'anulacion', id, nota });
       } catch (err) {
         out.push({ operacion: 'anulacion', id, error: this.motivo(err) });

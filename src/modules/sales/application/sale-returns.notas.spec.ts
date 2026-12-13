@@ -24,6 +24,7 @@ vi.mock('@vercel/functions', () => ({
 import { SaleReturnsService } from './sale-returns.service';
 import { NotaFiscalVentaService, MENSAJE_NOTA_CONTINGENCIA } from './nota-fiscal-venta.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionesEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * La devolución con su nota fiscal (Fase 6B): la nota lleva los MISMOS
@@ -33,21 +34,23 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * plata.
  */
 describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
-  const sedeId = new Types.ObjectId();
-  const saleId = new Types.ObjectId();
-  const HAMB = new Types.ObjectId();
-  const GAS = new Types.ObjectId();
+  const nuevoId = () => new Types.ObjectId().toString();
+  const sedeId = nuevoId();
+  const saleId = nuevoId();
+  const HAMB = nuevoId();
+  const GAS = nuevoId();
   const user = {
     userId: 'u1',
     email: 'cajero@bookipos.local',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   /** 3 hamburguesas con INC ($30.000) y 2 gaseosas con IVA ($10.000). */
   function venta(o: Record<string, unknown> = {}) {
     return {
+      id: saleId,
       _id: saleId,
       saleNumber: 'FV-000123',
       sedeId: { _id: sedeId },
@@ -67,7 +70,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
   let service: SaleReturnsService;
   let registros: any[];
-  let model: any;
+  let model: ReturnType<typeof devolucionesEnMemoria>;
   let stock: any;
   let caja: any;
   let ledger: any;
@@ -77,62 +80,9 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
   let orden: string[];
 
   function build(sale: any = venta(), conNotas = true) {
-    registros = [];
+    model = devolucionesEnMemoria();
+    registros = model.filas as any[];
     orden = [];
-    model = {
-      find: vi.fn((f: any = {}) => {
-        const filtrados = () =>
-          registros.filter(
-            (r) =>
-              (!f.estado || r.estado === f.estado) &&
-              (!f.createdAt || (r.createdAt && r.createdAt < f.createdAt.$lt)) &&
-              (!f.$or || !r.procesandoHasta || r.procesandoHasta < new Date()),
-          );
-        return {
-          sort: () => ({ exec: async () => filtrados(), limit: () => ({ exec: async () => filtrados() }) }),
-          exec: async () => filtrados(),
-        };
-      }),
-      findOne: vi.fn((f: any) => ({
-        exec: async () => registros.find((r) => r.idempotencyKey && r.idempotencyKey === f.idempotencyKey) ?? null,
-      })),
-      create: vi.fn(async (d: any) => {
-        const r = { ...d, _id: new Types.ObjectId(), save: vi.fn(async () => undefined) };
-        registros.push(r);
-        return r;
-      }),
-      // Turno atómico (N1): lo toma quien encuentre la devolución en curso y
-      // sin turno vigente, como el `findOneAndUpdate` condicionado de Mongo.
-      findOneAndUpdate: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          const r = registros.find((x) => String(x._id) === String(f._id));
-          if (!r || !(f.estado?.$in ?? [f.estado]).includes(r.estado)) return null;
-          if (r.procesandoHasta && r.procesandoHasta >= new Date()) return null;
-          Object.assign(r, upd.$set);
-          return r;
-        },
-      })),
-      updateOne: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          const r = registros.find((x) => String(x._id) === String(f._id));
-          // Condicionado al turno propio (N5), como el filtro de Mongo.
-          if ('procesandoHasta' in f && r?.procesandoHasta?.getTime?.() !== f.procesandoHasta?.getTime?.()) {
-            return {};
-          }
-          if (r) Object.assign(r, upd.$set);
-          return {};
-        },
-      })),
-      findById: vi.fn((id: any) => ({
-        exec: async () => registros.find((x) => String(x._id) === String(id)) ?? null,
-      })),
-      deleteOne: vi.fn((f: any) => ({
-        exec: async () => {
-          registros = registros.filter((r) => String(r._id) !== String(f._id));
-          return { deletedCount: 1 };
-        },
-      })),
-    };
     stock = {
       reverseSale: vi.fn(async () => void orden.push('stock')),
       adjust: vi.fn(async () => undefined),
@@ -169,7 +119,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     };
     const notas = new NotaFiscalVentaService({ get: () => puerto } as never);
     service = new SaleReturnsService(
-      model as never,
+      model,
       { getOrFail: vi.fn(async () => sale) } as never,
       stock as never,
       {
@@ -185,7 +135,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
   const devolucion = (extra: Record<string, unknown> = {}) =>
     ({
-      lines: [{ productId: HAMB.toString(), qty: 1 }, { productId: GAS.toString(), qty: 1 }],
+      lines: [{ productId: HAMB, qty: 1 }, { productId: GAS, qty: 1 }],
       reason: 'defectuoso',
       restock: 'inventory',
       refundMethod: 'cash',
@@ -200,7 +150,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('vuelve en proporción: va en la nota como cargo, sale de la caja y del libro (2380)', async () => {
       // Vendido $40.000 con $4.000 de propina; se devuelven $15.000 → $1.500.
       build(venta({ tip: 4_000 }));
-      const r: any = await service.create(saleId.toString(), devolucion(), user);
+      const r: any = await service.create(saleId, devolucion(), user);
       expect(r.refundTotal).toBe(15_000);
       expect(r.tipRefund).toBe(1_500);
       expect(puerto.emitirNota.mock.calls[0][0].propina).toBe(1_500);
@@ -212,10 +162,10 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('devuelto todo en dos veces, vuelve la propina entera (redondeo acumulado)', async () => {
       build(venta({ tip: 3_333 }));
-      await service.create(saleId.toString(), devolucion(), user);
+      await service.create(saleId, devolucion(), user);
       await service.create(
-        saleId.toString(),
-        devolucion({ lines: [{ productId: HAMB.toString(), qty: 2 }, { productId: GAS.toString(), qty: 1 }] }),
+        saleId,
+        devolucion({ lines: [{ productId: HAMB, qty: 2 }, { productId: GAS, qty: 1 }] }),
         user,
       );
       expect(registros.reduce((t, x) => t + x.tipRefund, 0)).toBe(3_333);
@@ -224,7 +174,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('el fiado entero no registró propina: no devuelve propina', async () => {
       build(venta({ tip: 4_000, payment: { method: 'credit' } }));
       cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 0, status: 'open' };
-      const r: any = await service.create(saleId.toString(), devolucion(), user);
+      const r: any = await service.create(saleId, devolucion(), user);
       expect(r.tipRefund).toBe(0);
       expect(ledger.postSaleReturn.mock.calls[0][0].tip).toBe(0);
     });
@@ -232,7 +182,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
   it('emite la nota con los valores del libro, ANTES de mover stock, caja y libro', async () => {
     build();
-    const r: any = await service.create(saleId.toString(), devolucion(), user);
+    const r: any = await service.create(saleId, devolucion(), user);
     expect(orden).toEqual(['nota', 'stock', 'caja', 'libro']);
     const [s] = puerto.emitirNota.mock.calls[0];
     expect(s.origen).toBe(`devolucion:${String(r._id)}`);
@@ -240,8 +190,8 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     expect(s.motivo).toMatch(/Devolución de la venta FV-000123 \(producto defectuoso\)/);
     // Los mismos `refund`/`refundTax` que van al asiento: DIAN y libro dicen lo mismo.
     expect(s.lineas).toEqual([
-      { productId: HAMB.toString(), qty: 1, valor: 10_000, impuesto: 741 },
-      { productId: GAS.toString(), qty: 1, valor: 5_000, impuesto: 799 },
+      { productId: HAMB, qty: 1, valor: 10_000, impuesto: 741 },
+      { productId: GAS, qty: 1, valor: 5_000, impuesto: 799 },
     ]);
     const asiento = ledger.postSaleReturn.mock.calls[0][0];
     expect(asiento.refundTotal).toBe(15_000);
@@ -255,7 +205,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
   it('si la nota falla (tope, PIN…), la devolución se retira y no se mueve nada', async () => {
     build();
     puerto.emitirNota.mockRejectedValue(new ConflictException('excede lo que queda por acreditar'));
-    await expect(service.create(saleId.toString(), devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.create(saleId, devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
     expect(registros).toHaveLength(0);
     expect(stock.reverseSale).not.toHaveBeenCalled();
     expect(caja.movement).not.toHaveBeenCalled();
@@ -265,7 +215,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
   it('un fallo de la DIAN al transmitir no deja la devolución a medias', async () => {
     build();
     puerto.transmitir.mockRejectedValue(new Error('DIAN caída'));
-    const r: any = await service.create(saleId.toString(), devolucion(), user);
+    const r: any = await service.create(saleId, devolucion(), user);
     expect(orden).toEqual(['nota', 'stock', 'caja', 'libro']);
     expect(r.notaFiscal.estado).toBe('emitida');
     await expect(Promise.all(enSegundoPlano)).resolves.toBeDefined();
@@ -274,7 +224,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
   it('venta sin documento fiscal: la devolución sigue y queda dicho que no lleva nota', async () => {
     build();
     puerto.emitirNota.mockResolvedValue({ estado: 'sin_nota', motivo: 'La venta no tiene documento electrónico' });
-    const r: any = await service.create(saleId.toString(), devolucion(), user);
+    const r: any = await service.create(saleId, devolucion(), user);
     expect(r.notaFiscal).toEqual({ estado: 'sin_nota', motivo: 'La venta no tiene documento electrónico' });
     expect(stock.reverseSale).toHaveBeenCalledTimes(1);
     await Promise.all(enSegundoPlano);
@@ -284,23 +234,23 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
   it('POS anónimo pendiente de contingencia: sin nota, con el motivo de la contingencia', async () => {
     build(venta({ documentoFiscal: { solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' } }));
     puerto.emitirNota.mockResolvedValue({ estado: 'sin_nota', motivo: 'x' });
-    const r: any = await service.create(saleId.toString(), devolucion(), user);
+    const r: any = await service.create(saleId, devolucion(), user);
     expect(r.notaFiscal.motivo).toBe(MENSAJE_NOTA_CONTINGENCIA);
   });
 
   it('documento todavía emitiéndose: 409 y no se mueve nada', async () => {
     build(venta({ documentoFiscal: { solicitado: 'fev', estado: 'en_proceso' } }));
     puerto.emitirNota.mockResolvedValue({ estado: 'sin_nota', motivo: 'x' });
-    await expect(service.create(saleId.toString(), devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.create(saleId, devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
     expect(stock.reverseSale).not.toHaveBeenCalled();
   });
 
   it('reintento con la misma llave: devuelve la misma devolución, sin otra nota ni otro movimiento', async () => {
     build();
-    const a: any = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-1' }), user);
-    const b: any = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-1' }), user);
-    expect(b).toBe(a);
-    expect(model.create).toHaveBeenCalledTimes(1);
+    const a: any = await service.create(saleId, devolucion({ idempotencyKey: 'k-1' }), user);
+    const b: any = await service.create(saleId, devolucion({ idempotencyKey: 'k-1' }), user);
+    expect(b.id).toBe(a.id);
+    expect(model.crear).toHaveBeenCalledTimes(1);
     expect(puerto.emitirNota).toHaveBeenCalledTimes(1);
     expect(stock.reverseSale).toHaveBeenCalledTimes(1);
     expect(caja.movement).toHaveBeenCalledTimes(1);
@@ -310,7 +260,9 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     build();
     // Registro de antes de los pasos (sin `estado`): se trata como completo.
     registros.push({
-      _id: new Types.ObjectId(),
+      id: 'r-k2',
+      _id: 'r-k2',
+      saleId,
       idempotencyKey: 'k-2',
       reason: 'defectuoso',
       restock: 'inventory',
@@ -323,7 +275,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       ],
       save: vi.fn(),
     });
-    const r: any = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-2' }), user);
+    const r: any = await service.create(saleId, devolucion({ idempotencyKey: 'k-2' }), user);
     expect(puerto.emitirNota.mock.calls[0][0].origen).toBe(`devolucion:${String(r._id)}`);
     expect(stock.reverseSale).not.toHaveBeenCalled();
     expect(r.notaFiscal.estado).toBe('emitida');
@@ -335,7 +287,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('si falla el stock, queda en curso con la nota; el reintento lo termina sin repetir la nota', async () => {
       build();
       stock.reverseSale.mockRejectedValueOnce(new Error('kárdex caído'));
-      await expect(service.create(saleId.toString(), conLlave('k-s'), user)).rejects.toThrow('kárdex caído');
+      await expect(service.create(saleId, conLlave('k-s'), user)).rejects.toThrow('kárdex caído');
       const r = registros[0];
       expect(r.estado).toBe('en_curso');
       expect(r.carteraHecha).toBe(true);
@@ -344,8 +296,8 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       expect(caja.movement).not.toHaveBeenCalled();
       expect(ledger.postSaleReturn).not.toHaveBeenCalled();
 
-      const otra: any = await service.create(saleId.toString(), conLlave('k-s'), user);
-      expect(otra).toBe(r);
+      const otra: any = await service.create(saleId, conLlave('k-s'), user);
+      expect(otra.id).toBe(r.id);
       expect(registros).toHaveLength(1);
       expect(puerto.emitirNota).toHaveBeenCalledTimes(1);
       expect(stock.reverseSale).toHaveBeenCalledTimes(2);
@@ -357,31 +309,31 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('si falla la caja, el libro sigue; el reintento anota solo la caja', async () => {
       build();
       caja.movement.mockRejectedValueOnce(new Error('No hay una caja abierta en esta sede'));
-      const r: any = await service.create(saleId.toString(), conLlave('k-c'), user);
+      const r: any = await service.create(saleId, conLlave('k-c'), user);
       // Solo falta la caja (N6): queda a la vista como pendiente de caja.
       expect(r.estado).toBe('pendiente_caja');
       expect(r.stockHecho).toBe(true);
       expect(r.cajaHecha).toBe(false);
       expect(r.asientoHecho).toBe(true);
 
-      await service.create(saleId.toString(), conLlave('k-c'), user);
+      await service.create(saleId, conLlave('k-c'), user);
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
       expect(caja.movement).toHaveBeenCalledTimes(2);
       expect(caja.movement.mock.calls[1][0].amount).toBe(15_000);
       expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
-      expect(r.estado).toBe('completa');
+      expect(registros[0]!.estado).toBe('completa');
     });
 
     it('si falla el libro, el reintento postea solo el asiento', async () => {
       build();
       ledger.postSaleReturn.mockRejectedValueOnce(new Error('libro caído'));
-      await expect(service.create(saleId.toString(), conLlave('k-l'), user)).rejects.toThrow('libro caído');
+      await expect(service.create(saleId, conLlave('k-l'), user)).rejects.toThrow('libro caído');
       const r = registros[0];
       expect(r.stockHecho).toBe(true);
       expect(r.cajaHecha).toBe(true);
       expect(r.asientoHecho).toBe(false);
 
-      await service.create(saleId.toString(), conLlave('k-l'), user);
+      await service.create(saleId, conLlave('k-l'), user);
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
       expect(caja.movement).toHaveBeenCalledTimes(1);
       expect(ledger.postSaleReturn).toHaveBeenCalledTimes(2);
@@ -390,8 +342,8 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('una devolución completa no se vuelve a mover en el reintento', async () => {
       build();
-      await service.create(saleId.toString(), conLlave('k-ok'), user);
-      await service.create(saleId.toString(), conLlave('k-ok'), user);
+      await service.create(saleId, conLlave('k-ok'), user);
+      await service.create(saleId, conLlave('k-ok'), user);
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
       expect(caja.movement).toHaveBeenCalledTimes(1);
       expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
@@ -399,7 +351,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('fiado: si la cartera ya bajó por esta devolución, el reintento no la vuelve a bajar', async () => {
       build(venta({ payment: { method: 'credit' } }));
-      const returnId = new Types.ObjectId();
+      const returnId = nuevoId();
       cxc = {
         _id: new Types.ObjectId(),
         amount: 25_000,
@@ -408,7 +360,9 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
         ajustes: [{ returnId: String(returnId), amount: 15_000 }],
       };
       const r: any = {
+        id: returnId,
         _id: returnId,
+        saleId,
         idempotencyKey: 'k-f',
         estado: 'en_curso',
         carteraHecha: false,
@@ -429,7 +383,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
         save: vi.fn(async () => undefined),
       };
       registros.push(r);
-      await service.create(saleId.toString(), conLlave('k-f'), user);
+      await service.create(saleId, conLlave('k-f'), user);
       expect(receivables.findOneAndUpdate).not.toHaveBeenCalled();
       expect(cxc.amount).toBe(25_000);
       expect(r.abonoCartera).toBe(15_000);
@@ -451,10 +405,10 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
           }),
         );
       });
-      const primera = service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1' }), user);
+      const primera = service.create(saleId, devolucion({ idempotencyKey: 'k-n1' }), user);
       await enStock;
       await expect(
-        service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1' }), user),
+        service.create(saleId, devolucion({ idempotencyKey: 'k-n1' }), user),
       ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('se está procesando') });
       soltar();
       const r: any = await primera;
@@ -462,7 +416,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
       expect(caja.movement).toHaveBeenCalledTimes(1);
       expect(ledger.postSaleReturn).toHaveBeenCalledTimes(1);
-      expect(r.procesandoHasta).toBeNull();
+      expect(registros[0]!.procesandoHasta).toBeNull();
     });
 
     it('suelta solo su propio turno: si venció y otra petición lo tomó, no se lo quita (N5)', async () => {
@@ -477,7 +431,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
           }),
         );
       });
-      const primera = service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n5' }), user);
+      const primera = service.create(saleId, devolucion({ idempotencyKey: 'k-n5' }), user);
       await enStock;
       // El turno de A venció y B lo tomó con su propio valor.
       const deB = new Date(Date.now() + 4 * 60_000);
@@ -490,19 +444,19 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('al fallar suelta el turno: el reintento entra enseguida', async () => {
       build();
       stock.reverseSale.mockRejectedValueOnce(new Error('kárdex caído'));
-      await expect(service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1b' }), user)).rejects.toThrow();
+      await expect(service.create(saleId, devolucion({ idempotencyKey: 'k-n1b' }), user)).rejects.toThrow();
       expect(registros[0].procesandoHasta).toBeNull();
-      const r: any = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1b' }), user);
+      const r: any = await service.create(saleId, devolucion({ idempotencyKey: 'k-n1b' }), user);
       expect(r.estado).toBe('completa');
     });
 
     it('un turno vencido (la petición murió) se puede retomar', async () => {
       build();
       ledger.postSaleReturn.mockRejectedValueOnce(new Error('libro caído'));
-      await expect(service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1c' }), user)).rejects.toThrow();
+      await expect(service.create(saleId, devolucion({ idempotencyKey: 'k-n1c' }), user)).rejects.toThrow();
       // Como si la petición hubiera muerto sin soltarlo, hace rato.
       registros[0].procesandoHasta = new Date(Date.now() - 1_000);
-      const r: any = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-n1c' }), user);
+      const r: any = await service.create(saleId, devolucion({ idempotencyKey: 'k-n1c' }), user);
       expect(r.estado).toBe('completa');
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
     });
@@ -512,7 +466,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     /** Devolución sin llave que falló en el stock hace `minutos`. */
     async function varada(minutos: number) {
       stock.reverseSale.mockRejectedValueOnce(new Error('kárdex caído'));
-      await expect(service.create(saleId.toString(), devolucion(), user)).rejects.toThrow();
+      await expect(service.create(saleId, devolucion(), user)).rejects.toThrow();
       const r = registros[registros.length - 1];
       r.createdAt = new Date(Date.now() - minutos * 60_000);
       return r;
@@ -547,7 +501,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       build();
       stock.reverseSale.mockRejectedValueOnce(new Error('kárdex caído'));
       await expect(
-        service.create(saleId.toString(), devolucion({ refundMethod: 'transfer' }), user),
+        service.create(saleId, devolucion({ refundMethod: 'transfer' }), user),
       ).rejects.toThrow();
       registros[0].createdAt = new Date(Date.now() - 30 * 60_000);
       const res = await service.completarVaradas();
@@ -609,15 +563,15 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
   describe('reintento con otra carga (D2)', () => {
     it.each([
-      ['otra cantidad', { lines: [{ productId: HAMB.toString(), qty: 2 }] }],
+      ['otra cantidad', { lines: [{ productId: HAMB, qty: 2 }] }],
       ['otro medio', { refundMethod: 'transfer' }],
       ['otro destino', { restock: 'waste' }],
       ['otro motivo', { reason: 'otro' }],
     ])('%s con la misma llave: 409 y no se mueve nada', async (_n, extra) => {
       build();
-      await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-d2' }), user);
+      await service.create(saleId, devolucion({ idempotencyKey: 'k-d2' }), user);
       await expect(
-        service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-d2', ...extra }), user),
+        service.create(saleId, devolucion({ idempotencyKey: 'k-d2', ...extra }), user),
       ).rejects.toMatchObject({ status: 409 });
       expect(registros).toHaveLength(1);
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
@@ -625,16 +579,16 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('la misma carga en otro orden de líneas es el mismo reintento', async () => {
       build();
-      const r = await service.create(saleId.toString(), devolucion({ idempotencyKey: 'k-o' }), user);
+      const r = await service.create(saleId, devolucion({ idempotencyKey: 'k-o' }), user);
       const otra = await service.create(
-        saleId.toString(),
+        saleId,
         devolucion({
           idempotencyKey: 'k-o',
-          lines: [{ productId: GAS.toString(), qty: 1 }, { productId: HAMB.toString(), qty: 1 }],
+          lines: [{ productId: GAS, qty: 1 }, { productId: HAMB, qty: 1 }],
         }),
         user,
       );
-      expect(otra).toBe(r);
+      expect(otra.id).toBe(r.id);
     });
   });
 
@@ -656,8 +610,8 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('devolver el 100 % de los productos devuelve la propina entera', async () => {
       build(conDescuento());
       const r: any = await service.create(
-        saleId.toString(),
-        devolucion({ lines: [{ productId: HAMB.toString(), qty: 3 }, { productId: GAS.toString(), qty: 2 }] }),
+        saleId,
+        devolucion({ lines: [{ productId: HAMB, qty: 3 }, { productId: GAS, qty: 2 }] }),
         user,
       );
       expect(r.refundTotal).toBe(40_000);
@@ -666,11 +620,11 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('en pedazos también: la suma de los pedazos es la propina entera', async () => {
       build(conDescuento());
-      await service.create(saleId.toString(), devolucion({ lines: [{ productId: HAMB.toString(), qty: 1 }] }), user);
-      await service.create(saleId.toString(), devolucion({ lines: [{ productId: GAS.toString(), qty: 1 }] }), user);
+      await service.create(saleId, devolucion({ lines: [{ productId: HAMB, qty: 1 }] }), user);
+      await service.create(saleId, devolucion({ lines: [{ productId: GAS, qty: 1 }] }), user);
       await service.create(
-        saleId.toString(),
-        devolucion({ lines: [{ productId: HAMB.toString(), qty: 2 }, { productId: GAS.toString(), qty: 1 }] }),
+        saleId,
+        devolucion({ lines: [{ productId: HAMB, qty: 2 }, { productId: GAS, qty: 1 }] }),
         user,
       );
       expect(registros.reduce((t, x) => t + x.refundTotal, 0)).toBe(40_000);
@@ -684,7 +638,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('baja la cartera en vez de sacar plata: sin salida de caja y el asiento contra la 1305', async () => {
       build(fiada());
       cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 0, status: 'open' };
-      const r: any = await service.create(saleId.toString(), devolucion(), user);
+      const r: any = await service.create(saleId, devolucion(), user);
       expect(cxc.amount).toBe(25_000);
       expect(cxc.status).toBe('open');
       const upd = receivables.findOneAndUpdate.mock.calls[0][1];
@@ -697,7 +651,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('con abonos: baja hasta el saldo y solo el resto sale en efectivo', async () => {
       build(fiada());
       cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 30_000, status: 'partial' };
-      await service.create(saleId.toString(), devolucion(), user);
+      await service.create(saleId, devolucion(), user);
       expect(cxc.amount).toBe(30_000);
       expect(cxc.status).toBe('paid');
       expect(caja.movement.mock.calls[0][0].amount).toBe(5_000);
@@ -714,7 +668,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
         },
       }));
       puerto.emitirNota.mockRejectedValue(new ConflictException('sin PIN'));
-      await expect(service.create(saleId.toString(), devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.create(saleId, devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
       expect(cxc.amount).toBe(40_000);
       expect(registros).toHaveLength(0);
       expect(stock.reverseSale).not.toHaveBeenCalled();
@@ -723,8 +677,8 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     it('fiado a un empleado (sin CxC): 409, la nómina no admite rebaja parcial', async () => {
       build(fiada());
       cxc = null;
-      await expect(service.create(saleId.toString(), devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
-      expect(model.create).not.toHaveBeenCalled();
+      await expect(service.create(saleId, devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
+      expect(model.crear).not.toHaveBeenCalled();
     });
   });
 });

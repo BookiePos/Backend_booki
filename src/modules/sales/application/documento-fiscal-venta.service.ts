@@ -6,10 +6,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { waitUntil } from '@vercel/functions';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
+import type { VentaData, VentaLeida } from '../domain/venta';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import type {
   DocumentoFiscalSolicitado,
@@ -60,21 +59,21 @@ export class DocumentoFiscalVentaService {
 
   constructor(
     private readonly moduleRef: ModuleRef,
-    @InjectModel(Sale.name) private readonly saleModel: Model<SaleDocument>,
+    @Inject(VENTA_REPOSITORY) private readonly ventas: VentaRepository,
     @Optional() @Inject(PLAZO_EMISION_FISCAL_MS) plazoMs?: number,
   ) {
     this.plazoMs = plazoMs ?? PLAZO_POR_DEFECTO_MS;
   }
 
-  async alCobrar(
-    sale: SaleDocument,
+  async alCobrar<V extends VentaLeida>(
+    sale: V,
     solicitado: DocumentoFiscalSolicitado | undefined,
     user: JwtUser,
     opts: { offline?: boolean } = {},
-  ): Promise<SaleDocument> {
+  ): Promise<V> {
     if (!solicitado) return sale;
     try {
-      const previo = (sale as { documentoFiscal?: DocumentoFiscalVenta }).documentoFiscal;
+      const previo = sale.documentoFiscal;
       // Reintento del mismo cobro (llave de idempotencia): ya quedó emitido.
       if (previo?.estado === 'emitido' && previo.solicitado === solicitado) return sale;
 
@@ -96,7 +95,7 @@ export class DocumentoFiscalVentaService {
     return sale;
   }
 
-  private transcribirDetras(sale: SaleDocument, solicitado: DocumentoFiscalSolicitado, user: JwtUser): void {
+  private transcribirDetras(sale: VentaLeida, solicitado: DocumentoFiscalSolicitado, user: JwtUser): void {
     let servicio: ContingenciaVentasService | null = null;
     try {
       servicio = this.moduleRef.get(ContingenciaVentasService, { strict: false });
@@ -108,12 +107,8 @@ export class DocumentoFiscalVentaService {
       servicio.transcribir(String(sale._id), user).catch(async (err: unknown) => {
         const error = this.motivo(err);
         this.logger.warn(`Venta ${String(sale._id)} sin transcribir en contingencia: ${(err as Error)?.name ?? 'Error'}`);
-        await this.saleModel
-          .updateOne(
-            { _id: sale._id, 'documentoFiscal.estado': 'pendiente_contingencia_07' },
-            { $set: { documentoFiscal: { solicitado, estado: 'pendiente_contingencia_07', error } } },
-          )
-          .exec()
+        await this.ventas
+          .fijarDocumentoFiscalSiPendiente(sale.id, { solicitado, estado: 'pendiente_contingencia_07', error })
           .catch(() => undefined);
       }),
     );
@@ -130,7 +125,7 @@ export class DocumentoFiscalVentaService {
   }
 
   private async emitirAcotado(
-    sale: SaleDocument,
+    sale: VentaLeida,
     solicitado: DocumentoFiscalSolicitado,
     user: JwtUser,
   ): Promise<DocumentoFiscalVenta> {
@@ -213,24 +208,14 @@ export class DocumentoFiscalVentaService {
   }
 
   /** Deja el estado en la venta (y en la respuesta). Un fallo aquí no rompe el cobro. */
-  private async guardar(sale: SaleDocument, estado: DocumentoFiscalVenta): Promise<void> {
-    const s = sale as unknown as {
-      set?: (k: string, v: unknown) => void;
-      documentoFiscal?: DocumentoFiscalVenta;
-    };
-    if (typeof s.set === 'function') s.set('documentoFiscal', estado);
-    else s.documentoFiscal = estado;
+  private async guardar(sale: VentaLeida, estado: DocumentoFiscalVenta): Promise<void> {
+    (sale as VentaData).documentoFiscal = estado;
     try {
-      await this.saleModel
-        // Un `emitido` ya guardado no se pisa nunca: ni con el `en_proceso`
-        // de esta misma petición si la emisión tardía terminó antes, ni con
-        // el `error` (409) de un reintento que pidió el otro documento. Si se
-        // pisara, la venta perdería la referencia a su documento fiscal.
-        .updateOne(
-          { _id: sale._id, 'documentoFiscal.estado': { $ne: 'emitido' } },
-          { $set: { documentoFiscal: estado } },
-        )
-        .exec();
+      // Un `emitido` ya guardado no se pisa nunca: ni con el `en_proceso`
+      // de esta misma petición si la emisión tardía terminó antes, ni con
+      // el `error` (409) de un reintento que pidió el otro documento. Si se
+      // pisara, la venta perdería la referencia a su documento fiscal.
+      await this.ventas.fijarDocumentoFiscalSiNoEmitido(sale.id, estado);
     } catch (err) {
       this.logger.error(
         `No se guardó el estado del documento fiscal de la venta ${String(sale._id)}: ${(err as Error)?.name ?? 'Error'}`,

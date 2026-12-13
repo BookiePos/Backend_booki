@@ -1,12 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ConflictException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 // SWC emite `Object` como metadata de tipo para los @Prop() con uniones de
-// literales (p.ej. `status: 'open' | 'closed'`), y @nestjs/mongoose lanza al
-// no poder inferir el tipo cuando se importan los esquemas. Estos tests no usan
-// los esquemas reales (los modelos van mockeados), así que neutralizamos los
-// decoradores/SchemaFactory para poder importar el servicio.
+// literales y @nestjs/mongoose lanza al importar esquemas ajenos que el
+// servicio arrastra: neutralizamos decoradores/SchemaFactory para poder
+// importar el servicio. Las cuentas van en un repositorio en memoria.
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
   return {
@@ -21,129 +19,80 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { OrdersService } from './orders.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { cuentaDePrueba, cuentasEnMemoria, nuevoIdDePrueba } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Comportamiento de la guarda de concurrencia en OrdersService.checkout.
  * Se instancia el servicio DIRECTAMENTE con dependencias mockeadas (sin DI de
  * Nest ni Mongo real). El constructor es:
- *   (orderModel, counterModel, cajaSessionModel, sedes, catalog, sales)
+ *   (cuentas, contadores, sesionesCaja, sedes, catalog, sales, documentoFiscal?)
  */
 describe('OrdersService.checkout (guarda de concurrencia)', () => {
-  const sedeId = new Types.ObjectId();
-  const orderObjId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const orderId = nuevoIdDePrueba();
 
   const user: JwtUser = {
     userId: 'u1',
     email: 'cajero@erp.local',
     name: 'Cajero',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
-  // Documento de orden 'open' devuelto por getOrFail (findById...populate...exec).
-  // sedeId viene "populado" como objeto con _id (sedeIdOf lo lee así).
-  function openOrderDoc() {
-    return {
-      _id: orderObjId,
-      id: orderObjId.toString(),
-      status: 'open',
-      sedeId: { _id: sedeId, code: 'S1', name: 'Sede 1' },
-      lines: [
-        { productId: new Types.ObjectId(), qty: 2 },
-      ],
-    };
-  }
-
   const dto = { payment: { method: 'cash' as const } } as any;
 
-  let orderModel: any;
-  let counterModel: any;
-  let cajaSessionModel: any;
+  let cuentas: ReturnType<typeof cuentasEnMemoria>;
   let sedes: any;
-  let catalog: any;
   let sales: any;
   let service: OrdersService;
 
   beforeEach(() => {
-    orderModel = {
-      findById: vi.fn().mockReturnValue({
-        populate: () => ({ exec: () => Promise.resolve(openOrderDoc()) }),
-      }),
-      findOneAndUpdate: vi
-        .fn()
-        .mockReturnValue({ exec: () => Promise.resolve(openOrderDoc()) }),
-      updateOne: vi.fn().mockReturnValue({ exec: () => Promise.resolve({}) }),
-    };
-    counterModel = {};
-    cajaSessionModel = {};
-    sedes = {};
-    catalog = {};
-    sales = {
-      create: vi
-        .fn()
-        .mockResolvedValue({ _id: new Types.ObjectId() }),
-    };
-    service = new OrdersService(
-      orderModel,
-      counterModel,
-      cajaSessionModel,
-      sedes,
-      catalog,
-      sales,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
-    );
+    cuentas = cuentasEnMemoria([
+      cuentaDePrueba({ id: orderId, _id: orderId, sedeId, lines: [{ productId: nuevoIdDePrueba(), qty: 2 } as never] }),
+    ]);
+    sedes = { findOrFail: vi.fn(async (id: string) => ({ id, code: 'S1', name: 'Sede 1' })) };
+    sales = { create: vi.fn().mockResolvedValue({ id: nuevoIdDePrueba(), _id: nuevoIdDePrueba() }) };
+    service = new OrdersService(cuentas, {} as any, {} as any, sedes, {} as any, sales);
   });
 
   it('lanza ConflictException y NO crea la venta si el flip open→closed devuelve null', async () => {
-    // Otro proceso ya cobró: el findOneAndUpdate condicional no encuentra la
-    // cuenta abierta.
-    orderModel.findOneAndUpdate.mockReturnValue({
-      exec: () => Promise.resolve(null),
-    });
+    // Otro proceso ya cobró: la toma condicional no encuentra la cuenta abierta.
+    cuentas.tomarCobro.mockResolvedValueOnce(null);
 
-    await expect(service.checkout(orderObjId.toString(), dto, user)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    await expect(service.checkout(orderId, dto, user)).rejects.toBeInstanceOf(ConflictException);
     expect(sales.create).not.toHaveBeenCalled();
     // No debe intentar enlazar ninguna venta.
-    expect(orderModel.updateOne).not.toHaveBeenCalled();
+    expect(cuentas.enlazarVenta).not.toHaveBeenCalled();
   });
 
   it('camino feliz: crea la venta una vez y enlaza el saleId a la cuenta cerrada', async () => {
-    const saleId = new Types.ObjectId();
-    sales.create.mockResolvedValue({ _id: saleId });
+    const saleId = nuevoIdDePrueba();
+    sales.create.mockResolvedValue({ id: saleId, _id: saleId });
 
-    const result = await service.checkout(orderObjId.toString(), dto, user);
+    const result = await service.checkout(orderId, dto, user);
 
     expect(sales.create).toHaveBeenCalledTimes(1);
-    // Se enlaza el saleId con updateOne.
-    expect(orderModel.updateOne).toHaveBeenCalledTimes(1);
-    const [filter, update] = orderModel.updateOne.mock.calls[0];
-    expect(filter).toEqual({ _id: orderObjId });
-    // `saleId` guarda la última venta porque ya lo leen las pantallas;
-    // `saleIds` las acumula todas, que es lo que importa cuando la cuenta se
-    // dividió entre varios.
-    expect(update).toEqual({
-      $set: { saleId },
-      $push: { saleIds: saleId },
-    });
-    expect(result).toMatchObject({ _id: saleId });
+    // Se enlaza el saleId: `saleId` guarda la última venta porque ya lo leen
+    // las pantallas; `saleIds` las acumula todas, que es lo que importa cuando
+    // la cuenta se dividió entre varios.
+    expect(cuentas.enlazarVenta).toHaveBeenCalledTimes(1);
+    expect(cuentas.enlazarVenta).toHaveBeenCalledWith(orderId, saleId);
+    expect(cuentas.filas[0]).toMatchObject({ status: 'closed', saleId, saleIds: [saleId] });
+    expect(result).toMatchObject({ id: saleId });
   });
 
   it('si sales.create lanza: revierte la cuenta a open y propaga el error', async () => {
     const boom = new Error('inventario insuficiente');
     sales.create.mockRejectedValue(boom);
 
-    await expect(
-      service.checkout(orderObjId.toString(), dto, user),
-    ).rejects.toBe(boom);
+    await expect(service.checkout(orderId, dto, user)).rejects.toBe(boom);
 
     // Se libera la cuenta (status open) para reintentar el cobro.
-    expect(orderModel.updateOne).toHaveBeenCalledTimes(1);
-    const [filter, update] = orderModel.updateOne.mock.calls[0];
-    expect(filter).toEqual({ _id: orderObjId });
-    expect(update).toMatchObject({ $set: { status: 'open' } });
-    expect(update.$unset).toHaveProperty('closedAt');
+    expect(cuentas.devolverCobro).toHaveBeenCalledTimes(1);
+    expect(cuentas.devolverCobro.mock.calls[0]![0]).toBe(orderId);
+    expect(cuentas.filas[0]!.status).toBe('open');
+    expect(cuentas.filas[0]!.closedAt).toBeUndefined();
+    expect(cuentas.enlazarVenta).not.toHaveBeenCalled();
   });
 });
 
@@ -152,18 +101,11 @@ describe('OrdersService.checkout (guarda de concurrencia)', () => {
  * enlazar la venta, y nunca revierte el cobro.
  */
 describe('OrdersService.checkout · documento fiscal', () => {
-  const sedeId = new Types.ObjectId();
-  const orderObjId = new Types.ObjectId();
-  const user = { userId: 'u1', email: 'c@x.co', sedeIds: [sedeId.toString()], permissions: ['pos.sell'] } as unknown as JwtUser;
-  const order = () => ({
-    _id: orderObjId,
-    id: orderObjId.toString(),
-    status: 'open',
-    sedeId: { _id: sedeId, code: 'S1', name: 'Sede 1' },
-    lines: [{ productId: new Types.ObjectId(), qty: 1 }],
-  });
+  const sedeId = nuevoIdDePrueba();
+  const orderId = nuevoIdDePrueba();
+  const user = { userId: 'u1', email: 'c@x.co', sedeIds: [sedeId], permissions: ['pos.sell'] } as unknown as JwtUser;
 
-  let orderModel: any;
+  let cuentas: ReturnType<typeof cuentasEnMemoria>;
   let sales: any;
   let documentoFiscal: any;
   let orden: string[];
@@ -171,29 +113,28 @@ describe('OrdersService.checkout · documento fiscal', () => {
 
   beforeEach(() => {
     orden = [];
-    orderModel = {
-      findById: vi.fn().mockReturnValue({ populate: () => ({ exec: () => Promise.resolve(order()) }) }),
-      findOneAndUpdate: vi.fn().mockReturnValue({ exec: () => Promise.resolve(order()) }),
-      updateOne: vi.fn(() => ({
-        exec: () => {
-          orden.push('enlazar');
-          return Promise.resolve({});
-        },
-      })),
-    };
-    sales = { create: vi.fn(async () => (orden.push('venta'), { _id: new Types.ObjectId() })) };
+    cuentas = cuentasEnMemoria([
+      cuentaDePrueba({ id: orderId, _id: orderId, sedeId, lines: [{ productId: nuevoIdDePrueba(), qty: 1 } as never] }),
+    ]);
+    const enlazar = cuentas.enlazarVenta.getMockImplementation()!;
+    cuentas.enlazarVenta.mockImplementation(async (...a: Parameters<typeof enlazar>) => {
+      orden.push('enlazar');
+      return enlazar(...a);
+    });
+    sales = { create: vi.fn(async () => (orden.push('venta'), { id: nuevoIdDePrueba(), _id: nuevoIdDePrueba() })) };
     documentoFiscal = {
       alCobrar: vi.fn(async (sale: any) => {
         orden.push('documento');
         return Object.assign(sale, { documentoFiscal: { estado: 'emitido' } });
       }),
     };
-    service = new OrdersService(orderModel, {} as any, {} as any, {} as any, {} as any, sales, {} as any, documentoFiscal);
+    const sedes = { findOrFail: vi.fn(async (id: string) => ({ id, code: 'S1', name: 'Sede 1' })) };
+    service = new OrdersService(cuentas, {} as any, {} as any, sedes as any, {} as any, sales, documentoFiscal);
   });
 
   it('pide el documento después de crear y enlazar la venta, y lo devuelve en la respuesta', async () => {
     const r: any = await service.checkout(
-      orderObjId.toString(),
+      orderId,
       { payment: { method: 'cash' }, documentoFiscal: 'pos_anonimo' } as any,
       user,
     );
@@ -203,14 +144,14 @@ describe('OrdersService.checkout · documento fiscal', () => {
   });
 
   it('sin documentoFiscal en el DTO no se pide nada (compatible con el Frontend actual)', async () => {
-    await service.checkout(orderObjId.toString(), { payment: { method: 'cash' } } as any, user);
+    await service.checkout(orderId, { payment: { method: 'cash' } } as any, user);
     expect(documentoFiscal.alCobrar).toHaveBeenCalledWith(expect.anything(), undefined, user);
   });
 
   it('si la venta falla no se pide documento', async () => {
     sales.create.mockRejectedValue(new Error('sin stock'));
     await expect(
-      service.checkout(orderObjId.toString(), { payment: { method: 'cash' }, documentoFiscal: 'fev' } as any, user),
+      service.checkout(orderId, { payment: { method: 'cash' }, documentoFiscal: 'fev' } as any, user),
     ).rejects.toThrow('sin stock');
     expect(documentoFiscal.alCobrar).not.toHaveBeenCalled();
   });

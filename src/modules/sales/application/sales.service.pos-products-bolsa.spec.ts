@@ -35,7 +35,7 @@ describe('SalesService · pos-products · bolsaPlastica', () => {
     const service = Object.create(SalesService.prototype) as Record<string, unknown>;
     service.sedes = { findOrFail: vi.fn().mockResolvedValue({}) };
     service.catalog = catalog;
-    service.stockItemModel = { find: () => ({ exec: () => Promise.resolve([]) }) };
+    service.existencias = { listar: () => Promise.resolve([]) };
     return (service as unknown as SalesService).posProducts(sedeId, duena);
   }
 

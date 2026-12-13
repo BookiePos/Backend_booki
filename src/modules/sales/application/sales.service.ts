@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -14,27 +15,26 @@ import { origenNotaAnulacion } from '../domain/documento-fiscal';
 import { MENSAJE_FUERA_DE_SEMANA_POS, puedeAnularPos } from '../domain/ventana-anulacion';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
+import { esIdValido } from '../domain/id-valido';
+import type { SedeRefData } from '../domain/venta';
+import type { VentaConSede, VentaData, VentaLeida } from '../domain/venta';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
+import { CONTADOR_REPOSITORY, type ContadorRepository } from '../domain/repositories/contador.repository';
+import { DEVOLUCION_REPOSITORY, type DevolucionRepository } from '../domain/repositories/devolucion.repository';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
 import {
-  SaleReturn,
-  SaleReturnDocument,
-} from '../infrastructure/schemas/sale-return.schema';
+  EXISTENCIA_REPOSITORY,
+  type ExistenciaRepository,
+} from '../../inventory/domain/repositories/existencia.repository';
 import {
-  Counter,
-  CounterDocument,
-} from '../infrastructure/schemas/counter.schema';
+  SESION_CAJA_REPOSITORY,
+  type SesionCajaRepository,
+} from '../../caja/domain/repositories/sesion-caja.repository';
 import {
-  StockItem,
-  StockItemDocument,
-} from '../../inventory/infrastructure/schemas/stock-item.schema';
-import {
-  CajaSession,
-  CajaSessionDocument,
-} from '../../caja/infrastructure/schemas/caja-session.schema';
-import {
-  CajaMovement,
-  CajaMovementDocument,
-} from '../../caja/infrastructure/schemas/caja-movement.schema';
+  MOVIMIENTO_CAJA_REPOSITORY,
+  type MovimientoCajaRepository,
+} from '../../caja/domain/repositories/movimiento-caja.repository';
+import type { SesionCaja } from '../../caja/domain/caja';
 import {
   Discount,
   DiscountDocument,
@@ -55,12 +55,11 @@ import {
   ResolvedDelivery,
   resolveDelivery,
 } from '../../delivery/domain/delivery.constants';
-import { Sede } from '../../sedes/infrastructure/schemas/sede.schema';
 import { CustomersService } from '../../customers/application/customers.service';
 import type { CustomerDocument } from '../../customers/infrastructure/schemas/customer.schema';
 import { PayrollService } from '../../payroll/application/payroll.service';
 import { ParamsService } from '../../core-params/application/params.service';
-import { PEDIDO_DUPLICADO_CODE, esDuplicadoDePedido, fechaContablePedido } from '../domain/platform-orders';
+import { PEDIDO_DUPLICADO_CODE, fechaContablePedido } from '../domain/platform-orders';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { TreasuryPostingService } from '../../finance/treasury/treasury-posting.service';
@@ -115,10 +114,14 @@ function ivaTypeDe(v: unknown): IvaType | undefined {
   return (IVA_TYPES as readonly unknown[]).includes(v) ? (v as IvaType) : undefined;
 }
 
-/** ¿El error de Mongo es el choque del índice único de `offlineId`? */
+/** ¿Chocó el índice único de la llave de cobro (`offlineId`)? */
 function esDuplicadoDeLlave(err: unknown): boolean {
-  const e = err as { code?: number; keyPattern?: Record<string, unknown> };
-  return e?.code === 11000 && e.keyPattern?.offlineId !== undefined;
+  return err instanceof ClaveDuplicadaError && err.restriccion === 'llave_de_cobro';
+}
+
+/** ¿Chocó el índice único del pedido de plataforma? */
+function esDuplicadoDePedido(err: unknown): boolean {
+  return err instanceof ClaveDuplicadaError && err.restriccion === 'pedido_plataforma';
 }
 
 /** Opciones internas de `create` (no viajan en el DTO HTTP). */
@@ -211,14 +214,14 @@ export class SalesService {
   private readonly logger = new Logger(SalesService.name);
 
   constructor(
-    @InjectModel(Sale.name)
-    private readonly saleModel: Model<SaleDocument>,
-    @InjectModel(Counter.name)
-    private readonly counterModel: Model<CounterDocument>,
-    @InjectModel(StockItem.name)
-    private readonly stockItemModel: Model<StockItemDocument>,
-    @InjectModel(CajaSession.name)
-    private readonly cajaSessionModel: Model<CajaSessionDocument>,
+    @Inject(VENTA_REPOSITORY)
+    private readonly ventas: VentaRepository,
+    @Inject(CONTADOR_REPOSITORY)
+    private readonly contadores: ContadorRepository,
+    @Inject(EXISTENCIA_REPOSITORY)
+    private readonly existencias: ExistenciaRepository,
+    @Inject(SESION_CAJA_REPOSITORY)
+    private readonly sesionesCaja: SesionCajaRepository,
     @InjectModel(Discount.name)
     private readonly discountModel: Model<DiscountDocument>,
     @InjectModel(FinanceReceivable.name)
@@ -234,33 +237,23 @@ export class SalesService {
     private readonly params: ParamsService,
     private readonly ledgerPosting: LedgerPostingService,
     private readonly treasury: TreasuryPostingService,
-    /**
-     * Modelo referenciado por `populate`. Va EXPLÍCITO en cada populate porque
-     * los modelos se compilan de forma perezosa sobre la base de cada empresa:
-     * si el referenciado todavía no lo estaba, mongoose lanzaba
-     * MissingSchemaError y la pantalla salía en 500 hasta que otra petición lo
-     * compilara. Se declara al final para no mover el orden de los parámetros
-     * ya existentes (varias pruebas construyen el servicio posicionalmente).
-     */
-    @InjectModel(Sede.name)
-    private readonly sedeModel: Model<unknown>,
     /** Catálogo de impuestos: de aquí sale la tarifa vigente del INC. */
     private readonly tax: TaxService,
     /** Control-plane: el giro del negocio cuando el token no lo trae. */
     private readonly businesses: BusinessService,
     /**
      * Devoluciones de la venta: la anulación las consulta para no revertir dos
-     * veces lo ya devuelto. Modelo y no `SaleReturnsService`, que depende de
-     * este servicio (sería un ciclo).
+     * veces lo ya devuelto. Repositorio y no `SaleReturnsService`, que depende
+     * de este servicio (sería un ciclo).
      */
-    @InjectModel(SaleReturn.name)
-    private readonly saleReturnModel: Model<SaleReturnDocument>,
+    @Inject(DEVOLUCION_REPOSITORY)
+    private readonly devoluciones: DevolucionRepository,
     /**
      * Movimientos de caja: anular una venta en efectivo de un turno ya cerrado
      * registra la salida del dinero en la caja abierta (ítem 1.12).
      */
-    @InjectModel(CajaMovement.name)
-    private readonly cajaMovementModel: Model<CajaMovementDocument>,
+    @Inject(MOVIMIENTO_CAJA_REPOSITORY)
+    private readonly movimientosCaja: MovimientoCajaRepository,
     /**
      * Nota crédito / de ajuste de la anulación (Fase 6B). Opcional y al final
      * para no mover los parámetros de las pruebas que construyen el servicio.
@@ -300,22 +293,16 @@ export class SalesService {
    * nombre de la sede en el número.
    */
   private async nextSaleNumber(sedeId: string) {
-    const counter = await this.counterModel
-      .findOneAndUpdate(
-        { _id: `sale:${sedeId}` },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true },
-      )
-      .exec();
-    return `FV-${String(counter.seq).padStart(6, '0')}`;
+    const seq = await this.contadores.siguiente(`sale:${sedeId}`);
+    return `FV-${String(seq).padStart(6, '0')}`;
   }
 
   async create(
     dto: CreateSaleDto,
     user: JwtUser,
-    orderId?: Types.ObjectId,
+    orderId?: string,
     opts: CreateSaleOptions = {},
-  ): Promise<SaleDocument> {
+  ): Promise<VentaData> {
     const key = opts.offline ? undefined : dto.idempotencyKey;
     if (!key) return this.crear(dto, user, orderId, opts);
     assertSedeAccess(user, dto.sedeId);
@@ -329,10 +316,7 @@ export class SalesService {
     try {
       return await this.crear(dto, user, orderId, opts);
     } finally {
-      await this.counterModel
-        .deleteOne({ _id: `idem:${key}` })
-        .exec()
-        .catch(() => undefined);
+      await this.contadores.eliminar(`idem:${key}`).catch(() => undefined);
     }
   }
 
@@ -340,22 +324,11 @@ export class SalesService {
    * Toma el candado de una llave de cobro. Si otra petición lo tiene y no ha
    * terminado, 409 (el POS espera y reintenta); si ya terminó, su venta.
    */
-  private async tomarLlave(key: string, sedeId: string): Promise<SaleDocument | null> {
+  private async tomarLlave(key: string, sedeId: string): Promise<VentaData | null> {
     const id = `idem:${key}`;
-    try {
-      await this.counterModel.create({ _id: id, seq: Date.now() });
-      return null;
-    } catch (err) {
-      if ((err as { code?: number })?.code !== 11000) throw err;
-    }
+    if (await this.contadores.crearSiNoExiste(id, Date.now())) return null;
     // Candado de una petición que murió: se toma.
-    const viejo = await this.counterModel
-      .findOneAndUpdate(
-        { _id: id, seq: { $lt: Date.now() - LLAVE_STALE_MS } },
-        { $set: { seq: Date.now() } },
-      )
-      .exec();
-    if (viejo) return null;
+    if (await this.contadores.retomarSiMenorQue(id, Date.now() - LLAVE_STALE_MS, Date.now())) return null;
     const venta = await this.ventaPorLlave(key, sedeId);
     if (venta) return venta;
     throw new ConflictException({
@@ -367,9 +340,9 @@ export class SalesService {
   private async crear(
     dto: CreateSaleDto,
     user: JwtUser,
-    orderId: Types.ObjectId | undefined,
+    orderId: string | undefined,
     opts: CreateSaleOptions,
-  ): Promise<SaleDocument> {
+  ): Promise<VentaData> {
     assertSedeAccess(user, dto.sedeId);
     // Valida que la sede exista (lanza 404 si no). Su responsabilidad fiscal,
     // junto con el giro del negocio, decide qué impuesto lleva la venta.
@@ -386,14 +359,10 @@ export class SalesService {
 
     // 0. Exigir caja abierta ANTES de tocar inventario: toda venta ocurre
     //    dentro de un turno de caja (integridad contable). Se enlaza al arqueo.
-    const openCaja = await this.cajaSessionModel
-      .findOne({
-        sedeId: new Types.ObjectId(dto.sedeId),
-        status: 'open',
-        // La venta offline entra al turno de su reserva, no a cualquiera.
-        ...(offline ? { _id: new Types.ObjectId(offline.cajaSessionId) } : {}),
-      })
-      .exec();
+    // La venta offline entra al turno de su reserva, no a cualquiera. Hay un
+    // solo turno abierto por sede: es el de la reserva o no hay.
+    const abiertaDeSede = await this.sesionesCaja.buscarAbierta(dto.sedeId);
+    const openCaja = abiertaDeSede && (!offline || abiertaDeSede.id === offline.cajaSessionId) ? abiertaDeSede : null;
     if (!openCaja) {
       if (offline) {
         throw offlineConflict(
@@ -845,12 +814,8 @@ export class SalesService {
     }
 
     // 3. Pre-chequeo de stock (evita descuentos parciales en Mongo standalone).
-    const items = await this.stockItemModel
-      .find({ sedeId: new Types.ObjectId(dto.sedeId) })
-      .exec();
-    const stockByProduct = new Map(
-      items.map((i) => [i.productId.toString(), i.qty]),
-    );
+    const items = await this.existencias.listar({ sedeId: dto.sedeId });
+    const stockByProduct = new Map(items.map((i) => [i.productId, i.qty]));
     const faltantes: FaltanteOffline[] = [];
     for (const c of componentLines) {
       const have = stockByProduct.get(c.productId) ?? 0;
@@ -935,8 +900,7 @@ export class SalesService {
      * bolsa y eso es lo que hay que recordar. El costo sigue saliendo de
      * `components`, así que guardar esto aparte no lo cuenta dos veces.
      */
-    const packagingSnapshot: { productId: Types.ObjectId; name: string; qty: number }[] =
-      [];
+    const packagingSnapshot: { productId: string; name: string; qty: number }[] = [];
     for (const [productId, qty] of packagingDemand) {
       // El nombre es para poder leer la venta después; que no se pueda resolver
       // —ficha borrada, referencia vieja— no puede tumbar el cobro. Esto es
@@ -948,7 +912,7 @@ export class SalesService {
         /* el ítem ya no existe: se guarda la cantidad sin nombre */
       }
       packagingSnapshot.push({
-        productId: new Types.ObjectId(productId),
+        productId,
         name,
         qty,
       });
@@ -970,7 +934,7 @@ export class SalesService {
     const components = componentLines.map((c, i) => {
       const soldLine = sold[i];
       const consumedLots = (soldLine?.portions ?? []).map((p) => ({
-        lotId: p.lot ? new Types.ObjectId(p.lot.id) : undefined,
+        lotId: p.lot ? p.lot.id : undefined,
         qty: p.qty,
         unitCost: p.lot?.unitCost ?? 0,
       }));
@@ -979,7 +943,7 @@ export class SalesService {
         0,
       );
       return {
-        productId: new Types.ObjectId(soldLine?.product.id ?? c.productId),
+        productId: soldLine?.product.id ?? c.productId,
         sku: soldLine?.product.sku ?? '',
         name: soldLine?.product.name ?? '',
         unit: soldLine?.product.unit ?? 'und',
@@ -997,7 +961,7 @@ export class SalesService {
     // Una vez la venta está persistida, los pasos derivados (CxC/deducción,
     // asientos, tesorería) ya NO revierten el stock: la venta existe y su
     // rectificación es una anulación (void), no un rollback silencioso.
-    const holder: { sale?: SaleDocument } = {};
+    const holder: { sale?: VentaData } = {};
     try {
       return await this.finalizeSale(holder, {
         dto,
@@ -1022,9 +986,7 @@ export class SalesService {
         delivery: delivery
           ? {
               ...delivery,
-              zoneId: delivery.zoneId
-                ? new Types.ObjectId(delivery.zoneId)
-                : undefined,
+              zoneId: delivery.zoneId || undefined,
             }
           : undefined,
         received,
@@ -1066,9 +1028,9 @@ export class SalesService {
   private async ventaPorLlave(
     key: string,
     sedeId: string,
-  ): Promise<SaleDocument | null> {
-    const venta = await this.saleModel.findOne({ offlineId: key }).exec();
-    if (venta && venta.sedeId.toString() !== sedeId) {
+  ): Promise<VentaData | null> {
+    const venta = await this.ventas.buscarPorLlave(key);
+    if (venta && venta.sedeId !== sedeId) {
       throw new ForbiddenException('Esa llave de cobro es de otra sede');
     }
     return venta;
@@ -1082,18 +1044,18 @@ export class SalesService {
   private async rollbackSoldStock(
     sedeId: string,
     components: {
-      productId: Types.ObjectId;
+      productId: string;
       qty: number;
-      consumedLots: { lotId?: Types.ObjectId; qty: number; unitCost?: number }[];
+      consumedLots: { lotId?: string; qty: number; unitCost?: number }[];
     }[],
     user: JwtUser,
   ): Promise<void> {
     try {
       const units = components.map((c) => ({
-        productId: c.productId.toString(),
+        productId: c.productId,
         qty: c.qty,
         consumedLots: (c.consumedLots ?? []).map((cl) => ({
-          lotId: cl.lotId?.toString(),
+          lotId: cl.lotId,
           qty: cl.qty,
           unitCost: cl.unitCost,
         })),
@@ -1115,27 +1077,27 @@ export class SalesService {
    * compensa el stock ya descontado.
    */
   private async finalizeSale(
-    holder: { sale?: SaleDocument },
+    holder: { sale?: VentaData },
     ctx: {
     dto: CreateSaleDto;
     user: JwtUser;
     /** Ficha del cliente registrado, si la venta es a uno. */
     clienteFiscal?: CustomerDocument;
-    orderId?: Types.ObjectId;
-    openCaja: CajaSessionDocument;
+    orderId?: string;
+    openCaja: SesionCaja;
     components: {
-      productId: Types.ObjectId;
+      productId: string;
       sku: string;
       name: string;
       unit: string;
       qty: number;
       cost: number;
-      consumedLots: { lotId?: Types.ObjectId; qty: number; unitCost: number }[];
+      consumedLots: { lotId?: string; qty: number; unitCost: number }[];
     }[];
     /** Con qué empaque salió, tal como se pidió (ver dónde se arma). */
-    packagingSnapshot: { productId: Types.ObjectId; name: string; qty: number }[];
+    packagingSnapshot: { productId: string; name: string; qty: number }[];
     linesWithTax: {
-      product: { _id: Types.ObjectId; sku: string; name: string };
+      product: { _id: { toString(): string }; sku: string; name: string };
       qty: number;
       unitPrice: number;
       lineTotal: number;
@@ -1164,7 +1126,7 @@ export class SalesService {
     /** INC de bolsas plásticas de la venta (dentro de `total`). */
     bagTaxTotal: number;
     delivery?: {
-      zoneId?: Types.ObjectId;
+      zoneId?: string;
       zoneName?: string;
       address: string;
       phone?: string;
@@ -1183,7 +1145,7 @@ export class SalesService {
     /** Parte pagada con saldo a favor y de quién (Fase 6C). */
     saldoFavor?: { customerId: string; amount: number };
   },
-  ): Promise<SaleDocument> {
+  ): Promise<VentaData> {
     const {
       dto,
       clienteFiscal,
@@ -1240,23 +1202,25 @@ export class SalesService {
     const saleNumber = offline
       ? offline.saleNumber
       : await this.nextSaleNumber(dto.sedeId);
-    const sale = await this.saleModel.create({
+    const sale = await this.ventas.crear({
       saleNumber,
-      sedeId: new Types.ObjectId(dto.sedeId),
+      sedeId: dto.sedeId,
       // Tercero del saldo a favor (Fase 6C): el que paga con él o el registrado.
       customerId: saldoFavor
-        ? new Types.ObjectId(saldoFavor.customerId)
-        : (clienteFiscal?._id as Types.ObjectId | undefined),
+        ? saldoFavor.customerId
+        : clienteFiscal
+          ? String(clienteFiscal._id)
+          : undefined,
       // Offline: quien cobró (dueño de la reserva), aunque la registre otro.
       cashierId: offline?.cajero?.userId ?? user.userId,
       cashierEmail: offline?.cajero?.email ?? user.email,
       cashierName:
         offline?.cajero && offline.cajero.userId !== user.userId ? undefined : user.name,
       seller: this.cleanSeller(dto.seller),
-      cajaSessionId: openCaja?._id,
+      cajaSessionId: openCaja?.id,
       status: 'completed',
       lines: linesWithTax.map((l) => ({
-        productId: l.product._id,
+        productId: String(l.product._id),
         sku: l.product.sku,
         name: l.product.name,
         unit: 'und',
@@ -1271,6 +1235,7 @@ export class SalesService {
         ...(l.taxTreatment ? { taxTreatment: l.taxTreatment } : {}),
         taxBase: l.taxBase,
         taxAmount: l.taxAmount,
+        consumedLots: [],
         ...(l.bagTax > 0 ? { bagTaxUnit: l.bagTaxUnit, bagTax: l.bagTax } : {}),
       })),
       components,
@@ -1290,7 +1255,18 @@ export class SalesService {
       deliveryTaxRate: deliveryTax?.rate,
       deliveryTaxBase: deliveryTax?.base,
       deliveryTax: deliveryTax?.amount,
-      delivery,
+      // `fee` no es del subdocumento: la tarifa va en `deliveryFee`.
+      delivery: delivery
+        ? {
+            zoneId: delivery.zoneId,
+            zoneName: delivery.zoneName,
+            address: delivery.address,
+            phone: delivery.phone,
+            notes: delivery.notes,
+            courier: delivery.courier,
+            status: 'pendiente' as const,
+          }
+        : undefined,
       payment: { method: metodo, received, change, ...detalle },
       payments: mixto?.parts,
       customer: this.cleanCustomer(dto.customer, clienteFiscal),
@@ -1299,14 +1275,12 @@ export class SalesService {
       // cobro, la misma que usaría la cola si el reintento sale sin red.
       offlineId: offline?.offlineId ?? dto.idempotencyKey,
       soldAt: offline?.soldAt,
-      offlineTurnoOrigenId: offline?.turnoOrigenId
-        ? new Types.ObjectId(offline.turnoOrigenId)
-        : undefined,
+      offlineTurnoOrigenId: offline?.turnoOrigenId,
       offlineOverride: offline?.override
         ? {
             ...offline.override,
             faltantes: (offline.faltantes ?? []).map((f) => ({
-              productId: new Types.ObjectId(f.productId),
+              productId: f.productId,
               qty: f.qty,
               unitCost: f.unitCost,
               cost: f.cost,
@@ -1346,7 +1320,7 @@ export class SalesService {
         });
       } catch (err) {
         try {
-          await this.saleModel.deleteOne({ _id: sale._id }).exec();
+          await this.ventas.eliminar(sale.id);
           holder.sale = undefined;
         } catch (errBorrado) {
           this.logger.error(
@@ -1385,7 +1359,7 @@ export class SalesService {
           // venta (aún sin asiento ni tesorería) y se reabre la ventana de
           // compensación para que el llamador devuelva el stock.
           try {
-            await this.saleModel.deleteOne({ _id: sale._id }).exec();
+            await this.ventas.eliminar(sale.id);
             holder.sale = undefined;
           } catch (errBorrado) {
             this.logger.error(
@@ -1411,7 +1385,7 @@ export class SalesService {
           customerName: customer.name,
           customerDoc: `${customer.docType} ${customer.docNumber}`,
           customerPhone: customer.phone,
-          saleId: sale._id,
+          saleId: new Types.ObjectId(sale.id),
           docNumber: saleNumber,
           issueDate: today,
           dueDate: credito.dueDate || this.addDays(today, diasGracia),
@@ -1536,14 +1510,7 @@ export class SalesService {
     if (!externalId) {
       throw new BadRequestException('Falta el código del pedido de la plataforma');
     }
-    const repetida = await this.saleModel
-      .findOne({
-        'platform.code': dto.platform.code,
-        'platform.externalId': externalId,
-        status: 'completed',
-      })
-      .select('saleNumber')
-      .exec();
+    const repetida = await this.ventas.buscarPedidoDePlataforma(dto.platform.code, externalId);
     if (repetida) {
       throw new ConflictException({
         message: `El pedido ${externalId} de ${dto.platform.code} ya está registrado (${repetida.saleNumber})`,
@@ -1623,9 +1590,7 @@ export class SalesService {
     if (!name) return undefined;
     return {
       name,
-      employeeId: seller?.employeeId
-        ? new Types.ObjectId(seller.employeeId)
-        : undefined,
+      employeeId: seller?.employeeId || undefined,
     };
   }
 
@@ -1637,13 +1602,11 @@ export class SalesService {
     id: string,
     user: JwtUser,
     opts: { motivo?: string } = {},
-  ): Promise<SaleDocument> {
+  ): Promise<VentaConSede> {
     // Carga previa solo para validar el acceso por sede (y devolver 404 si no
     // existe). La anulación real se "toma" con un flip atómico más abajo.
     const existing = await this.getOrFail(id);
-    const sedeId = (
-      existing.sedeId as unknown as { _id: Types.ObjectId }
-    )._id.toString();
+    const sedeId = existing.sedeId._id;
     assertSedeAccess(user, sedeId);
 
     // Un POS solo se anula en la misma semana calendario de la venta
@@ -1652,7 +1615,7 @@ export class SalesService {
     if (
       !puedeAnularPos(
         {
-          fecha: existing.soldAt ?? (existing as unknown as { createdAt?: Date }).createdAt ?? new Date(),
+          fecha: existing.soldAt ?? existing.createdAt ?? new Date(),
           documentoFiscal: existing.documentoFiscal,
         },
         new Date(),
@@ -1664,9 +1627,7 @@ export class SalesService {
     // Con devoluciones previas, anular revertiría otra vez el stock y el
     // ingreso de lo ya devuelto. Se rechaza en vez de anular solo el saldo: la
     // devolución ya es el camino para sacar lo que queda.
-    const devoluciones = await this.saleReturnModel
-      .countDocuments({ saleId: existing._id })
-      .exec();
+    const devoluciones = await this.devoluciones.contarDeVenta(existing.id);
     if (devoluciones > 0) {
       throw new BadRequestException(
         'La venta tiene devoluciones registradas y no se puede anular: registra una devolución por lo que queda.',
@@ -1701,11 +1662,9 @@ export class SalesService {
     // arqueo, así que devolverlo sale de la caja abierta hoy. Sin caja abierta
     // no hay dónde registrar la salida y el arqueo de mañana no cuadraría: se
     // rechaza antes de tocar nada (ítem 1.12).
-    let cajaParaSalida: CajaSessionDocument | null = null;
-    if (await this.esEfectivoDeTurnoCerrado(existing)) {
-      cajaParaSalida = await this.cajaSessionModel
-        .findOne({ sedeId: new Types.ObjectId(sedeId), status: 'open' })
-        .exec();
+    let cajaParaSalida: SesionCaja | null = null;
+    if (await this.esEfectivoDeTurnoCerrado(existing, sedeId)) {
+      cajaParaSalida = await this.sesionesCaja.buscarAbierta(sedeId);
       if (!cajaParaSalida) {
         throw new ConflictException(
           'La venta es de un turno ya cerrado y se pagó en efectivo: abre la caja para registrar la salida del dinero antes de anularla.',
@@ -1718,41 +1677,19 @@ export class SalesService {
     // el flip; si `findOneAndUpdate` devuelve null la venta ya estaba anulada,
     // así dos anulaciones simultáneas NO revierten el stock dos veces. Mismo
     // patrón atómico usado en otros flujos (checkout/deducciones).
-    const sale = await this.saleModel
-      .findOneAndUpdate(
-        {
-          _id: existing._id,
-          status: { $ne: 'void' },
-          // Una liquidación de plataforma que se coló entre la revisión de arriba
-          // y este flip gana: el pedido ya no se puede anular.
-          'platform.settlementId': { $exists: false },
-          // Lo mismo con una regularización de faltantes que empezó entre medias.
-          'offlineOverride.faltantes.status': { $nin: FALTANTE_CERRANDO },
-        },
-        { $set: { status: 'void' } },
-        { new: true },
-      )
-      .exec();
+    const sale = await this.ventas.tomarParaAnular(existing.id, FALTANTE_CERRANDO);
     if (!sale) {
       throw new BadRequestException('La venta ya está anulada');
     }
 
     // Deshace el flip: la venta vuelve a 'completed' (solo si sigue 'void').
-    const deshacerFlip = () =>
-      this.saleModel
-        .updateOne(
-          { _id: sale._id, status: 'void' },
-          { $set: { status: 'completed' } },
-        )
-        .exec();
+    const deshacerFlip = () => this.ventas.deshacerAnulacion(sale.id);
 
     // Una devolución pudo registrarse entre la revisión de arriba y el flip.
     // Se vuelve a contar con la venta ya tomada: la devolución, a su vez,
     // revisa el estado de la venta después de crear su registro, así que en
     // cualquier orden al menos una de las dos se echa para atrás.
-    const tardias = await this.saleReturnModel
-      .countDocuments({ saleId: sale._id })
-      .exec();
+    const tardias = await this.devoluciones.contarDeVenta(sale.id);
     if (tardias > 0) {
       await deshacerFlip();
       throw new BadRequestException(
@@ -1799,10 +1736,10 @@ export class SalesService {
     // A partir de aquí somos los dueños del flip: revertimos stock una sola vez.
     const source = sale.components.length > 0 ? sale.components : sale.lines;
     const units = source.map((x) => ({
-      productId: x.productId.toString(),
+      productId: x.productId,
       qty: x.qty,
       consumedLots: (x.consumedLots ?? []).map((cl) => ({
-        lotId: cl.lotId?.toString(),
+        lotId: cl.lotId,
         qty: cl.qty,
         unitCost: cl.unitCost,
       })),
@@ -1835,9 +1772,9 @@ export class SalesService {
 
     if (cajaParaSalida) {
       try {
-        await this.cajaMovementModel.create({
-          sessionId: cajaParaSalida._id,
-          sedeId: new Types.ObjectId(sedeId),
+        await this.movimientosCaja.registrar({
+          sessionId: cajaParaSalida.id,
+          sedeId,
           type: 'out',
           // Lo que el cliente dejó en efectivo (neto del vuelto): en una venta
           // de contado es total + propina + domicilio; en un cobro mixto, solo
@@ -1850,20 +1787,15 @@ export class SalesService {
         });
       } catch (err) {
         this.logger.error(
-          `CONCILIAR: la venta ${sale._id.toString()} se anuló pero no se registró la salida de efectivo en la caja ${cajaParaSalida._id.toString()}: ${(err as Error).message}`,
+          `CONCILIAR: la venta ${sale._id.toString()} se anuló pero no se registró la salida de efectivo en la caja ${cajaParaSalida.id}: ${(err as Error).message}`,
         );
       }
     }
     // Faltantes offline sin regularizar: la reversa ya revirtió la 143595, así
     // que dejan de estar pendientes (no quedan colgados en la bandeja).
     if ((sale.offlineOverride?.faltantes ?? []).some((f) => f.status === 'pendiente')) {
-      await this.saleModel
-        .updateOne(
-          { _id: sale._id },
-          { $set: { 'offlineOverride.faltantes.$[f].status': 'anulado' } },
-          { arrayFilters: [{ 'f.status': 'pendiente' }] },
-        )
-        .exec()
+      await this.ventas
+        .anularFaltantesPendientes(sale.id)
         .catch((err: Error) =>
           this.logger.error(
             `CONCILIAR: la venta ${sale._id.toString()} se anuló pero sus faltantes siguen pendientes: ${err.message}`,
@@ -1871,9 +1803,8 @@ export class SalesService {
         );
     }
     if (nota) {
-      await this.saleModel
-        .updateOne({ _id: sale._id }, { $set: { notaAnulacion: nota } })
-        .exec()
+      await this.ventas
+        .fijarNotaAnulacion(sale.id, nota as unknown as Record<string, unknown>)
         .catch((err: Error) =>
           this.logger.error(
             `La venta ${sale._id.toString()} se anuló con su nota ${nota?.fullNumber ?? ''} pero no se guardó la referencia: ${err.message}`,
@@ -1886,10 +1817,11 @@ export class SalesService {
   }
 
   /** Venta pagada en efectivo cuyo turno de caja ya se cerró (o no existe). */
-  private async esEfectivoDeTurnoCerrado(sale: SaleDocument): Promise<boolean> {
+  private async esEfectivoDeTurnoCerrado(sale: VentaLeida, sedeId: string): Promise<boolean> {
     if (cashAmountOf(sale) <= 0 || !sale.cajaSessionId) return false;
-    const turno = await this.cajaSessionModel.findById(sale.cajaSessionId).exec();
-    return turno?.status !== 'open';
+    // Un solo turno abierto por sede: el de la venta sigue abierto si es ese.
+    const abierta = await this.sesionesCaja.buscarAbierta(sedeId);
+    return abierta?.id !== sale.cajaSessionId;
   }
 
   /**
@@ -1903,7 +1835,7 @@ export class SalesService {
    * saldo dejaría a medias una venta cuyo stock e ingreso sí se revierten
    * completos. El consumo ya descontado en nómina se rechaza por lo mismo.
    */
-  private async cancelCredit(sale: SaleDocument): Promise<FiadoCancelado> {
+  private async cancelCredit(sale: VentaData): Promise<FiadoCancelado> {
     if (!hasCreditPart(sale)) return 'none';
 
     // La venta no guarda el tipo de deudor: el fiado a cliente deja una CxC
@@ -1911,14 +1843,14 @@ export class SalesService {
     // y la nómina solo se toca cuando no hay CxC.
     const anulada = await this.receivableModel
       .findOneAndUpdate(
-        { saleId: sale._id, status: 'open', paidAmount: 0 },
+        { saleId: new Types.ObjectId(sale.id), status: 'open', paidAmount: 0 },
         { $set: { status: 'void' } },
         { new: true },
       )
       .exec();
     if (anulada) return 'receivable';
 
-    const cxc = await this.receivableModel.findOne({ saleId: sale._id }).exec();
+    const cxc = await this.receivableModel.findOne({ saleId: new Types.ObjectId(sale.id) }).exec();
     if (cxc) {
       if (cxc.status !== 'void') {
         throw new BadRequestException(
@@ -1939,13 +1871,13 @@ export class SalesService {
    * adelante. La CxC solo vuelve a 'open' si sigue anulada y sin abonos.
    */
   private async restoreCredit(
-    sale: SaleDocument,
+    sale: VentaData,
     fiado: FiadoCancelado,
   ): Promise<void> {
     if (fiado === 'receivable') {
       await this.receivableModel
         .updateOne(
-          { saleId: sale._id, status: 'void', paidAmount: 0 },
+          { saleId: new Types.ObjectId(sale.id), status: 'void', paidAmount: 0 },
           { $set: { status: 'open' } },
         )
         .exec();
@@ -1957,20 +1889,11 @@ export class SalesService {
   /** Ventas de una sede, paginadas (más recientes primero). */
   async list(sedeId: string, user: JwtUser, page = 1, limit = 20) {
     assertSedeAccess(user, sedeId);
-    const filter = { sedeId: new Types.ObjectId(sedeId) };
     const capped = Math.min(Math.max(limit, 1), 100);
     const current = Math.max(page, 1);
-    const [total, rows] = await Promise.all([
-      this.saleModel.countDocuments(filter).exec(),
-      this.saleModel
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip((current - 1) * capped)
-        .limit(capped)
-        .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-        .exec(),
-    ]);
-    return { total, page: current, limit: capped, rows };
+    const { total, rows } = await this.ventas.listarDeSede(sedeId, current, capped);
+    const sede = await this.refSede(sedeId);
+    return { total, page: current, limit: capped, rows: rows.map((r) => this.conSede(r, sede)) };
   }
 
   /** Resumen de ventas de HOY en una sede: cantidad y total en dinero (sin anuladas). */
@@ -1981,25 +1904,16 @@ export class SalesService {
     assertSedeAccess(user, sedeId);
     const start = new Date();
     start.setHours(0, 0, 0, 0);
-    const sales = await this.saleModel
-      .find({
-        sedeId: new Types.ObjectId(sedeId),
-        status: 'completed',
-        createdAt: { $gte: start },
-      })
-      .select('total')
-      .exec();
-    const total = sales.reduce((sum, s) => sum + s.total, 0);
-    return { count: sales.length, total };
+    return this.ventas.resumenCompletadasDesde(sedeId, start);
   }
 
   /**
    * La venta, solo si es de una sede del usuario (ítem 3.9). `GET /sales/:id`
    * devolvía la venta de cualquier sede a quien tuviera `pos.sell`.
    */
-  async getForUser(id: string, user: JwtUser): Promise<SaleDocument> {
+  async getForUser(id: string, user: JwtUser): Promise<VentaConSede> {
     const sale = await this.getOrFail(id);
-    const sede = sale.sedeId as unknown as { _id?: Types.ObjectId } | null;
+    const sede = sale.sedeId as { _id?: string } | null;
     assertSedeAccess(user, String(sede?._id ?? sede));
     return sale;
   }
@@ -2011,31 +1925,28 @@ export class SalesService {
    * el `TenantContext` abierto por quien llama (el modelo es un proxy).
    */
   async pendientesDeContingencia(muestra: number): Promise<{ total: number; ventas: { saleNumber: string; createdAt?: Date }[] }> {
-    const filtro = { 'documentoFiscal.estado': 'pendiente_contingencia_07' as const };
-    const total = await this.saleModel.countDocuments(filtro).exec();
-    if (total === 0) return { total, ventas: [] };
-    const ventas = await this.saleModel
-      .find(filtro)
-      .select({ saleNumber: 1, createdAt: 1 })
-      .sort({ createdAt: 1 })
-      .limit(Math.max(0, muestra))
-      .lean()
-      .exec();
-    return {
-      total,
-      ventas: ventas.map((v) => ({ saleNumber: v.saleNumber, createdAt: (v as { createdAt?: Date }).createdAt })),
-    };
+    return this.ventas.pendientesDeContingencia(muestra);
   }
 
-  async getOrFail(id: string): Promise<SaleDocument> {
-    const sale = Types.ObjectId.isValid(id)
-      ? await this.saleModel
-          .findById(id)
-          .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-          .exec()
-      : null;
+  async getOrFail(id: string): Promise<VentaConSede> {
+    const sale = esIdValido(id) ? await this.ventas.buscarPorId(id) : null;
     if (!sale) throw new NotFoundException('Venta no encontrada');
-    return sale;
+    return this.conSede(sale, await this.refSede(sale.sedeId));
+  }
+
+  /** La sede como la mostraba `populate` (`_id`, `code`, `name`); `null` si ya no existe. */
+  private async refSede(sedeId: string): Promise<SedeRefData | null> {
+    try {
+      const s = await this.sedes.findOrFail(sedeId);
+      return { _id: s.id, code: s.code, name: s.name };
+    } catch (err) {
+      if (err instanceof NotFoundException) return null;
+      throw err;
+    }
+  }
+
+  private conSede(venta: VentaData, sede: SedeRefData | null): VentaConSede {
+    return { ...venta, sedeId: sede as SedeRefData };
   }
 
   /**
@@ -2047,13 +1958,9 @@ export class SalesService {
     await this.sedes.findOrFail(sedeId);
     const [catalog, items] = await Promise.all([
       this.catalog.listSellable(),
-      this.stockItemModel
-        .find({ sedeId: new Types.ObjectId(sedeId) })
-        .exec(),
+      this.existencias.listar({ sedeId }),
     ]);
-    const stockByProduct = new Map(
-      items.map((i) => [i.productId.toString(), i.qty]),
-    );
+    const stockByProduct = new Map(items.map((i) => [i.productId, i.qty]));
     return catalog.map((p) => {
       const components = this.catalog.componentsOf(p, 1);
       // Variante (talla / color): el POS agrupa por `variantGroupId` y usa

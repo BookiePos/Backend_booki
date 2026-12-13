@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -18,6 +17,7 @@ vi.mock('@vercel/functions', () => ({ waitUntil: (p: Promise<unknown>) => tareas
 
 import { ContingenciaVentasService, MENSAJE_NO_PENDIENTE } from './contingencia-ventas.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionDePrueba, devolucionesEnMemoria, nuevoIdDePrueba, ventaDePrueba, ventasEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Transcripción de contingencia desde ventas (Fase 9): el documento primero y
@@ -25,13 +25,12 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * (hallazgo (d) de la 6B). Falla cerrado y es idempotente.
  */
 describe('ContingenciaVentasService', () => {
-  const sedeId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
   const user = { email: 'a@x.co', role: 'owner', permissions: [], sedeIds: [] } as unknown as JwtUser;
   let orden: string[];
   let sale: any;
-  let registros: any[];
-  let saleModel: any;
-  let returnModel: any;
+  let ventas: ReturnType<typeof ventasEnMemoria>;
+  let registros: ReturnType<typeof devolucionesEnMemoria>;
   let notas: { emitir: ReturnType<typeof vi.fn> };
   let puerto: any;
   let svc: ContingenciaVentasService;
@@ -39,33 +38,25 @@ describe('ContingenciaVentasService', () => {
   beforeEach(() => {
     orden = [];
     tareas.length = 0;
-    sale = {
-      _id: new Types.ObjectId(),
+    sale = ventaDePrueba({
       sedeId,
       saleNumber: 'FV-000042',
       status: 'void',
       documentoFiscal: { solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' },
-    };
-    registros = [
-      { _id: new Types.ObjectId(), kind: 'devolucion', createdAt: 1, notaFiscal: { estado: 'sin_nota' } },
-      { _id: new Types.ObjectId(), kind: 'rebaja', createdAt: 2 },
-    ];
-    saleModel = {
-      findById: vi.fn(() => ({ exec: async () => sale })),
-      updateOne: vi.fn((f: any, u: any) => ({
-        exec: async () => {
-          orden.push(`venta:${Object.keys(u.$set).join(',')}`);
-          return { matchedCount: 1, filtro: f };
-        },
-      })),
-    };
-    returnModel = {
-      find: vi.fn(() => {
-        const c: any = { sort: () => c, exec: async () => registros };
-        return c;
-      }),
-      updateOne: vi.fn(() => ({ exec: async () => ({}) })),
-    };
+    });
+    ventas = ventasEnMemoria([sale]);
+    for (const m of ['fijarDocumentoFiscalSiPendienteOIgual', 'fijarNotaAnulacion'] as const) {
+      const real = ventas[m].getMockImplementation() as (...a: unknown[]) => Promise<void>;
+      ventas[m].mockImplementation((async (...a: unknown[]) => {
+        orden.push(m === 'fijarNotaAnulacion' ? 'venta:notaAnulacion' : 'venta:documentoFiscal');
+        return real(...a);
+      }) as never);
+    }
+    registros = devolucionesEnMemoria([
+      // Ya resuelta «sin nota»: el reintento igual la emite (solo el conteo la excluye).
+      devolucionDePrueba({ saleId: sale.id, kind: 'devolucion', createdAt: new Date(1), notaFiscal: { estado: 'sin_nota' } }),
+      devolucionDePrueba({ saleId: sale.id, kind: 'rebaja', createdAt: new Date(2) }),
+    ]);
     notas = {
       emitir: vi.fn(async (_s: any, sol: any) => {
         orden.push(`nota:${sol.origen}`);
@@ -84,78 +75,79 @@ describe('ContingenciaVentasService', () => {
     const devoluciones = { solicitudNota: (r: any) => ({ origen: `${r.kind}:${String(r._id)}`, concepto: '1', motivo: 'x' }) };
     svc = new ContingenciaVentasService(
       { get: () => puerto } as never,
-      saleModel,
-      returnModel,
+      ventas,
+      registros,
       notas as never,
       devoluciones as never,
     );
   });
 
   it('documento, la venta queda emitida, notas en orden (devolución, rebaja, anulación) y después la transmisión', async () => {
-    const r = await svc.transcribir(String(sale._id), user);
+    const r = await svc.transcribir(sale.id, user);
     await Promise.all(tareas);
     expect(orden).toEqual([
       'documento',
       'venta:documentoFiscal',
-      `nota:devolucion:${String(registros[0]._id)}`,
-      `nota:rebaja:${String(registros[1]._id)}`,
-      `nota:anulacion:${String(sale._id)}`,
+      `nota:devolucion:${registros.filas[0]!.id}`,
+      `nota:rebaja:${registros.filas[1]!.id}`,
+      `nota:anulacion:${sale.id}`,
       'venta:notaAnulacion',
       'transmitir',
     ]);
     expect(r.pendientes).toBe(0);
     expect(r.notas.map((n) => n.operacion)).toEqual(['devolucion', 'rebaja', 'anulacion']);
-    expect(returnModel.updateOne).toHaveBeenCalledTimes(2);
+    expect(registros.actualizar).toHaveBeenCalledTimes(2);
   });
 
   it('una nota que falla detiene las siguientes (orden) y se informa; el documento queda', async () => {
     notas.emitir.mockImplementationOnce(async () => {
       throw new ConflictException('tope excedido');
     });
-    const r = await svc.transcribir(String(sale._id), user);
-    expect(r.notas).toEqual([{ operacion: 'devolucion', id: String(registros[0]._id), error: 'tope excedido' }]);
+    const r = await svc.transcribir(sale.id, user);
+    expect(r.notas).toEqual([{ operacion: 'devolucion', id: registros.filas[0]!.id, error: 'tope excedido' }]);
     expect(r.pendientes).toBe(1);
     expect(notas.emitir).toHaveBeenCalledTimes(1);
   });
 
   it('el documento no se puede transcribir: lanza y no toca la venta ni emite notas', async () => {
     puerto.transcribirContingencia.mockRejectedValue(new BadRequestException('sin numeración'));
-    await expect(svc.transcribir(String(sale._id), user)).rejects.toThrow('sin numeración');
-    expect(saleModel.updateOne).not.toHaveBeenCalled();
+    await expect(svc.transcribir(sale.id, user)).rejects.toThrow('sin numeración');
+    expect(ventas.fijarDocumentoFiscalSiPendienteOIgual).not.toHaveBeenCalled();
     expect(notas.emitir).not.toHaveBeenCalled();
   });
 
   it('una venta sin documento pendiente no se transcribe; una sin acceso a la sede, 403', async () => {
-    sale.documentoFiscal = undefined;
-    await expect(svc.transcribir(String(sale._id), user)).rejects.toThrow(MENSAJE_NO_PENDIENTE);
-    sale.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'error' };
-    await expect(svc.transcribir(String(sale._id), user)).rejects.toThrow(MENSAJE_NO_PENDIENTE);
-    sale.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' };
-    const cajero = { ...user, role: 'cashier', sedeIds: [String(new Types.ObjectId())] } as unknown as JwtUser;
-    await expect(svc.transcribir(String(sale._id), cajero)).rejects.toThrow();
+    ventas.filas[0]!.documentoFiscal = undefined;
+    await expect(svc.transcribir(sale.id, user)).rejects.toThrow(MENSAJE_NO_PENDIENTE);
+    ventas.filas[0]!.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'error' };
+    await expect(svc.transcribir(sale.id, user)).rejects.toThrow(MENSAJE_NO_PENDIENTE);
+    ventas.filas[0]!.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' };
+    const cajero = { ...user, role: 'cashier', sedeIds: [nuevoIdDePrueba()] } as unknown as JwtUser;
+    await expect(svc.transcribir(sale.id, cajero)).rejects.toThrow();
     expect(puerto.transcribirContingencia).not.toHaveBeenCalled();
   });
 
   it('reintento sobre una venta ya transcrita: sigue con las notas que faltan (anulación ya emitida no se repite)', async () => {
-    sale.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'emitido', documentoId: 'd1' };
-    sale.notaAnulacion = { estado: 'emitida' };
-    registros = [];
-    const r = await svc.transcribir(String(sale._id), user);
+    ventas.filas[0]!.documentoFiscal = { solicitado: 'pos_anonimo', estado: 'emitido', documentoId: 'd1' };
+    ventas.filas[0]!.notaAnulacion = { estado: 'emitida' };
+    registros.filas.splice(0, registros.filas.length);
+    const r = await svc.transcribir(sale.id, user);
     expect(r.notas).toEqual([]);
     expect(puerto.transcribirContingencia).toHaveBeenCalledTimes(1);
   });
   describe('conNotasPendientes', () => {
     const venta = (o: any = {}) => ({
-      _id: new Types.ObjectId(),
+      _id: nuevoIdDePrueba(),
       status: 'completed',
       documentoFiscal: { solicitado: 'pos_anonimo', estado: 'emitido', documentoId: 'd1' },
       ...o,
     });
     /** Devoluciones sin nota que devuelve el modelo, por venta. */
-    const conRegistros = (ids: unknown[]) => {
-      returnModel.find = vi.fn(() => {
-        const c: any = { select: () => c, lean: () => c, exec: async () => ids.map((saleId) => ({ saleId })) };
-        return c;
+    const conRegistros = (ids: string[]) => {
+      registros.contarSinNotaPorVenta.mockImplementation(async () => {
+        const m = new Map<string, number>();
+        for (const id of ids) m.set(id, (m.get(id) ?? 0) + 1);
+        return m;
       });
     };
 
@@ -165,7 +157,7 @@ describe('ContingenciaVentasService', () => {
       puerto.notasPorTransmitir = vi.fn(async () => ({ d1: 3 }));
       const [r] = await svc.conNotasPendientes([v]);
       expect((r as any).documentoFiscal.notasPendientes).toBe(2 + 1 + 3);
-      expect(returnModel.find).toHaveBeenCalledWith({ saleId: { $in: [v._id] }, 'notaFiscal.estado': { $nin: ['emitida', 'sin_nota'] } });
+      expect(registros.contarSinNotaPorVenta).toHaveBeenCalledWith([v._id]);
     });
 
     it('las notas resueltas «sin_nota» no cuentan: el número puede bajar a 0', async () => {
@@ -174,9 +166,8 @@ describe('ContingenciaVentasService', () => {
       puerto.notasPorTransmitir = vi.fn(async () => ({ d1: 0 }));
       const [r] = await svc.conNotasPendientes([v]);
       expect((r as any).documentoFiscal.notasPendientes).toBe(0);
-      // El filtro que consulta excluye sin_nota; el del reintento no se tocó.
-      const filtro = (returnModel.find as any).mock.calls[0][0];
-      expect(filtro['notaFiscal.estado']).toEqual({ $nin: ['emitida', 'sin_nota'] });
+      // El conteo excluye «sin_nota»; el listado del reintento no se tocó.
+      expect(registros.contarSinNotaPorVenta).toHaveBeenCalledTimes(1);
     });
 
     it('si notasPorTransmitir falla no se cae el listado: todo da 0', async () => {
@@ -196,18 +187,16 @@ describe('ContingenciaVentasService', () => {
     });
 
     it('un documento normal (no de contingencia) da 0 y no consulta devoluciones', async () => {
-      const find = returnModel.find;
       puerto.notasPorTransmitir = vi.fn(async () => ({}));
       const [r] = await svc.conNotasPendientes([venta()]);
       expect((r as any).documentoFiscal.notasPendientes).toBe(0);
-      expect(returnModel.find).toBe(find);
-      expect(returnModel.find).not.toHaveBeenCalled();
+      expect(registros.contarSinNotaPorVenta).not.toHaveBeenCalled();
     });
 
     it('una venta pendiente de transcribir o sin documento fiscal no consulta nada', async () => {
       puerto.notasPorTransmitir = vi.fn();
       const pendiente = venta({ documentoFiscal: { solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' } });
-      const sinFiscal = { _id: new Types.ObjectId(), status: 'completed' };
+      const sinFiscal = { _id: nuevoIdDePrueba(), status: 'completed' };
       const [a, b] = await svc.conNotasPendientes([pendiente, sinFiscal]);
       expect((a as any).documentoFiscal.notasPendientes).toBe(0);
       expect(b).toBe(sinFiscal);

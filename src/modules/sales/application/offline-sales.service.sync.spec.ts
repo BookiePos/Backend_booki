@@ -22,92 +22,104 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { OfflineSalesService } from './offline-sales.service';
 import { offlineConflict } from './offline-conflict';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import type { VentaData } from '../domain/venta';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
+import {
+  conflictosEnMemoria,
+  contadoresEnMemoria,
+  nuevoIdDePrueba,
+  reclamosEnMemoria,
+  ventaDePrueba,
+  ventasEnMemoria,
+} from '../testing/repositorios-en-memoria.test';
 
 const exec = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
 
 /**
- * Sincronización offline (ítem 6.3) con modelos simulados: qué hace con cada
- * clase de error de la venta y con el candado. La concurrencia real (índices
- * únicos) se prueba en `integracion/ventas-offline.integracion.ts`.
+ * Sincronización offline (ítem 6.3) con repositorios simulados: qué hace con
+ * cada clase de error de la venta y con el candado. La concurrencia real
+ * (índices únicos) se prueba en `integracion/ventas-offline.integracion.ts`.
  */
 describe('OfflineSalesService.sync', () => {
-  const sedeId = new Types.ObjectId();
-  const resId = new Types.ObjectId();
-  const turno = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const resId = nuevoIdDePrueba();
+  const turno = nuevoIdDePrueba();
   const user = {
     userId: 'u1',
     email: 'c@x',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: ['pos.sell'],
   } as unknown as JwtUser;
 
-  let claims: any;
+  let reclamos: ReturnType<typeof reclamosEnMemoria>;
+  let ventas: ReturnType<typeof ventasEnMemoria>;
   let sales: any;
-  let saleModel: any;
   let cajas: any;
-  let conflictos: any;
+  let sesionesCaja: any;
+  let conflictos: ReturnType<typeof conflictosEnMemoria>;
+  let reservas: any;
   let service: OfflineSalesService;
+
+  /** La reserva que ve el servicio; `creadaHace` en ms. */
+  const reserva = (creadaHace = 3_600_000) => ({
+    id: resId,
+    _id: resId,
+    sedeId,
+    cajaSessionId: turno,
+    userId: 'u1',
+    userEmail: 'c@x',
+    from: 1,
+    to: 10,
+    createdAt: new Date(Date.now() - creadaHace),
+  });
+
+  const construir = (creadaHace?: number) =>
+    new OfflineSalesService(
+      contadoresEnMemoria() as never,
+      reservas(creadaHace) as never,
+      reclamos,
+      ventas,
+      cajas as never,
+      sales as never,
+      conflictos,
+      {} as never, // stock: solo lo usa la regularización de faltantes
+      {} as never, // libro: idem
+      sesionesCaja as never,
+    );
 
   const dto = () =>
     ({
       offlineId: '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
-      reservationId: resId.toString(),
+      reservationId: resId,
       saleNumber: 'FVC-000003',
       soldAt: new Date().toISOString(),
       expectedGrandTotal: 11_900,
       sale: {
-        sedeId: sedeId.toString(),
+        sedeId,
         lines: [{ productId: new Types.ObjectId().toString(), qty: 1 }],
         payment: { method: 'cash', received: 20_000 },
       },
     }) as any;
 
   beforeEach(() => {
-    claims = {
-      findById: vi.fn(() => exec(null)),
-      create: vi.fn().mockResolvedValue({}),
-      deleteOne: vi.fn(() => exec({})),
-      updateOne: vi.fn(() => exec({})),
-    };
-    saleModel = { findOne: vi.fn(() => exec(null)) };
+    reclamos = reclamosEnMemoria();
+    ventas = ventasEnMemoria();
+    conflictos = conflictosEnMemoria();
+    const idVenta = nuevoIdDePrueba();
     sales = {
-      create: vi.fn().mockResolvedValue({ _id: new Types.ObjectId(), saleNumber: 'FVC-000003' }),
+      create: vi.fn().mockResolvedValue({ id: idVenta, _id: idVenta, saleNumber: 'FVC-000003' }),
     };
+    // El turno por id (abierto o cerrado) y la constancia offline siguen en el modelo de caja.
     cajas = {
       findOne: vi.fn(() =>
         exec({ _id: turno, status: 'open', openedAt: new Date(Date.now() - 7_200_000) }),
       ),
       updateOne: vi.fn(() => exec({})),
     };
-    conflictos = {
-      updateOne: vi.fn(() => exec({})),
-      find: vi.fn(() => ({ sort: () => ({ limit: () => exec([]) }) })),
-      findOne: vi.fn(() => exec(null)),
-    };
-    service = new OfflineSalesService(
-      {} as never,
-      {
-        findOne: vi.fn(() =>
-          exec({
-            _id: resId,
-            sedeId,
-            cajaSessionId: turno,
-            userId: 'u1',
-            from: 1,
-            to: 10,
-            createdAt: new Date(Date.now() - 3_600_000),
-          }),
-        ),
-      } as never,
-      claims as never,
-      saleModel as never,
-      cajas as never,
-      sales as never,
-      conflictos as never,
-      {} as never, // stock: solo lo usa la regularización de faltantes
-      {} as never, // libro: idem
-    );
+    sesionesCaja = { buscarAbierta: vi.fn(async () => null) };
+    reservas = (creadaHace?: number) => ({ buscar: vi.fn(async () => reserva(creadaHace)) });
+    service = construir();
   });
 
   it('registra con el número, la fecha y el turno de la reserva y cierra el candado', async () => {
@@ -116,13 +128,10 @@ describe('OfflineSalesService.sync', () => {
     const opts = sales.create.mock.calls[0][3].offline;
     expect(opts).toMatchObject({
       saleNumber: 'FVC-000003',
-      cajaSessionId: turno.toString(),
+      cajaSessionId: turno,
       expectedGrandTotal: 11_900,
     });
-    expect(claims.updateOne).toHaveBeenCalledWith(
-      { _id: dto().offlineId },
-      { $set: { status: 'done', saleId: expect.anything() } },
-    );
+    expect(reclamos.marcarHecho).toHaveBeenCalledWith(dto().offlineId, r.sale.id);
   });
 
   it('con documento fiscal pedido: no lo emite y marca la venta pendiente de contingencia 07', async () => {
@@ -138,21 +147,19 @@ describe('OfflineSalesService.sync', () => {
   });
 
   it('un reenvío de una venta ya registrada la devuelve sin volver a vender', async () => {
-    saleModel.findOne = vi.fn(() => exec({ _id: new Types.ObjectId(), sedeId }));
+    ventas.buscarPorLlave.mockResolvedValue(ventaDePrueba({ sedeId }));
     const r = await service.sync(dto(), user);
     expect(r.status).toBe('duplicada');
     expect(sales.create).not.toHaveBeenCalled();
   });
 
   it('el UUID de una venta de otra sede no se devuelve', async () => {
-    saleModel.findOne = vi.fn(() =>
-      exec({ _id: new Types.ObjectId(), sedeId: new Types.ObjectId() }),
-    );
+    ventas.buscarPorLlave.mockResolvedValue(ventaDePrueba({ sedeId: nuevoIdDePrueba() }));
     await expect(service.sync(dto(), user)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('candado reciente en proceso: EN_PROCESO sin vender', async () => {
-    claims.findById = vi.fn(() => exec({ status: 'processing', createdAt: new Date() }));
+    reclamos.buscarPorId.mockResolvedValue({ status: 'processing', createdAt: new Date() } as never);
     await expect(service.sync(dto(), user)).rejects.toMatchObject({
       response: { reason: 'EN_PROCESO' },
     });
@@ -160,10 +167,10 @@ describe('OfflineSalesService.sync', () => {
   });
 
   it('candado huérfano viejo: se libera y la venta se registra', async () => {
-    claims.findById = vi.fn(() => exec({ status: 'processing', createdAt: new Date(0) }));
+    reclamos.buscarPorId.mockResolvedValue({ status: 'processing', createdAt: new Date(0) } as never);
     const r = await service.sync(dto(), user);
     expect(r.status).toBe('creada');
-    expect(claims.deleteOne).toHaveBeenCalled();
+    expect(reclamos.eliminar).toHaveBeenCalled();
   });
 
   it('un 4xx de la venta se vuelve RECHAZADA y suelta el candado', async () => {
@@ -171,10 +178,7 @@ describe('OfflineSalesService.sync', () => {
     await expect(service.sync(dto(), user)).rejects.toMatchObject({
       response: { reason: 'RECHAZADA', message: 'Algo no cuadra' },
     });
-    expect(claims.deleteOne).toHaveBeenCalledWith({
-      _id: dto().offlineId,
-      status: 'processing',
-    });
+    expect(reclamos.soltarEnProceso).toHaveBeenCalledWith(dto().offlineId);
   });
 
   it('un conflicto ya clasificado pasa tal cual', async () => {
@@ -192,9 +196,16 @@ describe('OfflineSalesService.sync', () => {
   });
 
   it('número duplicado por otra venta: NUMERO_USADO', async () => {
-    claims.create.mockRejectedValue({ code: 11000, keyPattern: { sedeId: 1, saleNumber: 1 } });
+    reclamos.tomar.mockRejectedValue(new ClaveDuplicadaError('candado_offline_numero'));
     await expect(service.sync(dto(), user)).rejects.toMatchObject({
       response: { reason: 'NUMERO_USADO' },
+    });
+  });
+
+  it('mismo UUID tomado entre la consulta y el insert: EN_PROCESO', async () => {
+    reclamos.tomar.mockRejectedValue(new ClaveDuplicadaError('candado_offline_uuid'));
+    await expect(service.sync(dto(), user)).rejects.toMatchObject({
+      response: { reason: 'EN_PROCESO' },
     });
   });
 
@@ -208,34 +219,12 @@ describe('OfflineSalesService.sync', () => {
 
   it('sede ajena: 403 antes de mirar nada', async () => {
     const d = dto();
-    d.sale.sedeId = new Types.ObjectId().toString();
+    d.sale.sedeId = nuevoIdDePrueba();
     await expect(service.sync(d, user)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('reserva de más de 48 h: FECHA_INVALIDA aunque el reloj diga ahora', async () => {
-    service = new OfflineSalesService(
-      {} as never,
-      {
-        findOne: vi.fn(() =>
-          exec({
-            _id: resId,
-            sedeId,
-            cajaSessionId: turno,
-            userId: 'u1',
-            from: 1,
-            to: 10,
-            createdAt: new Date(Date.now() - 50 * 3_600_000),
-          }),
-        ),
-      } as never,
-      claims as never,
-      saleModel as never,
-      cajas as never,
-      sales as never,
-      conflictos as never,
-      {} as never, // stock: solo lo usa la regularización de faltantes
-      {} as never, // libro: idem
-    );
+    service = construir(50 * 3_600_000);
     await expect(service.sync(dto(), user)).rejects.toMatchObject({
       response: { reason: 'FECHA_INVALIDA' },
     });
@@ -259,26 +248,24 @@ describe('OfflineSalesService.sync', () => {
   });
 
   it('turno de la reserva cerrado + useOpenShift: entra al abierto y deja nota en ese turno', async () => {
-    const abierto = new Types.ObjectId();
-    cajas.findOne = vi
-      .fn()
-      .mockReturnValueOnce(
-        exec({
-          _id: turno,
-          status: 'closed',
-          openedAt: new Date(Date.now() - 7_200_000),
-          closedAt: new Date(Date.now() + 60_000),
-        }),
-      )
-      .mockReturnValueOnce(exec({ _id: abierto, status: 'open' }));
+    const abierto = nuevoIdDePrueba();
+    cajas.findOne = vi.fn(() =>
+      exec({
+        _id: turno,
+        status: 'closed',
+        openedAt: new Date(Date.now() - 7_200_000),
+        closedAt: new Date(Date.now() + 60_000),
+      }),
+    );
+    sesionesCaja.buscarAbierta.mockResolvedValue({ id: abierto, status: 'open' });
     const d = dto();
     d.useOpenShift = true;
     await service.sync(d, user);
     const opts = sales.create.mock.calls[0][3].offline;
-    expect(opts.cajaSessionId).toBe(abierto.toString());
-    expect(opts.turnoOrigenId).toBe(turno.toString());
+    expect(opts.cajaSessionId).toBe(abierto);
+    expect(opts.turnoOrigenId).toBe(turno);
     expect(cajas.updateOne).toHaveBeenCalledWith(
-      { _id: abierto },
+      { _id: new Types.ObjectId(abierto) },
       { $push: { offlineNotes: expect.stringContaining('FVC-000003') } },
     );
   });
@@ -291,12 +278,14 @@ describe('OfflineSalesService.sync', () => {
     expect(sales.create).not.toHaveBeenCalled();
   });
 
+  /** Siembra el conflicto abierto que guardó el servidor. */
+  const conflictoAbierto = (campos: Record<string, unknown>) =>
+    conflictos.filas.push({ id: campos.id, _id: campos.id, sedeId, status: 'abierto', ...campos } as never);
+
   it('con permiso, registra con lo guardado en la bandeja del servidor, no con el cuerpo', async () => {
     const guardado = dto();
     guardado.chargedLines = [{ productId: guardado.sale.lines[0].productId, unitPrice: 11_900 }];
-    conflictos.findOne = vi.fn(() =>
-      exec({ _id: guardado.offlineId, sedeId, reason: 'TOTAL_DISTINTO', status: 'abierto', payload: guardado }),
-    );
+    conflictoAbierto({ id: guardado.offlineId, reason: 'TOTAL_DISTINTO', payload: guardado });
     // El cuerpo intenta cobrar a $1 y cambiar el total: se ignora.
     const d = dto();
     d.override = true;
@@ -321,9 +310,7 @@ describe('OfflineSalesService.sync', () => {
     d.override = true;
     const jefe = { ...user, permissions: ['pos.sell', 'pos.void.authorize'] } as JwtUser;
     await expect(service.sync(d, jefe)).rejects.toBeInstanceOf(ForbiddenException);
-    conflictos.findOne = vi.fn(() =>
-      exec({ _id: d.offlineId, sedeId, reason: 'NUMERO_USADO', status: 'abierto', payload: d }),
-    );
+    conflictoAbierto({ id: d.offlineId, reason: 'NUMERO_USADO', payload: d });
     await expect(service.sync(d, jefe)).rejects.toBeInstanceOf(ForbiddenException);
     expect(sales.create).not.toHaveBeenCalled();
   });
@@ -338,9 +325,7 @@ describe('OfflineSalesService.sync', () => {
       { productId: guardado.sale.lines[0].productId, unitPrice: 11_900 },
       { productId: bolsa, unitPrice: 0, bagTaxUnit: 73 },
     ];
-    conflictos.findOne = vi.fn(() =>
-      exec({ _id: guardado.offlineId, sedeId, reason: 'TOTAL_DISTINTO', status: 'abierto', payload: guardado }),
-    );
+    conflictoAbierto({ id: guardado.offlineId, reason: 'TOTAL_DISTINTO', payload: guardado });
     const jefe = { ...user, permissions: ['pos.sell', 'pos.void.authorize'] } as JwtUser;
     await service.sync({ ...guardado, override: true }, jefe);
     const opts = sales.create.mock.calls[0][3].offline;
@@ -351,9 +336,7 @@ describe('OfflineSalesService.sync', () => {
   it('lo cobrado + propina tiene que sumar el total del comprobante guardado', async () => {
     const guardado = dto();
     guardado.chargedLines = [{ productId: guardado.sale.lines[0].productId, unitPrice: 10_000 }];
-    conflictos.findOne = vi.fn(() =>
-      exec({ _id: guardado.offlineId, sedeId, reason: 'TOTAL_DISTINTO', status: 'abierto', payload: guardado }),
-    );
+    conflictoAbierto({ id: guardado.offlineId, reason: 'TOTAL_DISTINTO', payload: guardado });
     const jefe = { ...user, permissions: ['pos.sell', 'pos.void.authorize'] } as JwtUser;
     await expect(service.sync({ ...guardado, override: true }, jefe)).rejects.toBeInstanceOf(
       BadRequestException,
@@ -366,133 +349,129 @@ describe('OfflineSalesService.sync', () => {
     await expect(service.sync(dto(), user)).rejects.toMatchObject({
       response: { reason: 'TOTAL_DISTINTO' },
     });
-    expect(conflictos.updateOne).toHaveBeenCalledWith(
-      { _id: dto().offlineId },
-      expect.objectContaining({
-        $set: expect.objectContaining({ reason: 'TOTAL_DISTINTO', status: 'abierto' }),
-      }),
-      { upsert: true },
+    expect(conflictos.guardarAbierto).toHaveBeenCalledWith(
+      dto().offlineId,
+      expect.objectContaining({ reason: 'TOTAL_DISTINTO', sedeId }),
     );
-    conflictos.updateOne.mockClear();
+    expect(conflictos.filas[0]).toMatchObject({ reason: 'TOTAL_DISTINTO', status: 'abierto' });
     await service.sync(dto(), user);
-    expect(conflictos.updateOne).toHaveBeenCalledWith(
-      { _id: dto().offlineId },
-      { $set: expect.objectContaining({ status: 'resuelto' }) },
+    expect(conflictos.resolver).toHaveBeenCalledWith(
+      dto().offlineId,
+      expect.any(String),
+      'u1',
+      expect.any(Date),
     );
+    expect(conflictos.filas[0]).toMatchObject({ status: 'resuelto' });
   });
 
   it('EN_PROCESO no ensucia la bandeja (es transitorio)', async () => {
-    claims.findById = vi.fn(() => exec({ status: 'processing', createdAt: new Date() }));
+    reclamos.buscarPorId.mockResolvedValue({ status: 'processing', createdAt: new Date() } as never);
     await expect(service.sync(dto(), user)).rejects.toBeTruthy();
-    expect(conflictos.updateOne).not.toHaveBeenCalled();
+    expect(conflictos.guardarAbierto).not.toHaveBeenCalled();
   });
 
   it('la bandeja se lista solo de una sede a la que se tiene acceso', async () => {
-    await expect(
-      service.listConflicts(new Types.ObjectId().toString(), user),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    await service.listConflicts(sedeId.toString(), user);
-    expect(conflictos.find).toHaveBeenCalledWith({ sedeId, status: 'abierto' });
+    await expect(service.listConflicts(nuevoIdDePrueba(), user)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await service.listConflicts(sedeId, user);
+    expect(conflictos.listarAbiertos).toHaveBeenCalledWith(sedeId, 200);
   });
 
   describe('faltantes de stock autorizados', () => {
     const jefe = { ...user, permissions: ['pos.sell', 'pos.void.authorize'] } as JwtUser;
-    const ventaId = new Types.ObjectId();
-    const inv = new Types.ObjectId();
-    let ventas: any;
+    const ventaId = nuevoIdDePrueba();
+    const inv = nuevoIdDePrueba();
     let stock: any;
     let libro: any;
 
-    const venta = (over: Record<string, unknown> = {}) => ({
-      _id: ventaId,
-      sedeId,
-      saleNumber: 'FVC-000003',
-      offlineOverride: {
-        faltantes: [{ productId: inv, qty: 2, unitCost: 1_000, cost: 2_000, status: 'pendiente' }],
-      },
-      ...over,
-    });
+    const venta = (over: Partial<VentaData> = {}): VentaData =>
+      ventaDePrueba({
+        id: ventaId,
+        _id: ventaId,
+        sedeId,
+        saleNumber: 'FVC-000003',
+        offlineOverride: {
+          byUserId: 'u-jefe',
+          at: new Date(),
+          faltantes: [{ productId: inv, qty: 2, unitCost: 1_000, cost: 2_000, status: 'pendiente' }],
+        },
+        ...over,
+      });
+
+    const construirConStock = () =>
+      new OfflineSalesService(
+        {} as never,
+        {} as never,
+        reclamos,
+        ventas,
+        cajas as never,
+        sales as never,
+        conflictos,
+        stock as never,
+        libro as never,
+        sesionesCaja as never,
+      );
 
     beforeEach(() => {
-      ventas = {
-        findOne: vi.fn(() => exec(null)),
-        findById: vi.fn(() => exec(venta())),
-        findOneAndUpdate: vi.fn(() => exec(venta())),
-        updateOne: vi.fn(() => exec({})),
-        find: vi.fn(() => ({ sort: () => ({ limit: () => exec([venta()]) }) })),
-      };
+      ventas = ventasEnMemoria([venta()]);
       stock = {
         consumeLines: vi.fn().mockResolvedValue([
           { portions: [{ qty: 2, lot: { unitCost: 1_200 } }] },
         ]),
       };
       libro = { postRegularizacionFaltante: vi.fn().mockResolvedValue(true) };
-      service = new OfflineSalesService(
-        {} as never,
-        {} as never,
-        claims as never,
-        ventas as never,
-        cajas as never,
-        sales as never,
-        conflictos as never,
-        stock as never,
-        libro as never,
-      );
+      service = construirConStock();
     });
 
+    /** Siembra otra venta (por omisión, la pendiente) en el repositorio. */
+    const sembrar = (v: VentaData) => ventas.filas.splice(0, ventas.filas.length, v);
+
     it('lista solo lo pendiente de la sede', async () => {
-      const r = await service.listFaltantes(sedeId.toString(), jefe);
+      const r = await service.listFaltantes(sedeId, jefe);
       expect(r).toEqual([
         expect.objectContaining({
           saleNumber: 'FVC-000003',
-          faltantes: [
-            { status: 'pendiente', productId: inv.toString(), qty: 2, unitCost: 1_000, cost: 2_000 },
-          ],
+          faltantes: [{ status: 'pendiente', productId: inv, qty: 2, unitCost: 1_000, cost: 2_000 }],
         }),
       ]);
-      await expect(
-        service.listFaltantes(new Types.ObjectId().toString(), user),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.listFaltantes(nuevoIdDePrueba(), user)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
     });
 
     it('regulariza: saca el stock, cierra la puente con el costo real y suelta el candado', async () => {
-      const r = await service.regularizarFaltantes(ventaId.toString(), jefe);
-      expect(r).toEqual({ saleId: ventaId.toString(), estimado: 2_000, real: 2_400 });
+      const r = await service.regularizarFaltantes(ventaId, jefe);
+      expect(r).toEqual({ saleId: ventaId, estimado: 2_000, real: 2_400 });
       expect(stock.consumeLines).toHaveBeenCalledWith(
         'adjust_out',
-        sedeId.toString(),
-        [{ productId: inv.toString(), qty: 2 }],
+        sedeId,
+        [{ productId: inv, qty: 2 }],
         jefe,
         expect.objectContaining({ reason: 'regularizacion_offline' }),
       );
       expect(libro.postRegularizacionFaltante).toHaveBeenCalledWith(
         expect.objectContaining({ estimado: 2_000, real: 2_400 }),
       );
-      expect(ventas.updateOne).toHaveBeenLastCalledWith(
-        { _id: ventaId },
-        { $unset: { 'offlineOverride.regularizandoAt': 1 } },
-      );
+      expect(ventas.soltarRegularizacion).toHaveBeenLastCalledWith(ventaId);
     });
 
     it('sin stock: 400, sin asiento y el candado se suelta', async () => {
       stock.consumeLines.mockRejectedValue(new Error('Stock insuficiente'));
-      await expect(service.regularizarFaltantes(ventaId.toString(), jefe)).rejects.toBeInstanceOf(
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toBeInstanceOf(
         BadRequestException,
       );
       expect(libro.postRegularizacionFaltante).not.toHaveBeenCalled();
-      expect(ventas.updateOne).toHaveBeenCalledWith(
-        { _id: ventaId },
-        { $unset: { 'offlineOverride.regularizandoAt': 1 } },
-      );
+      expect(ventas.soltarRegularizacion).toHaveBeenCalledWith(ventaId);
     });
 
     it('otra regularización en curso o nada pendiente: 400 sin tocar stock', async () => {
-      ventas.findOneAndUpdate = vi.fn(() => exec(null));
-      await expect(service.regularizarFaltantes(ventaId.toString(), jefe)).rejects.toBeInstanceOf(
+      ventas.tomarRegularizacion.mockResolvedValueOnce(null);
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toBeInstanceOf(
         BadRequestException,
       );
-      ventas.findById = vi.fn(() => exec(venta({ offlineOverride: { faltantes: [] } })));
-      await expect(service.regularizarFaltantes(ventaId.toString(), jefe)).rejects.toBeInstanceOf(
+      sembrar(venta({ offlineOverride: { byUserId: 'u', at: new Date(), faltantes: [] } }));
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toBeInstanceOf(
         BadRequestException,
       );
       await expect(service.regularizarFaltantes('x', jefe)).rejects.toBeInstanceOf(
@@ -501,49 +480,43 @@ describe('OfflineSalesService.sync', () => {
       expect(stock.consumeLines).not.toHaveBeenCalled();
     });
 
-    /** Los $set de estado que se mandaron a los faltantes, en orden. */
-    const estados = () =>
-      ventas.updateOne.mock.calls
-        .map((c: any[]) => c[1]?.$set?.['offlineOverride.faltantes.$[f].status'])
-        .filter(Boolean);
+    /** A qué estados se pasaron los faltantes, en orden. */
+    const estados = () => ventas.marcarFaltantes.mock.calls.map((c) => c[2]);
 
     it('marca `consumiendo` ANTES de sacar stock y `asiento_pendiente` antes del asiento', async () => {
-      await service.regularizarFaltantes(ventaId.toString(), jefe);
+      await service.regularizarFaltantes(ventaId, jefe);
       expect(estados()).toEqual(['consumiendo', 'asiento_pendiente', 'regularizado']);
-      const marca = ventas.updateOne.mock.invocationCallOrder[0];
-      expect(marca).toBeLessThan(stock.consumeLines.mock.invocationCallOrder[0]);
+      const marca = ventas.marcarFaltantes.mock.invocationCallOrder[0]!;
+      expect(marca).toBeLessThan(stock.consumeLines.mock.invocationCallOrder[0]!);
     });
 
     it('el candado tiene TTL de 2 min y solo toma ventas completadas', async () => {
-      await service.regularizarFaltantes(ventaId.toString(), jefe);
-      const filtro = ventas.findOneAndUpdate.mock.calls[0][0];
-      expect(filtro.status).toBe('completed');
-      expect(filtro.$or).toEqual([
-        { 'offlineOverride.regularizandoAt': { $exists: false } },
-        { 'offlineOverride.regularizandoAt': { $lt: expect.any(Date) } },
-      ]);
-      const limite = filtro.$or[1]['offlineOverride.regularizandoAt'].$lt as Date;
-      expect(Date.now() - limite.getTime()).toBeGreaterThanOrEqual(119_000);
+      await service.regularizarFaltantes(ventaId, jefe);
+      // La condición «completada y sin candado vigente» vive en el repositorio.
+      const [, ahora, antesDe] = ventas.tomarRegularizacion.mock.calls[0]!;
+      expect(ahora.getTime() - antesDe.getTime()).toBeGreaterThanOrEqual(119_000);
+      sembrar(venta({ status: 'void' }));
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('si el asiento no se pudo postear, queda `asiento_pendiente` (no `regularizado`)', async () => {
       libro.postRegularizacionFaltante.mockResolvedValue(false);
-      const r = await service.regularizarFaltantes(ventaId.toString(), jefe);
+      const r = await service.regularizarFaltantes(ventaId, jefe);
       expect(r).toMatchObject({ asientoPendiente: true });
       expect(estados()).toEqual(['consumiendo', 'asiento_pendiente']);
     });
 
     it('reintento con `asiento_pendiente`: no vuelve a sacar stock, postea con el costo guardado', async () => {
-      const doc = venta({
-        offlineOverride: {
-          faltantes: [
-            { productId: inv, qty: 2, cost: 2_000, realCost: 2_400, status: 'asiento_pendiente' },
-          ],
-        },
-      });
-      ventas.findById = vi.fn(() => exec(doc));
-      ventas.findOneAndUpdate = vi.fn(() => exec(doc));
-      const r = await service.regularizarFaltantes(ventaId.toString(), jefe);
+      sembrar(
+        venta({
+          offlineOverride: {
+            byUserId: 'u',
+            at: new Date(),
+            faltantes: [{ productId: inv, qty: 2, cost: 2_000, realCost: 2_400, status: 'asiento_pendiente' }],
+          },
+        }),
+      );
+      const r = await service.regularizarFaltantes(ventaId, jefe);
       expect(stock.consumeLines).not.toHaveBeenCalled();
       expect(libro.postRegularizacionFaltante).toHaveBeenCalledWith(
         expect.objectContaining({ estimado: 2_000, real: 2_400 }),
@@ -553,14 +526,16 @@ describe('OfflineSalesService.sync', () => {
     });
 
     it('un `consumiendo` huérfano (la petición murió) no se vuelve a sacar: 409 a conciliar', async () => {
-      const doc = venta({
-        offlineOverride: {
-          faltantes: [{ productId: inv, qty: 2, cost: 2_000, status: 'consumiendo' }],
-        },
-      });
-      ventas.findById = vi.fn(() => exec(doc));
-      ventas.findOneAndUpdate = vi.fn(() => exec(doc));
-      await expect(service.regularizarFaltantes(ventaId.toString(), jefe)).rejects.toMatchObject({
+      sembrar(
+        venta({
+          offlineOverride: {
+            byUserId: 'u',
+            at: new Date(),
+            faltantes: [{ productId: inv, qty: 2, cost: 2_000, status: 'consumiendo' }],
+          },
+        }),
+      );
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toMatchObject({
         status: 409,
       });
       expect(stock.consumeLines).not.toHaveBeenCalled();
@@ -568,7 +543,7 @@ describe('OfflineSalesService.sync', () => {
 
     it('sin stock: el faltante vuelve a `pendiente`', async () => {
       stock.consumeLines.mockRejectedValue(new Error('Stock insuficiente'));
-      await expect(service.regularizarFaltantes(ventaId.toString(), jefe)).rejects.toBeInstanceOf(
+      await expect(service.regularizarFaltantes(ventaId, jefe)).rejects.toBeInstanceOf(
         BadRequestException,
       );
       expect(estados()).toEqual(['consumiendo', 'pendiente']);

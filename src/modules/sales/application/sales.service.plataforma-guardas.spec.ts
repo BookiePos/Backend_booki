@@ -31,28 +31,26 @@ describe('Pedido de plataforma · guardas de anulación y devolución', () => {
     permissions: [],
     sedeIds: [],
   } as unknown as JwtUser;
-  const venta = (platform: Record<string, unknown>) => ({
-    _id: new Types.ObjectId(),
-    status: 'completed',
-    sedeId: { _id: sedeId },
-    platform,
-  });
+  const venta = (platform: Record<string, unknown>) => {
+    const id = new Types.ObjectId().toString();
+    return { id, _id: id, status: 'completed', sedeId: { _id: sedeId.toString() }, platform };
+  };
 
   it('anular un pedido liquidado es 400 y no toca nada más', async () => {
-    const saleModel = { findOneAndUpdate: vi.fn() };
-    const saleReturnModel = { countDocuments: vi.fn(() => ({ exec: () => Promise.resolve(0) })) };
+    const ventas = { tomarParaAnular: vi.fn() };
+    const devoluciones = { contarDeVenta: vi.fn(async () => 0) };
     const ctor = SalesService as unknown as new (...a: unknown[]) => SalesService;
-    const args: unknown[] = Array.from({ length: 22 }, () => ({}));
-    args[0] = saleModel;
-    args[20] = saleReturnModel;
+    const args: unknown[] = Array.from({ length: 21 }, () => ({}));
+    args[0] = ventas;
+    args[19] = devoluciones;
     const service = new ctor(...args);
     vi.spyOn(service, 'getOrFail').mockResolvedValue(
-      venta({ code: 'rappi', externalId: 'R-1', settlementId: new Types.ObjectId() }) as never,
+      venta({ code: 'rappi', externalId: 'R-1', settlementId: new Types.ObjectId().toString() }) as never,
     );
     await expect(service.void(new Types.ObjectId().toString(), user)).rejects.toThrow(
       /ya está liquidado/,
     );
-    expect(saleModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(ventas.tomarParaAnular).not.toHaveBeenCalled();
   });
 
   it('devolver parte de un pedido de plataforma es 400', async () => {

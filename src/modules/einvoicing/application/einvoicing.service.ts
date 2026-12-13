@@ -23,7 +23,7 @@ import { SedesService } from '../../sedes/application/sedes.service';
 import { camposClaveAlGuardar } from '../../sedes/application/clave-tecnica';
 import { BusinessService } from '../../control/application/business.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
-import { SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
+import type { VentaLeida } from '../../sales/domain/venta';
 import type { ResolucionFeData, SedeData } from '../../sedes/domain/sede';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import {
@@ -299,7 +299,7 @@ export class EinvoicingService {
    * consigo mismo o con lo cobrado, es un 400 antes de cupo y folio.
    */
   private async armarDocumento(
-    sale: SaleDocument,
+    sale: VentaLeida,
     sede: SedeData,
   ): Promise<DocumentoDeVenta> {
     // Si el negocio causa INC lo decide `causesInc` con el perfil de la sede
@@ -596,7 +596,7 @@ export class EinvoicingService {
     }
 
     // Idempotente por venta+tipo, y excluyente con el POS (D1).
-    const existing = await this.documentoFiscalDeVenta(sale._id, 'invoice');
+    const existing = await this.documentoFiscalDeVenta(new Types.ObjectId(sale._id), 'invoice');
     if (existing) return existing;
 
     const sede = await this.sedes.findOrFail(sedeId);
@@ -729,7 +729,7 @@ export class EinvoicingService {
       );
     }
 
-    const existing = await this.documentoFiscalDeVenta(sale._id, 'pos');
+    const existing = await this.documentoFiscalDeVenta(new Types.ObjectId(sale._id), 'pos');
     if (existing) return existing;
 
     const sede = await this.sedes.findOrFail(sedeId);
@@ -1143,7 +1143,7 @@ export class EinvoicingService {
         .exec();
     }
 
-    const referido = await this.documentoReferido(sale._id);
+    const referido = await this.documentoReferido(new Types.ObjectId(sale._id));
     if (!referido) {
       return { estado: 'sin_nota', motivo: MENSAJE_SIN_DOCUMENTO_FISCAL };
     }
@@ -1250,7 +1250,7 @@ export class EinvoicingService {
         referido,
         lineas,
         cargos,
-        notaDeVenta: sale._id,
+        notaDeVenta: new Types.ObjectId(sale._id),
       });
     });
   }
@@ -1623,9 +1623,8 @@ export class EinvoicingService {
     return doc;
   }
 
-  private saleSedeId(sale: SaleDocument): string {
-    const raw = sale.sedeId as unknown as { _id?: Types.ObjectId };
-    return (raw._id ?? (sale.sedeId as unknown as Types.ObjectId)).toString();
+  private saleSedeId(sale: VentaLeida): string {
+    return typeof sale.sedeId === 'string' ? sale.sedeId : sale.sedeId._id;
   }
 
   /** Consecutivo dentro del rango autorizado (o libre para notas). */
@@ -1913,7 +1912,7 @@ export class EinvoicingService {
   }
 
   /** Adquiriente según lo capturado del cliente; ver `domain/adquiriente.ts`. */
-  private buildAdquiriente(sale: SaleDocument) {
+  private buildAdquiriente(sale: VentaLeida) {
     return buildAdquiriente(sale.customer);
   }
 

@@ -33,18 +33,19 @@ describe('SalesService · alcance por sede', () => {
   const duena = { ...cajeroA, role: 'owner', sedeIds: [] } as unknown as JwtUser;
 
   function makeService(sedeDeLaVenta: Types.ObjectId) {
-    const saleModel = {
-      findById: vi.fn().mockReturnValue({
-        populate: () => ({
-          exec: () =>
-            Promise.resolve({ _id: new Types.ObjectId(), sedeId: { _id: sedeDeLaVenta } }),
-        }),
+    const ventas = {
+      buscarPorId: vi.fn(async () => {
+        const id = new Types.ObjectId().toString();
+        return { id, _id: id, sedeId: sedeDeLaVenta.toString() };
       }),
-      countDocuments: vi.fn(),
-      find: vi.fn(),
+      listarDeSede: vi.fn(),
     };
+    const sedes = { findOrFail: vi.fn(async (id: string) => ({ id, code: 'S', name: 'Sede' })) };
     const ctor = SalesService as unknown as new (...args: unknown[]) => SalesService;
-    return { service: new ctor(saleModel), saleModel };
+    const args: unknown[] = Array.from({ length: 21 }, () => ({}));
+    args[0] = ventas;
+    args[8] = sedes;
+    return { service: new ctor(...args), ventas };
   }
 
   it('una venta de otra sede da 403 al pedirla por id', async () => {
@@ -69,10 +70,10 @@ describe('SalesService · alcance por sede', () => {
   });
 
   it('el listado de otra sede da 403 sin consultar', async () => {
-    const { service, saleModel } = makeService(sedeB);
+    const { service, ventas } = makeService(sedeB);
     await expect(service.list(sedeB.toString(), cajeroA)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    expect(saleModel.find).not.toHaveBeenCalled();
+    expect(ventas.listarDeSede).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
+import { conIdNuevo, contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -55,9 +57,7 @@ describe('SalesService.create · pedido de plataforma', () => {
         })),
       ),
     );
-    findOne = vi.fn(() => ({
-      select: () => ({ exec: () => Promise.resolve(existente) }),
-    }));
+    findOne = vi.fn(async () => existente);
     const catalog = {
       [PROD.toString()]: {
         _id: PROD, sku: 'A1', name: 'Arepa', unit: 'und', salePrice: 11_900,
@@ -67,16 +67,16 @@ describe('SalesService.create · pedido de plataforma', () => {
     } as Record<string, any>;
     service = new SalesService(
       {
-        create: vi.fn((doc: any) => {
-          creada = { ...doc, _id: new Types.ObjectId() };
+        crear: vi.fn((doc: any) => {
+          creada = conIdNuevo(doc);
           return Promise.resolve(creada);
         }),
-        findOne,
-        deleteOne: vi.fn(),
+        buscarPedidoDePlataforma: findOne,
+        eliminar: vi.fn(),
       } as never,
-      { findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve({ seq: 1 }) })) } as never,
-      { find: vi.fn(() => ({ exec: () => Promise.resolve([{ productId: INV, qty: 999 }]) })) } as never,
-      { findOne: vi.fn(() => ({ exec: () => Promise.resolve({ _id: new Types.ObjectId() }) })) } as never,
+      contadoresEnMemoria() as never,
+      { listar: vi.fn(async () => ([{ productId: INV, qty: 999 }] as { productId: unknown; qty: number }[]).map((i) => ({ ...i, productId: String(i.productId) }))) } as never,
+      turnoAbiertoEnMemoria() as never,
       {} as never,
       { create: vi.fn() } as never,
       { sell, reverseSale: vi.fn() } as never,
@@ -94,7 +94,7 @@ describe('SalesService.create · pedido de plataforma', () => {
       { number: vi.fn().mockResolvedValue(30) } as never,
       ledger as never,
       treasury as never,
-      {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any,
     );
   }
 
@@ -129,11 +129,7 @@ describe('SalesService.create · pedido de plataforma', () => {
     build({ saleNumber: 'FV-000007' });
     await expect(service.create(pedido(), user)).rejects.toBeInstanceOf(ConflictException);
     expect(sell).not.toHaveBeenCalled();
-    expect(findOne).toHaveBeenCalledWith({
-      'platform.code': 'rappi',
-      'platform.externalId': 'R-1001',
-      status: 'completed',
-    });
+    expect(findOne).toHaveBeenCalledWith('rappi', 'R-1001');
   });
 
   it('platform sin el medio de pago platform (y al revés) es 400', async () => {
@@ -167,11 +163,8 @@ describe('SalesService.create · pedido de plataforma', () => {
   });
 
   it('una carrera (E11000 al crear) compensa el stock y responde 409', async () => {
-    const dup = Object.assign(new Error('E11000'), {
-      code: 11000,
-      keyPattern: { 'platform.code': 1, 'platform.externalId': 1 },
-    });
-    (service as any).saleModel.create = vi.fn().mockRejectedValue(dup);
+    const dup = new ClaveDuplicadaError('pedido_plataforma');
+    (service as any).ventas.crear = vi.fn().mockRejectedValue(dup);
     const reverse = (service as any).stock.reverseSale;
     await expect(service.create(pedido(), user)).rejects.toBeInstanceOf(ConflictException);
     expect(sell).toHaveBeenCalledTimes(1);
@@ -179,8 +172,8 @@ describe('SalesService.create · pedido de plataforma', () => {
   });
 
   it('un 11000 de OTRO índice no se disfraza de «pedido ya registrado»', async () => {
-    const otro = Object.assign(new Error('E11000'), { code: 11000, keyPattern: { saleNumber: 1 } });
-    (service as any).saleModel.create = vi.fn().mockRejectedValue(otro);
+    const otro = new ClaveDuplicadaError('numero_de_venta');
+    (service as any).ventas.crear = vi.fn().mockRejectedValue(otro);
     await expect(service.create(pedido(), user)).rejects.not.toBeInstanceOf(ConflictException);
   });
 

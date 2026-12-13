@@ -759,3 +759,68 @@ export function ventasEnMemoria(inicial: VentaData[] = []) {
   };
   return repo satisfies VentaRepository & { filas: VentaData[] };
 }
+
+// ── Dobles ligeros de otros módulos (existencias y turno de caja) ───────────
+
+/** Existencias de la sede: `leer` entrega las filas vigentes (productId, qty) en cada consulta. */
+export function existenciasEnMemoria(leer: () => { productId: string; qty: number }[] = () => []) {
+  return {
+    listar: vi.fn(async () =>
+      leer().map((i) => {
+        const id = nuevoIdDePrueba();
+        return { id, _id: id, productId: i.productId, sedeId: 'sede', qty: i.qty };
+      }),
+    ),
+  };
+}
+
+/** Turno de caja de la sede: siempre abierto (con ese id), o ninguno si `abierta` es `false`. */
+export function turnoAbiertoEnMemoria(opciones: { id?: string; abierta?: () => boolean } = {}) {
+  const id = opciones.id ?? nuevoIdDePrueba();
+  return {
+    id,
+    buscarAbierta: vi.fn(async (sedeId: string) =>
+      (opciones.abierta ? opciones.abierta() : true)
+        ? { id, _id: id, sedeId, status: 'open', openingAmount: 0, openedById: 'u1', openedByEmail: 'c@x.co', openedAt: new Date() }
+        : null,
+    ),
+  };
+}
+
+/** El documento que recibe `crear`, con el `id` (y `_id`) que le pondría la base. */
+export function conIdNuevo<T extends object>(doc: T): T & { id: string; _id: string } {
+  const id = nuevoIdDePrueba();
+  return { ...doc, id, _id: id };
+}
+
+/**
+ * Repositorio de devoluciones para las pruebas de `SaleReturnsService`: lo que
+ * la prueba llama «previas» es lo ya registrado de la venta; `crear` entrega el
+ * registro (el mismo objeto que el servicio va a ir completando) y lo deja en
+ * `ultimo` para poder leerlo después.
+ */
+export function devolucionesDePrueba(opciones: { previas?: () => unknown[]; alCrear?: (doc: object) => DevolucionData } = {}) {
+  const estado: { ultimo?: DevolucionData } = {};
+  const previas = () => (opciones.previas?.() ?? []) as DevolucionData[];
+  const repo = {
+    estado,
+    crear: vi.fn(async (doc: object) => {
+      estado.ultimo = opciones.alCrear ? opciones.alCrear(doc) : (conIdNuevo(doc) as unknown as DevolucionData);
+      return estado.ultimo;
+    }),
+    buscarPorId: vi.fn(async () => estado.ultimo ?? null),
+    buscarPorLlave: vi.fn(async () => null),
+    listarDeVenta: vi.fn(async () => previas()),
+    todasDeVenta: vi.fn(async () => previas()),
+    contarDeVenta: vi.fn(async () => previas().length),
+    actualizar: vi.fn(async () => undefined),
+    eliminar: vi.fn(async () => undefined),
+    tomarTurno: vi.fn(async () => estado.ultimo ?? null),
+    soltarTurno: vi.fn(async () => undefined),
+    listarAbiertas: vi.fn(async () => ({ items: [], total: 0 })),
+    listarVaradas: vi.fn(async () => []),
+    contarSinNotaPorVenta: vi.fn(async () => new Map<string, number>()),
+    listarSinNota: vi.fn(async () => []),
+  };
+  return repo satisfies DevolucionRepository & { estado: typeof estado };
+}

@@ -161,9 +161,9 @@ describe('RestaurantService puente restaurante → POS', () => {
       { productId: p2.toString(), qty: 1 },
     ]);
     expect(calledUser).toBe(user);
-    expect(restaurantOrderId).toBe(orderObjId);
+    expect(restaurantOrderId).toBe(orderObjId.toString());
 
-    expect(result.posOrderId).toBe(posId);
+    expect(result.posOrderId).toEqual(posId);
     expect(result.status).toBe('billed');
     expect(doc.save).toHaveBeenCalled();
     // Libera/marca la mesa como bill_requested.

@@ -67,3 +67,13 @@ export interface CuentaData {
   updatedAt?: Date;
 }
 
+
+/** La sede de una cuenta como la muestra el contrato HTTP (lo que traía el `populate`). */
+export interface SedeRefCuenta {
+  _id: string;
+  code: string;
+  name: string;
+}
+
+/** Una cuenta con su sede resuelta en `sedeId`. */
+export type CuentaConSede = Omit<CuentaData, 'sedeId'> & { sedeId: SedeRefCuenta };

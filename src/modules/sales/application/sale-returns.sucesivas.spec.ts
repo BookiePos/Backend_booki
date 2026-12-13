@@ -20,6 +20,9 @@ import { LedgerPostingService } from '../../core-ledger/application/ledger-posti
 import { ACC } from '../../core-ledger/domain/ledger.constants';
 import { prorateCop, splitTaxIncluded } from '../domain/sale-amounts';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionesEnMemoria } from '../testing/repositorios-en-memoria.test';
+
+const nuevoId = () => new Types.ObjectId().toString();
 
 /**
  * Devoluciones sucesivas sobre una misma venta (ítem 1.16, punto a).
@@ -34,21 +37,21 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * devolución, tres devoluciones de 1 sobre $10.000 dejaban un peso colgado.
  */
 
-const sedeId = new Types.ObjectId();
-const saleId = new Types.ObjectId();
+const sedeId = nuevoId();
+const saleId = nuevoId();
 
 const user: JwtUser = {
   userId: 'u1',
   email: 'cajero@bookipos.local',
   name: 'Cajero',
   role: 'cashier',
-  sedeIds: [sedeId.toString()],
+  sedeIds: [sedeId],
   permissions: [],
 } as unknown as JwtUser;
 
 interface Producto {
-  id: Types.ObjectId;
-  inv: Types.ObjectId;
+  id: string;
+  inv: string;
   qty: number;
   unitPrice: number;
   lineDiscount: number;
@@ -58,8 +61,8 @@ interface Producto {
 }
 
 const HAMBURGUESA: Producto = {
-  id: new Types.ObjectId(),
-  inv: new Types.ObjectId(),
+  id: nuevoId(),
+  inv: nuevoId(),
   qty: 3,
   unitPrice: 10_001,
   lineDiscount: 1_000,
@@ -68,8 +71,8 @@ const HAMBURGUESA: Producto = {
   cost: 10_000,
 };
 const GASEOSA: Producto = {
-  id: new Types.ObjectId(),
-  inv: new Types.ObjectId(),
+  id: nuevoId(),
+  inv: nuevoId(),
   qty: 7,
   unitPrice: 3_333,
   lineDiscount: 0,
@@ -78,8 +81,8 @@ const GASEOSA: Producto = {
   cost: 7_001,
 };
 const CERVEZA: Producto = {
-  id: new Types.ObjectId(),
-  inv: new Types.ObjectId(),
+  id: nuevoId(),
+  inv: nuevoId(),
   qty: 6,
   unitPrice: 4_999,
   lineDiscount: 334,
@@ -99,7 +102,7 @@ function armarVenta() {
     const { base, tax } = splitTaxIncluded(netos[i]! - cuotas[i]!, p.rate);
     return {
       productId: p.id,
-      sku: p.id.toString().slice(-4),
+      sku: p.id.slice(-4),
       name: `P${i}`,
       qty: p.qty,
       unitPrice: p.unitPrice,
@@ -110,9 +113,10 @@ function armarVenta() {
   });
   const total = lines.reduce((s, l) => s + l.taxBase + l.taxAmount, 0);
   return {
+    id: saleId,
     _id: saleId,
     saleNumber: 'FV-000777',
-    customerId: new Types.ObjectId(),
+    customerId: nuevoId(),
     sedeId: { _id: sedeId },
     status: 'completed',
     total,
@@ -122,7 +126,7 @@ function armarVenta() {
       productId: p.inv,
       qty: p.qty,
       cost: p.cost,
-      consumedLots: [{ lotId: new Types.ObjectId(), qty: p.qty, unitCost: p.cost / p.qty }],
+      consumedLots: [{ lotId: nuevoId(), qty: p.qty, unitCost: p.cost / p.qty }],
     })),
   };
 }
@@ -130,7 +134,8 @@ function armarVenta() {
 /** Monta el servicio con un modelo que SÍ recuerda las devoluciones anteriores. */
 function montar() {
   const venta = armarVenta();
-  const registros: any[] = [];
+  const model = devolucionesEnMemoria();
+  const registros = model.filas;
   const asientos: { sourceType: string; lines: any[] }[] = [];
   const caja: { type: 'in' | 'out'; amount: number }[] = [];
 
@@ -146,22 +151,10 @@ function montar() {
     { registrar: vi.fn() } as never,
   );
 
-  const invDe = new Map(PRODUCTOS.map((p) => [p.id.toString(), p.inv.toString()]));
-  const model = {
-    find: vi.fn(() => ({
-      sort: () => ({ exec: () => Promise.resolve([...registros]) }),
-      exec: () => Promise.resolve([...registros]),
-    })),
-    create: vi.fn((doc: any) => {
-      const r = { ...doc, _id: new Types.ObjectId(), save: vi.fn() };
-      registros.push(r);
-      return Promise.resolve(r);
-    }),
-    deleteOne: vi.fn(),
-  };
+  const invDe = new Map(PRODUCTOS.map((p) => [p.id, p.inv]));
 
   const service = new SaleReturnsService(
-    model as never,
+    model,
     { getOrFail: vi.fn().mockResolvedValue(venta) } as never,
     {
       reverseSale: vi.fn().mockResolvedValue(undefined),
@@ -221,7 +214,7 @@ function devolver(
   return m.service.create(
     saleId.toString(),
     {
-      lines: pares.map(([p, qty]) => ({ productId: p.id.toString(), qty })),
+      lines: pares.map(([p, qty]) => ({ productId: p.id, qty })),
       reason: 'sobrante',
       restock: 'inventory',
       refundMethod: 'cash',
@@ -253,7 +246,7 @@ describe('devoluciones sucesivas · ni un peso perdido (ítem 1.16 a)', () => {
     // 1. La venta: por cada línea, lo reembolsado es EXACTO lo que se pagó, y
     //    el impuesto reversado es exacto el causado.
     for (const l of m.venta.lines) {
-      const ret = m.registros.flatMap((r) => r.lines).filter((x) => x.productId.equals(l.productId));
+      const ret = m.registros.flatMap((r) => r.lines).filter((x) => x.productId === l.productId);
       expect(ret.reduce((s, x) => s + x.qty, 0)).toBe(l.qty);
       expect(ret.reduce((s, x) => s + x.refund, 0)).toBe(l.taxBase + l.taxAmount);
       expect(ret.reduce((s, x) => s + x.refundTax, 0)).toBe(l.taxAmount);

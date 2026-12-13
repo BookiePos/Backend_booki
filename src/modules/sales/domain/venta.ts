@@ -426,3 +426,16 @@ export interface VentaData {
   createdAt?: Date;
   updatedAt?: Date;
 }
+
+/** La sede de una venta como la muestra el contrato HTTP (lo que traía el `populate`). */
+export interface SedeRefData {
+  _id: string;
+  code: string;
+  name: string;
+}
+
+/** Una venta con su sede resuelta en `sedeId` (`getOrFail`, listados y detalle). */
+export type VentaConSede = Omit<VentaData, 'sedeId'> & { sedeId: SedeRefData };
+
+/** Una venta con o sin su sede resuelta: lo que reciben los pasos que solo leen la venta. */
+export type VentaLeida = VentaData | VentaConSede;

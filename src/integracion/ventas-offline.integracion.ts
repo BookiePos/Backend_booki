@@ -31,6 +31,13 @@ import {
   CajaMovement,
   CajaMovementSchema,
 } from '../modules/caja/infrastructure/schemas/caja-movement.schema';
+import { VentaMongoRepository } from '../modules/sales/infrastructure/mongo/venta.mongo-repository';
+import { ContadorMongoRepository } from '../modules/sales/infrastructure/mongo/contador.mongo-repository';
+import { ReservaOfflineMongoRepository } from '../modules/sales/infrastructure/mongo/reserva-offline.mongo-repository';
+import { ReclamoOfflineMongoRepository } from '../modules/sales/infrastructure/mongo/reclamo-offline.mongo-repository';
+import { ConflictoOfflineMongoRepository } from '../modules/sales/infrastructure/mongo/conflicto-offline.mongo-repository';
+import { DevolucionMongoRepository } from '../modules/sales/infrastructure/mongo/devolucion.mongo-repository';
+import { ExistenciaMongoRepository } from '../modules/inventory/infrastructure/mongo/existencia.mongo-repository';
 import { SesionCajaMongoRepository } from '../modules/caja/infrastructure/mongo/sesion-caja.mongo-repository';
 import { MovimientoCajaMongoRepository } from '../modules/caja/infrastructure/mongo/movimiento-caja.mongo-repository';
 import { VentasDelTurnoMongoRepository } from '../modules/caja/infrastructure/mongo/ventas-del-turno.mongo-repository';
@@ -115,11 +122,14 @@ describe('ventas offline · reserva y sincronización', () => {
       }));
     });
 
+    const ventas = new VentaMongoRepository(saleModel as never);
+    const contadores = new ContadorMongoRepository(counterModel as never);
+    const sesionesRepo = new SesionCajaMongoRepository(sesiones as never);
     sales = new SalesService(
-      saleModel as never,
-      counterModel as never,
-      stock as never,
-      sesiones as never,
+      ventas,
+      contadores,
+      new ExistenciaMongoRepository(stock as never),
+      sesionesRepo,
       {} as never, // discountModel: offline no lleva descuentos
       {} as never, // receivableModel: offline no fía
       { sell, reverseSale: vi.fn() } as never,
@@ -146,20 +156,19 @@ describe('ventas offline · reserva y sincronización', () => {
       {} as never, // params
       env.posting,
       { post: vi.fn() } as never, // tesorería: el efectivo no pasa por bancos
-      {} as never,
-      {} as never,
+      {} as never, // tax
       { findById: vi.fn().mockResolvedValue({ tipoNegocio: 'retail' }) } as never,
-      {} as never,
-      {} as never,
+      new DevolucionMongoRepository({ countDocuments: () => ({ exec: async () => 0 }) } as never),
+      new MovimientoCajaMongoRepository(movimientos as never),
     );
     offline = new OfflineSalesService(
-      counterModel as never,
-      m(OfflineReservation.name, OfflineReservationSchema) as never,
-      m(OfflineSaleClaim.name, OfflineSaleClaimSchema) as never,
-      saleModel as never,
+      contadores,
+      new ReservaOfflineMongoRepository(m(OfflineReservation.name, OfflineReservationSchema) as never),
+      new ReclamoOfflineMongoRepository(m(OfflineSaleClaim.name, OfflineSaleClaimSchema) as never),
+      ventas,
       sesiones as never,
       sales,
-      m(OfflineConflictRecord.name, OfflineConflictSchema) as never,
+      new ConflictoOfflineMongoRepository(m(OfflineConflictRecord.name, OfflineConflictSchema) as never),
       // Regularizar un faltante saca del stock real con su costo de lote.
       {
         consumeLines: vi.fn(
@@ -185,6 +194,7 @@ describe('ventas offline · reserva y sincronización', () => {
         ),
       } as never,
       env.posting,
+      sesionesRepo,
     );
     caja = new CajaService(
       new SesionCajaMongoRepository(sesiones as never),
@@ -499,11 +509,11 @@ describe('ventas offline · reserva y sincronización', () => {
 
     // Sin stock registrado todavía no se puede regularizar.
     await expect(
-      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale._id.toString(), jefe)),
+      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale.id, jefe)),
     ).rejects.toMatchObject({ status: 400 });
     // Llega la compra que faltaba: se saca del stock real y se cierra la puente.
     await env.enEmpresa(EMPRESA, () => stock.updateOne({ productId: INV }, { $set: { qty: 3 } }));
-    await env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale._id.toString(), jefe));
+    await env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale.id, jefe));
     expect((await base().collection('stock_items').findOne({ productId: INV }))?.qty).toBe(2);
     const reg = await base()
       .collection('ledger_journal_entries')
@@ -518,7 +528,7 @@ describe('ventas offline · reserva y sincronización', () => {
     ).toHaveLength(0);
     // Dos veces no: ya no hay faltante pendiente.
     await expect(
-      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale._id.toString(), jefe)),
+      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale.id, jefe)),
     ).rejects.toMatchObject({ status: 400 });
     expect((await base().collection('stock_items').findOne({ productId: INV }))?.qty).toBe(2);
   });
@@ -537,11 +547,11 @@ describe('ventas offline · reserva y sincronización', () => {
     await base()
       .collection('sales')
       .updateOne(
-        { _id: sale._id },
+        { _id: new Types.ObjectId(sale.id) },
         { $set: { 'offlineOverride.regularizandoAt': new Date(Date.now() - 180_000) } },
       );
-    await env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale._id.toString(), jefe));
-    const tras = await base().collection('sales').findOne({ _id: sale._id });
+    await env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale.id, jefe));
+    const tras = await base().collection('sales').findOne({ _id: new Types.ObjectId(sale.id) });
     expect(tras?.offlineOverride?.faltantes?.[0]?.status).toBe('regularizado');
     expect(tras?.offlineOverride?.regularizandoAt).toBeUndefined();
     expect((await base().collection('stock_items').findOne({ productId: INV }))?.qty).toBe(4);
@@ -550,11 +560,11 @@ describe('ventas offline · reserva y sincronización', () => {
     await base()
       .collection('sales')
       .updateOne(
-        { _id: sale._id },
+        { _id: new Types.ObjectId(sale.id) },
         { $set: { 'offlineOverride.faltantes.0.status': 'consumiendo' } },
       );
     await expect(
-      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale._id.toString(), jefe)),
+      env.enEmpresa(EMPRESA, () => offline.regularizarFaltantes(sale.id, jefe)),
     ).rejects.toMatchObject({ status: 409 });
     expect((await base().collection('stock_items').findOne({ productId: INV }))?.qty).toBe(4);
   });

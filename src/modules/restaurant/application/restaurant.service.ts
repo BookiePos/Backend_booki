@@ -387,10 +387,10 @@ export class RestaurantService {
         })),
       },
       user,
-      order._id as Types.ObjectId,
+      order.id,
     );
 
-    order.posOrderId = posOrder._id as Types.ObjectId;
+    order.posOrderId = new Types.ObjectId(posOrder._id);
     order.status = 'billed';
     await order.save();
     await this.tables

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 // SWC emite `Object` como metadata para los @Prop() con uniones de literales y
 // @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
@@ -79,7 +80,7 @@ describe('SalesService.create · pagos mixtos', () => {
       createDeduction: vi.fn().mockResolvedValue({}),
       assertEmpleadoParaConsumo: vi.fn().mockResolvedValue(undefined),
     };
-    deleteOne = vi.fn(() => ({ exec: () => Promise.resolve({}) }));
+    deleteOne = vi.fn(() => Promise.resolve());
     reverseSale = vi.fn().mockResolvedValue(undefined);
     sell = vi.fn((_s: string, lines: any[]) =>
       Promise.resolve(
@@ -92,27 +93,18 @@ describe('SalesService.create · pagos mixtos', () => {
 
     service = new SalesService(
       {
-        create: vi.fn((doc: any) => {
-          creada = { ...doc, _id: new Types.ObjectId() };
+        crear: vi.fn((doc: any) => {
+          const id = new Types.ObjectId().toString();
+          creada = { ...doc, id, _id: id };
           return Promise.resolve(creada);
         }),
-        deleteOne,
+        eliminar: deleteOne,
       } as never,
+      contadoresEnMemoria() as never,
       {
-        findOneAndUpdate: vi.fn(() => ({
-          exec: () => Promise.resolve({ seq: 1 }),
-        })),
+        listar: vi.fn(async () => [{ productId: INV.toString(), qty: 999 }]),
       } as never,
-      {
-        find: vi.fn(() => ({
-          exec: () => Promise.resolve([{ productId: INV, qty: 999 }]),
-        })),
-      } as never,
-      {
-        findOne: vi.fn(() => ({
-          exec: () => Promise.resolve({ _id: new Types.ObjectId() }),
-        })),
-      } as never,
+      turnoAbiertoEnMemoria() as never,
       {} as never, // discountModel
       receivableModel as never,
       { sell, reverseSale } as never,
@@ -141,11 +133,10 @@ describe('SalesService.create · pagos mixtos', () => {
       { number: vi.fn().mockResolvedValue(30) } as never, // params
       ledger as never,
       treasury as never,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
       {} as any, // tax: sin tenant restaurante no se consulta el INC
       {} as any, // businesses: el giro viene en el contexto o no hay tenant
-      {} as any, // saleReturnModel: solo lo usa la anulación
-      {} as any, // cajaMovementModel: solo lo usa la anulación
+      {} as any, // devoluciones: solo las usa la anulación
+      {} as any, // movimientosCaja: solo los usa la anulación
     );
   }
 

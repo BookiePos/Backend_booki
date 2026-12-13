@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 // SWC emite `Object` como metadata para los @Prop() con uniones de literales y
 // @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
@@ -33,7 +34,7 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * venta, sin que quede nada raro en la tirilla.
  *
  * Constructor (orden):
- *   saleModel, counterModel, stockItemModel, cajaSessionModel, discountModel,
+ *   ventas, contadores, existencias, sesionesCaja, discountModel,
  *   receivableModel, stock, products, sedes, catalog, priceLists, deliveryZones,
  *   customers,
  *   payroll, params, ledgerPosting, treasury
@@ -83,27 +84,15 @@ describe('SalesService.create · lista de precios', () => {
   function build(cliente: any, reglas: any) {
     createdSale = undefined;
 
-    const saleModel = {
-      create: vi.fn((doc: any) => {
-        createdSale = { ...doc, _id: saleId };
+    const ventas = {
+      crear: vi.fn((doc: any) => {
+        createdSale = { ...doc, id: saleId.toString(), _id: saleId.toString() };
         return Promise.resolve(createdSale);
       }),
     };
-    const counterModel = {
-      findOneAndUpdate: vi.fn(() => ({
-        exec: () => Promise.resolve({ seq: 1 }),
-      })),
-    };
-    const stockItemModel = {
-      find: vi.fn(() => ({
-        exec: () => Promise.resolve([{ productId: INV, qty: 999 }]),
-      })),
-    };
-    const cajaSessionModel = {
-      findOne: vi.fn(() => ({
-        exec: () => Promise.resolve({ _id: new Types.ObjectId() }),
-      })),
-    };
+    const contadores = contadoresEnMemoria();
+    const existencias = { listar: vi.fn(async () => [{ productId: INV.toString(), qty: 999 }]) };
+    const sesionesCaja = turnoAbiertoEnMemoria();
     const stock = {
       sell: vi.fn((_sede: string, lines: any[]) =>
         Promise.resolve(
@@ -126,10 +115,10 @@ describe('SalesService.create · lista de precios', () => {
     };
 
     service = new SalesService(
-      saleModel as never,
-      counterModel as never,
-      stockItemModel as never,
-      cajaSessionModel as never,
+      ventas as never,
+      contadores as never,
+      existencias as never,
+      sesionesCaja as never,
       {} as never, // discountModel
       {} as never, // receivableModel
       stock as never,
@@ -144,11 +133,10 @@ describe('SalesService.create · lista de precios', () => {
       {} as never, // params
       { postSale: vi.fn().mockResolvedValue(undefined) } as never,
       { post: vi.fn().mockResolvedValue(undefined) } as never,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
       {} as any, // tax: sin tenant restaurante no se consulta el INC
       {} as any, // businesses: el giro viene en el contexto o no hay tenant
-      {} as any, // saleReturnModel: solo lo usa la anulación
-      {} as any, // cajaMovementModel: solo lo usa la anulación
+      {} as any, // devoluciones: solo las usa la anulación
+      {} as any, // movimientosCaja: solo los usa la anulación
     );
   }
 

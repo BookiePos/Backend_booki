@@ -2,7 +2,9 @@ import type { DevolucionData } from '../devolucion';
 
 export const DEVOLUCION_REPOSITORY = Symbol('DevolucionRepository');
 
-export type NuevaDevolucion = Omit<DevolucionData, 'id' | '_id' | 'createdAt' | 'updatedAt'>;
+/** La rebaja no lleva motivo ni destino de mercancía: solo la devolución. */
+export type NuevaDevolucion = Omit<DevolucionData, 'id' | '_id' | 'createdAt' | 'updatedAt' | 'reason' | 'restock'> &
+  Partial<Pick<DevolucionData, 'reason' | 'restock'>>;
 
 /**
  * Campos de la devolución que los pasos van fijando (cartera, nota, stock,

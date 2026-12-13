@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -16,25 +15,16 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { PlatformOrdersService } from './platform-orders.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
-
-const q = <T>(v: T) => {
-  const chain: any = {
-    select: () => chain,
-    sort: () => chain,
-    limit: () => chain,
-    exec: () => Promise.resolve(v),
-  };
-  return chain;
-};
+import { nuevoIdDePrueba, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
-  const sedeId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
   const user = {
     userId: 'u1',
     email: 'c@x.co',
     role: 'cashier',
     permissions: ['pos.sell'],
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
   } as unknown as JwtUser;
   const csv = [
     'Pedido;Fecha;Producto;SKU;Cantidad;Comision;Total',
@@ -44,21 +34,24 @@ describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
     'R-3;06/10/2026;Gaseosa;;1;;',
   ].join('\n');
 
-  let saleModel: any;
+  let ventas: any;
   let create: any;
-  let cajaAbierta: unknown;
-  let existentes: any[];
+  let cajaAbierta: boolean;
+  let existentes: { externalId: string; saleNumber: string }[];
   let service: PlatformOrdersService;
 
   function build() {
     existentes = [];
-    cajaAbierta = { _id: new Types.ObjectId() };
-    saleModel = { find: vi.fn(() => q(existentes)), aggregate: vi.fn() };
+    cajaAbierta = true;
+    ventas = {
+      buscarPedidosDePlataforma: vi.fn(async () => existentes),
+      listarPedidosDePlataforma: vi.fn(async () => []),
+    };
     create = vi.fn((d: any) => Promise.resolve({ saleNumber: `FV-${d.platform.externalId}` }));
     service = new PlatformOrdersService(
-      saleModel,
+      ventas,
       {} as never,
-      { findOne: vi.fn(() => q(cajaAbierta)) } as never,
+      turnoAbiertoEnMemoria({ abierta: () => cajaAbierta }) as never,
       {
         listSellable: vi.fn().mockResolvedValue([
           { id: 'p1', sku: 'HAM-1', name: 'Hamburguesa', salePrice: 20_000 },
@@ -69,7 +62,7 @@ describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
     );
   }
   const dto = (extra: Record<string, unknown> = {}) =>
-    ({ sedeId: sedeId.toString(), platform: 'rappi', csv, ...extra }) as never;
+    ({ sedeId, platform: 'rappi', csv, ...extra }) as never;
 
   beforeEach(build);
 
@@ -90,7 +83,7 @@ describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
   });
 
   it('IDEMPOTENCIA: lo ya registrado sale duplicado y no se vuelve a vender', async () => {
-    existentes = [{ saleNumber: 'FV-000050', platform: { externalId: 'R-1' } }];
+    existentes = [{ saleNumber: 'FV-000050', externalId: 'R-1' }];
     const r = await service.import(dto(), user);
     expect(r.results.find((x) => x.externalId === 'R-1')).toMatchObject({
       status: 'duplicado',
@@ -135,16 +128,16 @@ describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
   });
 
   it('sin caja abierta no importa nada', async () => {
-    cajaAbierta = null;
+    cajaAbierta = false;
     await expect(service.import(dto(), user)).rejects.toThrow(/abrir la caja/);
     expect(create).not.toHaveBeenCalled();
   });
 
   it('sede ajena: 403 sin leer nada', async () => {
     await expect(
-      service.preview(dto({ sedeId: new Types.ObjectId().toString() }), user),
+      service.preview(dto({ sedeId: nuevoIdDePrueba() }), user),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(saleModel.find).not.toHaveBeenCalled();
+    expect(ventas.buscarPedidosDePlataforma).not.toHaveBeenCalled();
   });
 
   it('un CSV sin columnas obligatorias no crea nada', async () => {
@@ -170,9 +163,9 @@ describe('PlatformOrdersService · importación de pedidos (7.5)', () => {
   });
 
   it('los pendientes se piden sin el tope de 500', async () => {
-    const limit = vi.fn(() => ({ select: () => ({ exec: () => Promise.resolve([]) }) }));
-    saleModel.find = vi.fn(() => ({ sort: () => ({ limit }) }));
-    await service.list({ sedeId: sedeId.toString(), pending: true }, user);
-    expect(limit).toHaveBeenCalledWith(5000);
+    await service.list({ sedeId, pending: true }, user);
+    expect(ventas.listarPedidosDePlataforma).toHaveBeenCalledWith(
+      expect.objectContaining({ pendientes: true, limite: 5000 }),
+    );
   });
 });

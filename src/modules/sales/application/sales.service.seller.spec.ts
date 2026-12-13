@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Types } from 'mongoose';
+import { conIdNuevo, contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 // SWC emite `Object` como metadata para los @Prop() con uniones de literales y
 // @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
@@ -54,29 +55,14 @@ describe('SalesService.create · vendedor', () => {
     guardada = {};
     service = new SalesService(
       {
-        create: vi.fn((doc: any) => {
+        crear: vi.fn((doc: any) => {
           guardada = doc;
-          return Promise.resolve({ ...doc, _id: new Types.ObjectId() });
+          return Promise.resolve(conIdNuevo(doc));
         }),
       } as never,
-      {
-        findOneAndUpdate: vi.fn(() => ({
-          exec: () => Promise.resolve({ seq: 1 }),
-        })),
-      } as never,
-      {
-        find: vi.fn(() => ({
-          exec: () =>
-            Promise.resolve([
-              { productId: INV_GALLETA, qty: 100 },
-            ]),
-        })),
-      } as never,
-      {
-        findOne: vi.fn(() => ({
-          exec: () => Promise.resolve({ _id: new Types.ObjectId() }),
-        })),
-      } as never,
+      contadoresEnMemoria() as never,
+      { listar: vi.fn(async () => [{ productId: INV_GALLETA.toString(), qty: 100 }]) } as never,
+      turnoAbiertoEnMemoria() as never,
       {} as never, // discountModel
       {} as never, // receivableModel
       {
@@ -117,11 +103,10 @@ describe('SalesService.create · vendedor', () => {
       {} as never, // params
       { postSale: vi.fn().mockResolvedValue(undefined) } as never,
       { post: vi.fn().mockResolvedValue(undefined) } as never,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
       {} as any, // tax: sin tenant restaurante no se consulta el INC
       {} as any, // businesses: el giro viene en el contexto o no hay tenant
-      {} as any, // saleReturnModel: solo lo usa la anulación
-      {} as any, // cajaMovementModel: solo lo usa la anulación
+      {} as any, // devoluciones: solo las usa la anulación
+      {} as any, // movimientosCaja: solo los usa la anulación
     );
   });
 

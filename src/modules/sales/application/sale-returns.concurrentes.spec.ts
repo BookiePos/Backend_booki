@@ -15,6 +15,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { SaleReturnsService } from './sale-returns.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionesEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Ítem 4.11: dos devoluciones simultáneas del total de una venta leían el
@@ -23,19 +24,21 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * real: las dos peticiones se intercalan y ven lo que la otra ya guardó.
  */
 describe('SaleReturnsService · devoluciones concurrentes', () => {
-  const sedeId = new Types.ObjectId();
-  const saleId = new Types.ObjectId();
-  const GASEOSA = new Types.ObjectId();
-  const INV = new Types.ObjectId();
+  const nuevoId = () => new Types.ObjectId().toString();
+  const sedeId = nuevoId();
+  const saleId = nuevoId();
+  const GASEOSA = nuevoId();
+  const INV = nuevoId();
   const user = {
     userId: 'u1',
     email: 'cajero@bookipos.local',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   const sale = {
+    id: saleId,
     _id: saleId,
     saleNumber: 'FV-000123',
     sedeId: { _id: sedeId },
@@ -44,39 +47,22 @@ describe('SaleReturnsService · devoluciones concurrentes', () => {
       { productId: GASEOSA, sku: 'G1', name: 'Gaseosa', qty: 10, unitPrice: 2_500, taxBase: 21_008, taxAmount: 3_992 },
     ],
     components: [
-      { productId: INV, qty: 10, cost: 9_000, consumedLots: [{ lotId: new Types.ObjectId(), qty: 10, unitCost: 900 }] },
+      { productId: INV, qty: 10, cost: 9_000, consumedLots: [{ lotId: nuevoId(), qty: 10, unitCost: 900 }] },
     ],
   };
 
   function build() {
-    const registros: any[] = [];
-    const model = {
-      find: vi.fn(() => ({
-        sort: () => ({ exec: () => Promise.resolve([...registros]) }),
-        exec: () => Promise.resolve([...registros]),
-      })),
-      create: vi.fn(async (doc: any) => {
-        const r = { ...doc, _id: new Types.ObjectId(), save: vi.fn() };
-        registros.push(r);
-        return r;
-      }),
-      deleteOne: vi.fn((f: { _id: Types.ObjectId }) => ({
-        exec: async () => {
-          const i = registros.findIndex((r) => r._id.equals(f._id));
-          if (i >= 0) registros.splice(i, 1);
-          return { deletedCount: i >= 0 ? 1 : 0 };
-        },
-      })),
-    };
+    const model = devolucionesEnMemoria();
+    const registros = model.filas;
     const caja = { movement: vi.fn().mockResolvedValue(undefined) };
     const stock = { reverseSale: vi.fn().mockResolvedValue(undefined), adjust: vi.fn() };
     const service = new SaleReturnsService(
-      model as never,
+      model,
       { getOrFail: vi.fn().mockResolvedValue(sale) } as never,
       stock as never,
       {
         loadSellableOrFail: vi.fn().mockResolvedValue({ _id: GASEOSA, name: 'Gaseosa' }),
-        componentsOf: vi.fn((_p: unknown, qty: number) => [{ productId: INV.toString(), qty }]),
+        componentsOf: vi.fn((_p: unknown, qty: number) => [{ productId: INV, qty }]),
       } as never,
       caja as never,
       { postSaleReturn: vi.fn().mockResolvedValue(undefined) } as never,
@@ -85,7 +71,7 @@ describe('SaleReturnsService · devoluciones concurrentes', () => {
   }
 
   const total = {
-    lines: [{ productId: GASEOSA.toString(), qty: 10 }],
+    lines: [{ productId: GASEOSA, qty: 10 }],
     reason: 'defectuoso',
     restock: 'inventory',
     refundMethod: 'cash',
@@ -94,8 +80,8 @@ describe('SaleReturnsService · devoluciones concurrentes', () => {
   it('dos devoluciones del total a la vez no devuelven más de lo vendido', async () => {
     const { service, registros, caja, stock } = build();
     await Promise.allSettled([
-      service.create(saleId.toString(), total, user),
-      service.create(saleId.toString(), total, user),
+      service.create(saleId, total, user),
+      service.create(saleId, total, user),
     ]);
     const devuelto = registros.reduce(
       (n, r) => n + r.lines.reduce((m: number, l: any) => m + l.qty, 0),
@@ -108,7 +94,7 @@ describe('SaleReturnsService · devoluciones concurrentes', () => {
 
   it('una sola devolución del total sigue funcionando', async () => {
     const { service, registros, caja } = build();
-    await service.create(saleId.toString(), total, user);
+    await service.create(saleId, total, user);
     expect(registros).toHaveLength(1);
     expect(caja.movement).toHaveBeenCalledTimes(1);
   });

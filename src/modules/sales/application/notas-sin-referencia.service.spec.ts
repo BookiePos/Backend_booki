@@ -173,7 +173,7 @@ describe('NotasSinReferenciaService', () => {
   });
 
   it('barrido de varadas: completa libro sin tocar la caja (queda pendiente_caja)', async () => {
-    const r: any = await svc.create(dto(), user);
+    await svc.create(dto(), user);
     // Simula que se cortó tras la nota: sin caja ni asiento.
     Object.assign(model.filas[0]!, { estado: 'en_curso', cajaHecha: false, asientoHecho: false, procesandoHasta: null, createdAt: new Date(0) });
     caja.movement.mockClear();

@@ -3,30 +3,30 @@ import {
   ConflictException,
   ForbiddenException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { DocumentoFiscalVentaService } from './documento-fiscal-venta.service';
+import type { VentaData } from '../domain/venta';
+import type { ReservaOfflineData } from '../domain/offline-registros';
+import { esIdValido } from '../domain/id-valido';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
+import { CONTADOR_REPOSITORY, type ContadorRepository } from '../domain/repositories/contador.repository';
+import { RESERVA_OFFLINE_REPOSITORY, type ReservaOfflineRepository } from '../domain/repositories/reserva-offline.repository';
+import { RECLAMO_OFFLINE_REPOSITORY, type ReclamoOfflineRepository } from '../domain/repositories/reclamo-offline.repository';
 import {
-  Counter,
-  CounterDocument,
-} from '../infrastructure/schemas/counter.schema';
+  CONFLICTO_OFFLINE_REPOSITORY,
+  type ConflictoOfflineRepository,
+} from '../domain/repositories/conflicto-offline.repository';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
 import {
-  OfflineReservation,
-  OfflineReservationDocument,
-} from '../infrastructure/schemas/offline-reservation.schema';
-import {
-  OfflineSaleClaim,
-  OfflineSaleClaimDocument,
-} from '../infrastructure/schemas/offline-sale-claim.schema';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
-import {
-  OfflineConflictDocument,
-  OfflineConflictRecord,
-} from '../infrastructure/schemas/offline-conflict.schema';
+  SESION_CAJA_REPOSITORY,
+  type SesionCajaRepository,
+} from '../../caja/domain/repositories/sesion-caja.repository';
+import { InjectModel } from '@nestjs/mongoose';
 import {
   CajaSession,
   CajaSessionDocument,
@@ -81,7 +81,7 @@ export interface OfflineReservationView {
 export interface OfflineSyncResult {
   /** `creada` la primera vez; `duplicada` si ese UUID ya estaba registrado. */
   status: 'creada' | 'duplicada';
-  sale: SaleDocument;
+  sale: VentaData;
 }
 
 /**
@@ -104,21 +104,29 @@ export class OfflineSalesService {
   private readonly logger = new Logger(OfflineSalesService.name);
 
   constructor(
-    @InjectModel(Counter.name)
-    private readonly counterModel: Model<CounterDocument>,
-    @InjectModel(OfflineReservation.name)
-    private readonly reservationModel: Model<OfflineReservationDocument>,
-    @InjectModel(OfflineSaleClaim.name)
-    private readonly claimModel: Model<OfflineSaleClaimDocument>,
-    @InjectModel(Sale.name)
-    private readonly saleModel: Model<SaleDocument>,
+    @Inject(CONTADOR_REPOSITORY)
+    private readonly contadores: ContadorRepository,
+    @Inject(RESERVA_OFFLINE_REPOSITORY)
+    private readonly reservas: ReservaOfflineRepository,
+    @Inject(RECLAMO_OFFLINE_REPOSITORY)
+    private readonly reclamos: ReclamoOfflineRepository,
+    @Inject(VENTA_REPOSITORY)
+    private readonly ventas: VentaRepository,
+    /**
+     * Turno de caja por id (abierto o cerrado) y su constancia offline: el
+     * repositorio de caja aún no las expone, así que se lee el modelo de caja
+     * solo para esos dos casos. Pendiente de moverse a `SesionCajaRepository`.
+     */
     @InjectModel(CajaSession.name)
     private readonly cajaSessionModel: Model<CajaSessionDocument>,
     private readonly sales: SalesService,
-    @InjectModel(OfflineConflictRecord.name)
-    private readonly conflictModel: Model<OfflineConflictDocument>,
+    @Inject(CONFLICTO_OFFLINE_REPOSITORY)
+    private readonly conflictos: ConflictoOfflineRepository,
     private readonly stock: StockService,
     private readonly ledgerPosting: LedgerPostingService,
+    /** El turno abierto de la sede. */
+    @Inject(SESION_CAJA_REPOSITORY)
+    private readonly sesionesCaja: SesionCajaRepository,
     /** Documento fiscal (Fase 7): al final porque las pruebas construyen por posición. */
     @Optional()
     private readonly documentoFiscal?: DocumentoFiscalVentaService,
@@ -134,10 +142,7 @@ export class OfflineSalesService {
     user: JwtUser,
   ): Promise<OfflineReservationView> {
     assertSedeAccess(user, dto.sedeId);
-    const sedeOid = new Types.ObjectId(dto.sedeId);
-    const caja = await this.cajaSessionModel
-      .findOne({ sedeId: sedeOid, status: 'open' })
-      .exec();
+    const caja = await this.sesionesCaja.buscarAbierta(dto.sedeId);
     if (!caja) {
       throw new BadRequestException(
         'Abre la caja de la sede antes de preparar el modo sin conexión',
@@ -147,18 +152,11 @@ export class OfflineSalesService {
       Math.max(dto.count ?? OFFLINE_BLOCK_DEFAULT, 1),
       OFFLINE_BLOCK_MAX,
     );
-    const counter = await this.counterModel
-      .findOneAndUpdate(
-        { _id: offlineCounterId(dto.sedeId) },
-        { $inc: { seq: count } },
-        { upsert: true, returnDocument: 'after' },
-      )
-      .exec();
-    const to = counter.seq;
+    const to = await this.contadores.siguiente(offlineCounterId(dto.sedeId), count);
     const from = to - count + 1;
-    const doc = await this.reservationModel.create({
-      sedeId: sedeOid,
-      cajaSessionId: caja._id,
+    const doc = await this.reservas.crear({
+      sedeId: dto.sedeId,
+      cajaSessionId: caja.id,
       userId: user.userId,
       userEmail: user.email,
       deviceId: dto.deviceId,
@@ -175,19 +173,12 @@ export class OfflineSalesService {
    */
   async listReservations(sedeId: string, user: JwtUser) {
     assertSedeAccess(user, sedeId);
-    const sedeOid = new Types.ObjectId(sedeId);
-    const reservas = await this.reservationModel
-      .find({ sedeId: sedeOid })
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .exec();
-    const ids = reservas.map((r) => r._id);
-    const usados = await this.claimModel
-      .find({ reservationId: { $in: ids }, status: 'done' })
-      .exec();
+    const reservas = await this.reservas.listarDeSede(sedeId, 50);
+    const ids = reservas.map((r) => r.id);
+    const usados = await this.reclamos.listarHechosDeReservas(ids);
     return reservas.map((r) => {
       const propios = usados
-        .filter((c) => c.reservationId.toString() === r._id.toString())
+        .filter((c) => c.reservationId === r.id)
         .map((c) => c.saleNumber)
         .sort();
       return {
@@ -208,11 +199,7 @@ export class OfflineSalesService {
    */
   async listConflicts(sedeId: string, user: JwtUser) {
     assertSedeAccess(user, sedeId);
-    return this.conflictModel
-      .find({ sedeId: new Types.ObjectId(sedeId), status: 'abierto' })
-      .sort({ updatedAt: -1 })
-      .limit(200)
-      .exec();
+    return this.conflictos.listarAbiertos(sedeId, 200);
   }
 
   /**
@@ -237,19 +224,8 @@ export class OfflineSalesService {
       await this.guardarConflicto(efectivo, user, err);
       throw err;
     }
-    await this.conflictModel
-      .updateOne(
-        { _id: dto.offlineId },
-        {
-          $set: {
-            status: 'resuelto',
-            saleId: r.sale._id,
-            resolvedById: user.userId,
-            resolvedAt: new Date(),
-          },
-        },
-      )
-      .exec()
+    await this.conflictos
+      .resolver(dto.offlineId, r.sale.id, user.userId, new Date())
       .catch((e: Error) =>
         this.logger.warn(`No se pudo cerrar el conflicto offline ${dto.offlineId}: ${e.message}`),
       );
@@ -263,12 +239,10 @@ export class OfflineSalesService {
    * propina sume exacto el total del comprobante.
    */
   private async desdeBandeja(dto: SyncOfflineSaleDto): Promise<SyncOfflineSaleDto> {
-    const c = await this.conflictModel
-      .findOne({ _id: dto.offlineId, status: 'abierto' })
-      .exec();
+    const c = await this.conflictos.buscarAbierto(dto.offlineId);
     if (
       !c ||
-      c.sedeId.toString() !== dto.sale.sedeId ||
+      c.sedeId !== dto.sale.sedeId ||
       !OFFLINE_OVERRIDABLE.includes(c.reason as OfflineConflictReason)
     ) {
       throw new ForbiddenException(
@@ -297,7 +271,7 @@ export class OfflineSalesService {
         `Lo cobrado por línea más la propina (${cobrado}) no suma el total del comprobante (${cop(guardado.expectedGrandTotal)})`,
       );
     }
-    return { ...guardado, offlineId: c._id, override: true };
+    return { ...guardado, offlineId: c.id, override: true };
   }
 
   /**
@@ -306,17 +280,9 @@ export class OfflineSalesService {
    */
   async listFaltantes(sedeId: string, user: JwtUser) {
     assertSedeAccess(user, sedeId);
-    const ventas = await this.saleModel
-      .find({
-        sedeId: new Types.ObjectId(sedeId),
-        status: 'completed',
-        'offlineOverride.faltantes.status': { $in: FALTANTE_ABIERTO },
-      })
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .exec();
+    const ventas = await this.ventas.listarConFaltantes(sedeId, FALTANTE_ABIERTO, 200);
     return ventas.map((v) => ({
-      saleId: v._id.toString(),
+      saleId: v.id,
       saleNumber: v.saleNumber,
       soldAt: v.soldAt,
       cashierEmail: v.cashierEmail,
@@ -324,7 +290,7 @@ export class OfflineSalesService {
         .filter((f) => FALTANTE_ABIERTO.includes(f.status ?? ''))
         .map((f) => ({
           status: f.status,
-          productId: f.productId.toString(),
+          productId: f.productId,
           qty: f.qty,
           unitCost: f.unitCost ?? 0,
           cost: f.cost ?? 0,
@@ -339,10 +305,10 @@ export class OfflineSalesService {
    * va a 6135. Una vez por venta (candado); sin stock suficiente, 400.
    */
   async regularizarFaltantes(saleId: string, user: JwtUser) {
-    if (!Types.ObjectId.isValid(saleId)) throw new BadRequestException('Venta inválida');
-    const venta = await this.saleModel.findById(saleId).exec();
+    if (!esIdValido(saleId)) throw new BadRequestException('Venta inválida');
+    const venta = await this.ventas.buscarPorId(saleId);
     if (!venta) throw new BadRequestException('Venta no encontrada');
-    assertSedeAccess(user, venta.sedeId.toString());
+    assertSedeAccess(user, venta.sedeId);
     const abiertos = (venta.offlineOverride?.faltantes ?? []).filter((f) =>
       FALTANTE_ABIERTO.includes(f.status ?? ''),
     );
@@ -351,47 +317,21 @@ export class OfflineSalesService {
     }
     // Candado por venta con vida de 2 min (como la llave de cobro): si la
     // petición que lo tomó murió, se puede volver a intentar.
-    const tomada = await this.saleModel
-      .findOneAndUpdate(
-        {
-          _id: venta._id,
-          status: 'completed',
-          $or: [
-            { 'offlineOverride.regularizandoAt': { $exists: false } },
-            {
-              'offlineOverride.regularizandoAt': {
-                $lt: new Date(Date.now() - REGULARIZANDO_STALE_MS),
-              },
-            },
-          ],
-        },
-        { $set: { 'offlineOverride.regularizandoAt': new Date() } },
-        { returnDocument: 'after' },
-      )
-      .exec();
+    const tomada = await this.ventas.tomarRegularizacion(
+      venta.id,
+      new Date(),
+      new Date(Date.now() - REGULARIZANDO_STALE_MS),
+    );
     if (!tomada) {
       throw new BadRequestException('Esta venta ya se está regularizando o está anulada');
     }
-    const id = venta._id;
-    const marcar = (desde: string, hacia: string, extra: Record<string, unknown> = {}, productId?: Types.ObjectId) =>
-      this.saleModel
-        .updateOne(
-          { _id: id },
-          {
-            $set: {
-              'offlineOverride.faltantes.$[f].status': hacia,
-              ...Object.fromEntries(
-                Object.entries(extra).map(([k, v]) => [`offlineOverride.faltantes.$[f].${k}`, v]),
-              ),
-            },
-          },
-          {
-            arrayFilters: [
-              productId ? { 'f.status': desde, 'f.productId': productId } : { 'f.status': desde },
-            ],
-          },
-        )
-        .exec();
+    const id = venta.id;
+    const marcar = (
+      desde: 'pendiente' | 'consumiendo' | 'asiento_pendiente',
+      hacia: 'pendiente' | 'consumiendo' | 'asiento_pendiente' | 'regularizado',
+      extra: { realCost?: number; regularizadoAt?: Date; regularizadoPor?: string } = {},
+      productId?: string,
+    ) => this.ventas.marcarFaltantes(id, desde, hacia, extra, productId);
     try {
       const faltantes = tomada.offlineOverride?.faltantes ?? [];
       // Una corrida anterior marcó `consumiendo` y murió: no se sabe si el
@@ -399,7 +339,7 @@ export class OfflineSalesService {
       // mano mirando el kardex.
       if (faltantes.some((f) => f.status === 'consumiendo')) {
         this.logger.error(
-          `CONCILIAR: la regularización de ${venta.saleNumber} (${id.toString()}) quedó a medias al sacar stock; revisa el kardex antes de marcarla`,
+          `CONCILIAR: la regularización de ${venta.saleNumber} (${id}) quedó a medias al sacar stock; revisa el kardex antes de marcarla`,
         );
         throw new ConflictException(
           'Una regularización anterior de esta venta quedó a medias al sacar el stock. Revisa el kardex (razón «regularizacion_offline») antes de reintentar.',
@@ -416,8 +356,8 @@ export class OfflineSalesService {
         try {
           salida = await this.stock.consumeLines(
             'adjust_out',
-            venta.sedeId.toString(),
-            pendientes.map((f) => ({ productId: f.productId.toString(), qty: f.qty })),
+            venta.sedeId,
+            pendientes.map((f) => ({ productId: f.productId, qty: f.qty })),
             user,
             {
               reason: 'regularizacion_offline',
@@ -447,10 +387,10 @@ export class OfflineSalesService {
       const estimado = sumBy(porAsentar, (f) => f.cost);
       const real = sumBy(porAsentar, (f) => f.realCost);
       const ok = await this.ledgerPosting.postRegularizacionFaltante({
-        saleId: id.toString(),
+        saleId: id,
         number: venta.saleNumber,
         date: fechaColombia(),
-        sedeId: venta.sedeId.toString(),
+        sedeId: venta.sedeId,
         estimado,
         real,
         userEmail: user.email,
@@ -459,19 +399,17 @@ export class OfflineSalesService {
         // El stock ya salió; falta el asiento. Queda `asiento_pendiente` y el
         // siguiente intento solo postea (sin volver a sacar stock).
         this.logger.error(
-          `CONCILIAR: la regularización de ${venta.saleNumber} (${id.toString()}) sacó el stock pero no posteó el asiento; queda asiento_pendiente`,
+          `CONCILIAR: la regularización de ${venta.saleNumber} (${id}) sacó el stock pero no posteó el asiento; queda asiento_pendiente`,
         );
-        return { saleId: id.toString(), estimado, real, asientoPendiente: true };
+        return { saleId: id, estimado, real, asientoPendiente: true };
       }
       await marcar('asiento_pendiente', 'regularizado', {
         regularizadoAt: new Date(),
         regularizadoPor: user.email,
       });
-      return { saleId: id.toString(), estimado, real };
+      return { saleId: id, estimado, real };
     } finally {
-      await this.saleModel
-        .updateOne({ _id: id }, { $unset: { 'offlineOverride.regularizandoAt': 1 } })
-        .exec();
+      await this.ventas.soltarRegularizacion(id);
     }
   }
 
@@ -487,28 +425,19 @@ export class OfflineSalesService {
     try {
       // La bandeja es de quien cobró: otro usuario (o quien autoriza, al
       // reintentar con lo cobrado) no puede reescribir su venta ni su motivo.
-      const previo = await this.conflictModel.findOne({ _id: dto.offlineId }).exec();
+      const previo = await this.conflictos.buscarPorId(dto.offlineId);
       if (previo && (dto.override || previo.userId !== user.userId)) return;
-      await this.conflictModel
-        .updateOne(
-          { _id: dto.offlineId },
-          {
-            $set: {
-              sedeId: new Types.ObjectId(dto.sale.sedeId),
-              saleNumber: dto.saleNumber,
-              reason: body.reason,
-              message: body.message ?? body.reason,
-              userId: user.userId,
-              userEmail: user.email,
-              soldAt: new Date(dto.soldAt),
-              expectedGrandTotal: dto.expectedGrandTotal,
-              payload: JSON.parse(JSON.stringify(dto)) as Record<string, unknown>,
-              status: 'abierto',
-            },
-          },
-          { upsert: true },
-        )
-        .exec();
+      await this.conflictos.guardarAbierto(dto.offlineId, {
+        sedeId: dto.sale.sedeId,
+        saleNumber: dto.saleNumber,
+        reason: body.reason,
+        message: body.message ?? body.reason,
+        userId: user.userId,
+        userEmail: user.email,
+        soldAt: new Date(dto.soldAt),
+        expectedGrandTotal: dto.expectedGrandTotal,
+        payload: JSON.parse(JSON.stringify(dto)) as Record<string, unknown>,
+      });
     } catch (e) {
       // La copia del terminal sigue: perder la del servidor no pierde la venta.
       this.logger.warn(
@@ -532,12 +461,7 @@ export class OfflineSalesService {
     const previa = await this.ventaPrevia(dto.offlineId, sedeId);
     if (previa) return { status: 'duplicada', sale: previa };
 
-    const reserva = await this.reservationModel
-      .findOne({
-        _id: new Types.ObjectId(dto.reservationId),
-        sedeId: new Types.ObjectId(sedeId),
-      })
-      .exec();
+    const reserva = await this.reservas.buscar(dto.reservationId, sedeId);
     const n = parseOfflineNumber(dto.saleNumber);
     if (!reserva || n === null || n < reserva.from || n > reserva.to) {
       throw offlineConflict(
@@ -565,7 +489,7 @@ export class OfflineSalesService {
     // Turno: el de la reserva, y el cobro tiene que caer entre su apertura y
     // su cierre. Si ya se cerró, solo entra al abierto si quien sincroniza lo
     // pide desde la bandeja (el efectivo está en el cajón actual).
-    let cajaSessionId = reserva.cajaSessionId.toString();
+    let cajaSessionId = reserva.cajaSessionId;
     let turnoOrigenId: string | undefined;
     const turnoReserva = await this.cajaSessionModel
       .findOne({ _id: reserva.cajaSessionId })
@@ -590,17 +514,15 @@ export class OfflineSalesService {
           'El turno de caja en el que se cobró esta venta ya se cerró',
         );
       }
-      const abierto = await this.cajaSessionModel
-        .findOne({ sedeId: new Types.ObjectId(sedeId), status: 'open' })
-        .exec();
+      const abierto = await this.sesionesCaja.buscarAbierta(sedeId);
       if (!abierto) {
         throw offlineConflict(
           'TURNO_CERRADO',
           'No hay un turno de caja abierto en la sede para registrar la venta',
         );
       }
-      cajaSessionId = abierto._id.toString();
-      turnoOrigenId = reserva.cajaSessionId.toString();
+      cajaSessionId = abierto.id;
+      turnoOrigenId = reserva.cajaSessionId;
     }
 
     // Con lo cobrado: el precio por producto que salió en el comprobante.
@@ -617,9 +539,9 @@ export class OfflineSalesService {
         )
       : undefined;
 
-    await this.tomarCandado(dto, reserva._id, user);
+    await this.tomarCandado(dto, reserva.id, user);
 
-    let sale: SaleDocument;
+    let sale: VentaData;
     try {
       sale = await this.sales.create(dto.sale, user, undefined, {
         offline: {
@@ -641,16 +563,11 @@ export class OfflineSalesService {
     } catch (err) {
       // La venta no se registró: se suelta el candado para poder reintentar
       // desde la bandeja con el mismo UUID.
-      await this.claimModel.deleteOne({ _id: dto.offlineId, status: 'processing' }).exec();
+      await this.reclamos.soltarEnProceso(dto.offlineId);
       throw this.clasificar(err);
     }
 
-    await this.claimModel
-      .updateOne(
-        { _id: dto.offlineId },
-        { $set: { status: 'done', saleId: sale._id } },
-      )
-      .exec();
+    await this.reclamos.marcarHecho(dto.offlineId, sale.id);
     if (turnoOrigenId) {
       // El efectivo de esta venta se contó en el cajón de un turno que ya se
       // cerró (su arqueo pudo dar sobrante) y la venta entra a este. Solo se
@@ -690,18 +607,16 @@ export class OfflineSalesService {
   private async ventaPrevia(
     offlineId: string,
     sedeId: string,
-  ): Promise<SaleDocument | null> {
-    const venta = await this.saleModel.findOne({ offlineId }).exec();
+  ): Promise<VentaData | null> {
+    const venta = await this.ventas.buscarPorLlave(offlineId);
     if (venta) {
-      if (venta.sedeId.toString() !== sedeId) {
+      if (venta.sedeId !== sedeId) {
         throw new ForbiddenException('Esa venta es de otra sede');
       }
-      await this.claimModel
-        .updateOne({ _id: offlineId }, { $set: { status: 'done', saleId: venta._id } })
-        .exec();
+      await this.reclamos.marcarHecho(offlineId, venta.id);
       return venta;
     }
-    const candado = await this.claimModel.findById(offlineId).exec();
+    const candado = await this.reclamos.buscarPorId(offlineId);
     if (!candado) return null;
     const edad = Date.now() - (candado.createdAt?.getTime() ?? 0);
     if (candado.status === 'processing' && edad < CLAIM_STALE_MS) {
@@ -709,28 +624,26 @@ export class OfflineSalesService {
     }
     // `done` sin venta (borrada a mano) o `processing` huérfano: se libera.
     this.logger.warn(`Candado offline ${offlineId} sin venta; se libera para reintentar`);
-    await this.claimModel.deleteOne({ _id: offlineId }).exec();
+    await this.reclamos.eliminar(offlineId);
     return null;
   }
 
   private async tomarCandado(
     dto: SyncOfflineSaleDto,
-    reservationId: Types.ObjectId,
+    reservationId: string,
     user: JwtUser,
   ): Promise<void> {
     try {
-      await this.claimModel.create({
-        _id: dto.offlineId,
-        sedeId: new Types.ObjectId(dto.sale.sedeId),
+      await this.reclamos.tomar({
+        id: dto.offlineId,
+        sedeId: dto.sale.sedeId,
         saleNumber: dto.saleNumber,
         reservationId,
         userId: user.userId,
-        status: 'processing',
       });
     } catch (err) {
-      const e = err as { code?: number; keyPattern?: Record<string, unknown> };
-      if (e?.code !== 11000) throw err;
-      if (e.keyPattern && 'saleNumber' in e.keyPattern) {
+      if (!(err instanceof ClaveDuplicadaError)) throw err;
+      if (err.restriccion === 'candado_offline_numero') {
         throw offlineConflict(
           'NUMERO_USADO',
           `El consecutivo ${dto.saleNumber} ya lo usó otra venta`,
@@ -751,11 +664,11 @@ export class OfflineSalesService {
     return err;
   }
 
-  private view(r: OfflineReservationDocument): OfflineReservationView {
+  private view(r: ReservaOfflineData): OfflineReservationView {
     return {
-      reservationId: r._id.toString(),
-      sedeId: r.sedeId.toString(),
-      cajaSessionId: r.cajaSessionId.toString(),
+      reservationId: r.id,
+      sedeId: r.sedeId,
+      cajaSessionId: r.cajaSessionId,
       prefix: r.prefix,
       from: r.from,
       to: r.to,

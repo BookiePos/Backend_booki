@@ -20,21 +20,23 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { SalesService } from './sales.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { contadoresEnMemoria, existenciasEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Discriminación de IVA (precio con IVA incluido) y prorrateo del descuento de
  * venta en SalesService.create. Se instancia el servicio con dependencias
  * mockeadas: `catalog` devuelve productos vendibles (salePrice, ivaType,
- * ivaRate); stock/ledger/treasury son vi.fn(). `saleModel.create` DEVUELVE su
+ * ivaRate); stock/ledger/treasury son vi.fn(). `ventas.crear` DEVUELVE su
  * payload para poder asertar sobre los totales calculados.
  *
  * Se validan INVARIANTES robustas (tolerancia ±1 peso) en vez de números
  * frágiles, porque el módulo redondea a 2 decimales por línea.
  *
  * Constructor (orden):
- *   saleModel, counterModel, stockItemModel, cajaSessionModel, discountModel,
- *   receivableModel, stock, products, sedes, catalog, customers, payroll,
- *   params, ledgerPosting, treasury
+ *   ventas, contadores, existencias, sesionesCaja, discountModel,
+ *   receivableModel, stock, products, sedes, catalog, priceLists, deliveryZones,
+ *   customers, payroll, params, ledgerPosting, treasury, tax, businesses,
+ *   devoluciones, movimientosCaja
  */
 describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
   const sedeId = new Types.ObjectId();
@@ -84,10 +86,10 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
     },
   };
 
-  let saleModel: any;
-  let counterModel: any;
-  let stockItemModel: any;
-  let cajaSessionModel: any;
+  let ventas: any;
+  let contadores: any;
+  let existencias: ReturnType<typeof existenciasEnMemoria>;
+  let sesionesCaja: any;
   let stock: any;
   let catalog: any;
   let sedes: any;
@@ -106,32 +108,19 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
     discountModelRef = {
       find: vi.fn().mockReturnValue({ exec: () => Promise.resolve([]) }),
     };
-    saleModel = {
-      create: vi.fn().mockImplementation((doc: any) => {
-        createdSale = { ...doc, _id: saleId, tip: doc.tip };
+    ventas = {
+      crear: vi.fn().mockImplementation((doc: any) => {
+        createdSale = { ...doc, id: saleId.toString(), _id: saleId.toString(), tip: doc.tip };
         return Promise.resolve(createdSale);
       }),
     };
-    counterModel = {
-      findOneAndUpdate: vi
-        .fn()
-        .mockReturnValue({ exec: () => Promise.resolve({ seq: 1 }) }),
-    };
+    contadores = contadoresEnMemoria();
     // Hay stock de sobra para cualquier ítem (qty 999).
-    stockItemModel = {
-      find: vi.fn().mockReturnValue({
-        exec: () =>
-          Promise.resolve([
-            { productId: INV_GRAVADO, qty: 999 },
-            { productId: INV_EXCLUIDO, qty: 999 },
-          ]),
-      }),
-    };
-    cajaSessionModel = {
-      findOne: vi.fn().mockReturnValue({
-        exec: () => Promise.resolve({ _id: new Types.ObjectId() }),
-      }),
-    };
+    existencias = existenciasEnMemoria(() => [
+      { productId: INV_GRAVADO.toString(), qty: 999 },
+      { productId: INV_EXCLUIDO.toString(), qty: 999 },
+    ]);
+    sesionesCaja = turnoAbiertoEnMemoria();
     stock = {
       // sell devuelve una "porción" por componente (para armar components).
       sell: vi.fn().mockImplementation((_sede: string, lines: any[]) =>
@@ -171,10 +160,10 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
     };
 
     service = new SalesService(
-      saleModel,
-      counterModel,
-      stockItemModel,
-      cajaSessionModel,
+      ventas,
+      contadores,
+      existencias as never,
+      sesionesCaja,
       discountModelRef,
       {} as any, // receivableModel
       stock,
@@ -190,11 +179,10 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
       {} as any, // params
       ledgerPosting,
       treasury,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
       tax,
       businesses,
-      {} as any, // saleReturnModel: solo lo usa la anulación
-      {} as any, // cajaMovementModel: solo lo usa la anulación
+      {} as any, // devoluciones: solo las usa la anulación
+      {} as any, // movimientosCaja: solo los usa la anulación
     );
   });
 
@@ -330,9 +318,7 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
         inventoryProductId: INV_PLATO,
         qtyPerUnit: 1,
       };
-      stockItemModel.find.mockReturnValue({
-        exec: () => Promise.resolve([{ productId: INV_PLATO, qty: 999 }]),
-      });
+      existencias.listar.mockResolvedValue([{ productId: INV_PLATO.toString(), qty: 999 }] as never);
     });
 
     function vender(tipoNegocio: 'restaurante' | 'retail') {
@@ -539,14 +525,11 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
         salePrice: 10_001,
         inventoryProductId: INV,
       };
-      stockItemModel.find.mockReturnValue({
-        exec: () =>
-          Promise.resolve([
-            { productId: INV, qty: 999 },
-            { productId: INV_GRAVADO, qty: 999 },
-            { productId: INV_EXCLUIDO, qty: 999 },
-          ]),
-      });
+      existencias.listar.mockResolvedValue([
+        { productId: INV.toString(), qty: 999 },
+        { productId: INV_GRAVADO.toString(), qty: 999 },
+        { productId: INV_EXCLUIDO.toString(), qty: 999 },
+      ] as never);
     });
 
     const enteros = (xs: number[]) => xs.every(Number.isInteger);
@@ -711,10 +694,10 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
       assertEmpleadoParaConsumo: vi.fn().mockResolvedValue(undefined),
     };
     const conFiado = new SalesService(
-      saleModel,
-      counterModel,
-      stockItemModel,
-      cajaSessionModel,
+      ventas,
+      contadores,
+      existencias as never,
+      sesionesCaja,
       discountModelRef,
       {} as any,
       stock,

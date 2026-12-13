@@ -19,6 +19,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { SaleReturnsService } from './sale-returns.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionesDePrueba } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Qué pasa cuando el cliente trae dos de las diez que se llevó.
@@ -34,27 +35,30 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  *   veces.
  */
 describe('SaleReturnsService.create · lo que se mueve', () => {
-  const sedeId = new Types.ObjectId();
-  const saleId = new Types.ObjectId();
-  const GASEOSA = new Types.ObjectId(); // producto vendible
-  const INV_GASEOSA = new Types.ObjectId(); // ítem de inventario que consume
+  // Los ids viajan como cadena: así los entregan los repositorios.
+  const nuevoId = () => new Types.ObjectId().toString();
+  const sedeId = nuevoId();
+  const saleId = nuevoId();
+  const GASEOSA = nuevoId(); // producto vendible
+  const INV_GASEOSA = nuevoId(); // ítem de inventario que consume
 
   const user: JwtUser = {
     userId: 'u1',
     email: 'cajero@bookipos.local',
     name: 'Cajero',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   /** Venta de 10 gaseosas por $25.000 con IVA. */
   function venta(overrides: Record<string, unknown> = {}) {
     return {
+      id: saleId,
       _id: saleId,
       saleNumber: 'FV-000123',
       // Fase 6C: con cliente, así una devolución a favor tiene a quién abonarle.
-      customerId: new Types.ObjectId(),
+      customerId: nuevoId(),
       sedeId: { _id: sedeId },
       status: 'completed',
       lines: [
@@ -73,7 +77,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
           productId: INV_GASEOSA,
           qty: 10,
           cost: 9_000,
-          consumedLots: [{ lotId: new Types.ObjectId(), qty: 10, unitCost: 900 }],
+          consumedLots: [{ lotId: nuevoId(), qty: 10, unitCost: 900 }],
         },
       ],
       ...overrides,
@@ -98,17 +102,14 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     creado = undefined;
     previas = anteriores;
 
-    const model = {
-      find: vi.fn(() => ({
-        sort: () => ({ exec: () => Promise.resolve(previas) }),
-        exec: () => Promise.resolve(previas),
-      })),
-      create: vi.fn((doc: any) => {
-        creado = { ...doc, _id: new Types.ObjectId(), save: vi.fn() };
-        return Promise.resolve(creado);
-      }),
-      deleteOne: vi.fn(() => ({ exec: () => Promise.resolve({ deletedCount: 1 }) })),
-    };
+    const model = devolucionesDePrueba({
+      previas: () => previas,
+      alCrear: (doc: any) => {
+        const id = nuevoId();
+        return (creado = { ...doc, id, _id: id });
+      },
+    });
+    creado = undefined;
     modelo = model;
     stock = {
       reverseSale: vi.fn().mockResolvedValue(undefined),
@@ -127,7 +128,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
           .mockResolvedValue({ _id: GASEOSA, name: 'Gaseosa' }),
         // Cada gaseosa vendida consume `porUnidad` del inventario.
         componentsOf: vi.fn((_p: unknown, qty: number) => [
-          { productId: INV_GASEOSA.toString(), qty: qty * porUnidad },
+          { productId: INV_GASEOSA, qty: qty * porUnidad },
         ]),
       } as never,
       caja as never,
@@ -138,7 +139,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
   /** Devolución de `qty` gaseosas con las opciones indicadas. */
   function devolucion(extra: Record<string, unknown> = {}) {
     return {
-      lines: [{ productId: GASEOSA.toString(), qty: 2 }],
+      lines: [{ productId: GASEOSA, qty: 2 }],
       reason: 'defectuoso',
       restock: 'inventory',
       refundMethod: 'cash',
@@ -152,7 +153,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
   it('devuelve al inventario solo la parte que volvió, a sus mismos lotes', async () => {
     build();
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     expect(stock.reverseSale).toHaveBeenCalledTimes(1);
     const units = stock.reverseSale.mock.calls[0][1];
@@ -176,7 +177,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
       return Promise.resolve()
     });
 
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     expect(creado).toBeDefined();
     expect(orden).toEqual(['stock', 'caja']);
@@ -185,7 +186,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
   it('lo que llegó dañado vuelve y se da de baja: el kárdex cuenta las dos cosas', async () => {
     build();
     await service.create(
-      saleId.toString(),
+      saleId,
       devolucion({ restock: 'waste' }),
       user,
     );
@@ -205,7 +206,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     stock.adjust.mockRejectedValue(new Error('sin stock'));
 
     await service.create(
-      saleId.toString(),
+      saleId,
       devolucion({ restock: 'waste' }),
       user,
     );
@@ -215,13 +216,13 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
   it('lo que vuelve al estante NO se da de baja', async () => {
     build();
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
     expect(stock.adjust).not.toHaveBeenCalled();
   });
 
   it('el efectivo sale de la caja del turno, por lo que de verdad se devolvió', async () => {
     build();
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     expect(caja.movement).toHaveBeenCalledTimes(1);
     const mov = caja.movement.mock.calls[0][0];
@@ -235,7 +236,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     // termina pagando el cajero.
     build();
     await service.create(
-      saleId.toString(),
+      saleId,
       devolucion({ refundMethod: 'transfer' }),
       user,
     );
@@ -243,7 +244,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
     build();
     await service.create(
-      saleId.toString(),
+      saleId,
       devolucion({ refundMethod: 'none' }),
       user,
     );
@@ -255,7 +256,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     caja.movement.mockRejectedValue(new Error('caja cerrada'));
 
     await expect(
-      service.create(saleId.toString(), devolucion(), user),
+      service.create(saleId, devolucion(), user),
     ).resolves.toBeDefined();
   });
 
@@ -266,7 +267,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
         lines: [{ ...base.lines[0], taxBase: 23_148, taxAmount: 1_852, taxKind: 'inc' }],
       }),
     );
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     const asiento = ledger.postSaleReturn.mock.calls[0][0];
     // 2 de 10: 1.852 × 0,2 = 370 de INC.
@@ -275,7 +276,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
   });
 
   it('IVA e INC devueltos se suman por tipo, sin redondear dos veces (sumBy por taxKind)', async () => {
-    const SANDWICH = new Types.ObjectId();
+    const SANDWICH = nuevoId();
     const base = venta();
     build(
       venta({
@@ -288,7 +289,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     // Un registro con fracciones de peso por renglón (los guardados antes de
     // redondear la devolución): restar el INC ya redondeado del total sin
     // redondear dejaba un IVA de 100,2.
-    modelo.create.mockImplementation((doc: any) => {
+    modelo.crear.mockImplementation(async (doc: any) => {
       creado = {
         ...doc,
         lines: [
@@ -296,12 +297,12 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
           { ...doc.lines[0], productId: SANDWICH, refundTax: 50.6 },
         ],
         refundTax: 151.2,
-        _id: new Types.ObjectId(),
-        save: vi.fn(),
+        id: nuevoId(),
+        _id: nuevoId(),
       };
-      return Promise.resolve(creado);
+      return creado;
     });
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     const asiento = ledger.postSaleReturn.mock.calls[0][0];
     expect(asiento.tax).toBe(101);
@@ -310,7 +311,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
   it('una línea vieja sin taxKind sigue reversando IVA', async () => {
     build();
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     const asiento = ledger.postSaleReturn.mock.calls[0][0];
     expect(asiento.tax).toBe(798); // 3.992 × 0,2
@@ -319,12 +320,12 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
   it('el asiento deshace el costo solo si la mercancía volvió al inventario', async () => {
     build();
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
     expect(ledger.postSaleReturn.mock.calls[0][0].cogs).toBe(1_800); // 900 × 2
 
     build();
     await service.create(
-      saleId.toString(),
+      saleId,
       devolucion({ restock: 'waste' }),
       user,
     );
@@ -335,7 +336,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
   it('una venta anulada no admite devoluciones: ya se devolvió completa', async () => {
     build(venta({ status: 'void' }));
     await expect(
-      service.create(saleId.toString(), devolucion(), user),
+      service.create(saleId, devolucion(), user),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(stock.reverseSale).not.toHaveBeenCalled();
   });
@@ -348,12 +349,12 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
           offlineOverride: {
             byUserId: 'u',
             at: new Date(),
-            faltantes: [{ productId: new Types.ObjectId(), qty: 1, status }],
+            faltantes: [{ productId: nuevoId(), qty: 1, status }],
           },
         }),
       );
       await expect(
-        service.create(saleId.toString(), devolucion(), user),
+        service.create(saleId, devolucion(), user),
       ).rejects.toMatchObject({ status: 409 });
       expect(stock.reverseSale).not.toHaveBeenCalled();
     },
@@ -365,7 +366,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     ]);
 
     await expect(
-      service.create(saleId.toString(), devolucion(), user),
+      service.create(saleId, devolucion(), user),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(stock.reverseSale).not.toHaveBeenCalled();
     expect(caja.movement).not.toHaveBeenCalled();
@@ -377,7 +378,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     // inventario mercancía que nunca salió de él.
     build(venta(), [], 25);
 
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     const units = stock.reverseSale.mock.calls[0][1];
     expect(units[0].qty).toBe(10);
@@ -397,7 +398,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
       25,
     );
 
-    await service.create(saleId.toString(), devolucion(), user);
+    await service.create(saleId, devolucion(), user);
 
     const units = stock.reverseSale.mock.calls[0][1];
     expect(units[0].qty).toBe(2);
@@ -417,11 +418,11 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
       .mockResolvedValueOnce(venta({ status: 'void' }));
 
     await expect(
-      service.create(saleId.toString(), devolucion(), user),
+      service.create(saleId, devolucion(), user),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(modelo.create).toHaveBeenCalledTimes(1);
-    expect(modelo.deleteOne).toHaveBeenCalledWith({ _id: creado._id });
+    expect(modelo.crear).toHaveBeenCalledTimes(1);
+    expect(modelo.eliminar).toHaveBeenCalledWith(creado.id);
     expect(stock.reverseSale).not.toHaveBeenCalled();
     expect(caja.movement).not.toHaveBeenCalled();
     expect(ledger.postSaleReturn).not.toHaveBeenCalled();
@@ -433,7 +434,7 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-15T02:00:00Z'));
     try {
-      await service.create(saleId.toString(), devolucion(), user);
+      await service.create(saleId, devolucion(), user);
     } finally {
       vi.useRealTimers();
     }
@@ -450,20 +451,20 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
     }
 
     it('venta sin cliente: acepta el indicado, lo guarda y le abona el saldo a favor', async () => {
-      const elegido = new Types.ObjectId();
+      const elegido = nuevoId();
       const { abonar, getOrFail } = conClientes(venta({ customerId: undefined }));
-      getOrFail.mockResolvedValue({ _id: elegido, name: 'Doña Rosa' });
+      getOrFail.mockResolvedValue({ _id: { toString: () => elegido }, name: 'Doña Rosa' });
 
       await service.create(
-        saleId.toString(),
-        devolucion({ refundMethod: 'credit_note', customerId: elegido.toString() }),
+        saleId,
+        devolucion({ refundMethod: 'credit_note', customerId: elegido }),
         user,
       );
 
-      expect(getOrFail).toHaveBeenCalledWith(elegido.toString());
-      expect(creado.customerId.toString()).toBe(elegido.toString());
+      expect(getOrFail).toHaveBeenCalledWith(elegido);
+      expect(creado.customerId.toString()).toBe(elegido);
       expect(abonar).toHaveBeenCalledTimes(1);
-      expect(abonar.mock.calls[0]?.[0].customerId.toString()).toBe(elegido.toString());
+      expect(abonar.mock.calls[0]?.[0].customerId.toString()).toBe(elegido);
     });
 
     it('cliente que no existe en la empresa: el 404 sale y no se mueve nada', async () => {
@@ -472,12 +473,12 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
 
       await expect(
         service.create(
-          saleId.toString(),
-          devolucion({ refundMethod: 'credit_note', customerId: new Types.ObjectId().toString() }),
+          saleId,
+          devolucion({ refundMethod: 'credit_note', customerId: nuevoId() }),
           user,
         ),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(modelo.create).not.toHaveBeenCalled();
+      expect(modelo.crear).not.toHaveBeenCalled();
       expect(stock.reverseSale).not.toHaveBeenCalled();
     });
 
@@ -485,27 +486,27 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
       const { getOrFail } = conClientes(venta());
       await expect(
         service.create(
-          saleId.toString(),
-          devolucion({ customerId: new Types.ObjectId().toString() }),
+          saleId,
+          devolucion({ customerId: nuevoId() }),
           user,
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(getOrFail).not.toHaveBeenCalled();
-      expect(modelo.create).not.toHaveBeenCalled();
+      expect(modelo.crear).not.toHaveBeenCalled();
     });
 
     it('venta con cliente y el MISMO indicado: pasa sin consultar el catálogo de clientes', async () => {
-      const mismo = new Types.ObjectId();
+      const mismo = nuevoId();
       const { getOrFail } = conClientes(venta({ customerId: mismo }));
-      await service.create(saleId.toString(), devolucion({ customerId: mismo.toString() }), user);
+      await service.create(saleId, devolucion({ customerId: mismo }), user);
       expect(getOrFail).not.toHaveBeenCalled();
-      expect(creado.customerId.toString()).toBe(mismo.toString());
+      expect(creado.customerId.toString()).toBe(mismo);
     });
 
     it('sin cliente en la venta ni en la devolución, credit_note sigue rechazándose', async () => {
       conClientes(venta({ customerId: undefined }));
       await expect(
-        service.create(saleId.toString(), devolucion({ refundMethod: 'credit_note' }), user),
+        service.create(saleId, devolucion({ refundMethod: 'credit_note' }), user),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
@@ -513,28 +514,22 @@ describe('SaleReturnsService.create · lo que se mueve', () => {
   describe('bandeja de pendientes (6D)', () => {
     function bandeja(user_: any, q: any = {}) {
       build();
-      const find = vi.fn().mockReturnValue({
-        sort: () => ({ skip: (n: number) => ({ limit: (l: number) => ({ exec: () => Promise.resolve([{ n, l }]) }) }) }),
-      });
-      const countDocuments = vi.fn().mockReturnValue({ exec: () => Promise.resolve(7) });
-      Object.assign(modelo, { find, countDocuments });
-      return { find, run: () => service.listarPendientes(user_, q) };
+      modelo.listarAbiertas.mockResolvedValue({ items: [{ n: 20, l: 10 }], total: 7 });
+      return { run: () => service.listarPendientes(user_, q) };
     }
 
     it('limitado por sede: filtra por sus sedes y solo estados abiertos, paginado', async () => {
-      const mia = new Types.ObjectId().toString();
-      const { find, run } = bandeja({ ...user, role: 'cashier', permissions: [], sedeIds: [mia] }, { page: 3, limit: 10 });
+      const mia = nuevoId();
+      const { run } = bandeja({ ...user, role: 'cashier', permissions: [], sedeIds: [mia] }, { page: 3, limit: 10 });
       const r = await run();
-      const filtro = find.mock.calls[0]?.[0];
-      expect(filtro.estado.$in).toEqual(['en_curso', 'pendiente_caja']);
-      expect(filtro.sedeId.$in.map(String)).toEqual([mia]);
+      expect(modelo.listarAbiertas).toHaveBeenCalledWith([mia], 3, 10);
       expect(r).toMatchObject({ total: 7, page: 3, limit: 10, items: [{ n: 20, l: 10 }] });
     });
 
     it('sede ajena: 403', async () => {
       const { run } = bandeja(
-        { ...user, role: 'cashier', permissions: [], sedeIds: [new Types.ObjectId().toString()] },
-        { sedeId: new Types.ObjectId().toString() },
+        { ...user, role: 'cashier', permissions: [], sedeIds: [nuevoId()] },
+        { sedeId: nuevoId() },
       );
       await expect(run()).rejects.toBeInstanceOf(ForbiddenException);
     });

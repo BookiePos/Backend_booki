@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { conIdNuevo, contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 // SWC emite `Object` como metadata para los @Prop() con uniones de literales y
 // @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
@@ -69,31 +70,15 @@ describe('SalesService.create · empaque', () => {
 
     service = new SalesService(
       {
-        create: vi.fn((doc: any) =>
-          Promise.resolve({ ...doc, _id: new Types.ObjectId() }),
+        crear: vi.fn((doc: any) =>
+          Promise.resolve(conIdNuevo(doc)),
         ),
       } as never,
+      contadoresEnMemoria() as never,
       {
-        findOneAndUpdate: vi.fn(() => ({
-          exec: () => Promise.resolve({ seq: 1 }),
-        })),
+        listar: vi.fn(async () => Object.entries(existencias).map(([productId, qty]) => ({ productId, qty }))),
       } as never,
-      {
-        find: vi.fn(() => ({
-          exec: () =>
-            Promise.resolve(
-              Object.entries(existencias).map(([productId, qty]) => ({
-                productId: new Types.ObjectId(productId),
-                qty,
-              })),
-            ),
-        })),
-      } as never,
-      {
-        findOne: vi.fn(() => ({
-          exec: () => Promise.resolve({ _id: new Types.ObjectId() }),
-        })),
-      } as never,
+      turnoAbiertoEnMemoria() as never,
       {} as never, // discountModel
       {} as never, // receivableModel
       {
@@ -137,11 +122,10 @@ describe('SalesService.create · empaque', () => {
       {} as never, // params
       { postSale: vi.fn().mockResolvedValue(undefined) } as never,
       { post: vi.fn().mockResolvedValue(undefined) } as never,
-      {} as any, // sedeModel: solo lo recibe populate, que aquí está simulado
       {} as any, // tax: sin tenant restaurante no se consulta el INC
       {} as any, // businesses: el giro viene en el contexto o no hay tenant
-      {} as any, // saleReturnModel: solo lo usa la anulación
-      {} as any, // cajaMovementModel: solo lo usa la anulación
+      {} as any, // devoluciones: solo las usa la anulación
+      {} as any, // movimientosCaja: solo los usa la anulación
     );
   }
 

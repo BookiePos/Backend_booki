@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -16,17 +17,20 @@ import type { NotaFiscalOperacion, SolicitudNotaVenta } from './emision-document
 import { origenNotaDevolucion, origenNotaRebaja } from '../domain/documento-fiscal';
 import { hasCreditPart, propinaCobrada, salePartsOf } from '../domain/sale-payments';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Types } from 'mongoose';
+import type { DevolucionData } from '../domain/devolucion';
+import type { VentaLeida } from '../domain/venta';
+import { esIdValido } from '../domain/id-valido';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
 import {
-  SaleReturn,
-  SaleReturnDocument,
-} from '../infrastructure/schemas/sale-return.schema';
-import { SaleDocument } from '../infrastructure/schemas/sale.schema';
+  DEVOLUCION_REPOSITORY,
+  type CambiosDevolucion,
+  type DevolucionRepository,
+} from '../domain/repositories/devolucion.repository';
 import {
-  NotaSinReferencia,
-  NotaSinReferenciaDocument,
-} from '../infrastructure/schemas/nota-sin-referencia.schema';
+  NOTA_SIN_REFERENCIA_REPOSITORY,
+  type NotaSinReferenciaRepository,
+} from '../domain/repositories/nota-sin-referencia.repository';
 import { CreateSaleReturnDto } from './dto/create-sale-return.dto';
 import { CreateSaleRebateDto } from './dto/create-sale-rebate.dto';
 import {
@@ -35,6 +39,8 @@ import {
   type ProductoVendido,
   type YaReconocido,
 } from '../domain/sale-rebate';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 import { SalesService } from './sales.service';
 import { CustomersService } from '../../customers/application/customers.service';
 import { StockService } from '../../inventory/application/stock.service';
@@ -80,8 +86,8 @@ export class SaleReturnsService {
   private readonly logger = new Logger('SaleReturns');
 
   constructor(
-    @InjectModel(SaleReturn.name)
-    private readonly model: Model<SaleReturnDocument>,
+    @Inject(DEVOLUCION_REPOSITORY)
+    private readonly model: DevolucionRepository,
     private readonly sales: SalesService,
     private readonly stock: StockService,
     private readonly catalog: CatalogService,
@@ -102,8 +108,8 @@ export class SaleReturnsService {
      * como rebajado (tope cruzado).
      */
     @Optional()
-    @InjectModel(NotaSinReferencia.name)
-    private readonly sinReferencia?: Model<NotaSinReferenciaDocument>,
+    @Inject(NOTA_SIN_REFERENCIA_REPOSITORY)
+    private readonly sinReferencia?: NotaSinReferenciaRepository,
     /** Saldo a favor por cliente (Fase 6C): lo que la 2805 le acredita. */
     @Optional()
     private readonly saldoFavor?: SaldoFavorService,
@@ -116,15 +122,14 @@ export class SaleReturnsService {
   async listForSale(
     saleId: string,
     user: JwtUser,
-  ): Promise<SaleReturnDocument[]> {
+  ): Promise<DevolucionData[]> {
     const sale = await this.sales.getOrFail(saleId);
     assertSedeAccess(user, this.sedeIdOf(sale));
-    return this.model.find({ saleId: sale._id }).sort({ createdAt: -1 }).exec();
+    return this.model.listarDeVenta(sale.id);
   }
 
-  private sedeIdOf(sale: SaleDocument): string {
-    const sede = sale.sedeId as unknown as { _id?: Types.ObjectId };
-    return (sede?._id ?? (sale.sedeId as unknown as Types.ObjectId)).toString();
+  private sedeIdOf(sale: VentaLeida): string {
+    return typeof sale.sedeId === 'string' ? sale.sedeId : sale.sedeId._id;
   }
 
   /**
@@ -134,7 +139,7 @@ export class SaleReturnsService {
    * separado pasaría la validación y el cliente saldría con más plata de la que
    * puso.
    */
-  private async alreadyReturned(saleId: Types.ObjectId): Promise<{
+  private async alreadyReturned(saleId: string): Promise<{
     qty: Map<string, number>;
     money: Map<string, { refund: number; refundTax: number }>;
     /** Lo que ya volvió de cada ítem de inventario (ítem 1.16). */
@@ -145,7 +150,7 @@ export class SaleReturnsService {
     /** Rebajas posteriores ya reconocidas por producto (Fase 6C), aparte. */
     rebated: Map<string, { amount: number; tax: number }>;
   }> {
-    const todas = await this.model.find({ saleId }).exec();
+    const todas = await this.model.todasDeVenta(saleId);
     // Las rebajas no devuelven unidades ni propina: van en su propio mapa y
     // bajan lo pagado de la devolución que sigue (`refundForLine`).
     const rebated = new Map<string, { amount: number; tax: number }>();
@@ -159,7 +164,7 @@ export class SaleReturnsService {
     // Lo que una nota sin referencia le asignó a esta venta (tope cruzado,
     // Fase 6C) es una rebaja más de cada producto.
     if (this.sinReferencia) {
-      const notas = await this.sinReferencia.find({ 'asignaciones.saleId': saleId }).exec();
+      const notas = await this.sinReferencia.listarConAsignacionA(saleId);
       for (const n of notas) {
         for (const a of n.asignaciones ?? []) {
           if (String(a.saleId) !== String(saleId)) continue;
@@ -208,7 +213,7 @@ export class SaleReturnsService {
    * si no, dos devoluciones con la receta inflada metían el doble.
    */
   private async unitsToReturn(
-    sale: SaleDocument,
+    sale: VentaLeida,
     plan: ReturnPlan,
     yaVolvio: ReadonlyMap<string, number>,
   ) {
@@ -265,7 +270,7 @@ export class SaleReturnsService {
     saleId: string,
     dto: CreateSaleReturnDto,
     user: JwtUser,
-  ): Promise<SaleReturnDocument> {
+  ): Promise<DevolucionData> {
     const sale = await this.sales.getOrFail(saleId);
     const sedeId = this.sedeIdOf(sale);
     assertSedeAccess(user, sedeId);
@@ -300,7 +305,7 @@ export class SaleReturnsService {
     // ya quedó, con su nota, en vez de devolver otra vez.
     const llave = dto.idempotencyKey?.trim() || undefined;
     if (llave) {
-      const previa = await this.model.findOne({ saleId: sale._id, idempotencyKey: llave }).exec();
+      const previa = await this.model.buscarPorLlave(sale.id, llave);
       if (previa) return this.reanudar(previa, sale, user, mismaCarga(previa, dto));
     }
 
@@ -317,7 +322,7 @@ export class SaleReturnsService {
     const clienteId = await this.resolverCliente(dto.customerId, sale, cxc);
     this.assertTerceroParaSaldo(dto.refundMethod, sale, cxc, clienteId);
 
-    const yaDevuelto = await this.alreadyReturned(sale._id);
+    const yaDevuelto = await this.alreadyReturned(sale.id);
     let plan: ReturnPlan;
     try {
       plan = buildReturnPlan(
@@ -368,7 +373,7 @@ export class SaleReturnsService {
               u.qty,
             )
           : 0;
-      return { productId: new Types.ObjectId(u.productId), qty: u.qty, cogs };
+      return { productId: u.productId, qty: u.qty, cogs };
     });
     const porNombre = new Map(
       sale.lines.map((l) => [l.productId.toString(), l]),
@@ -384,18 +389,18 @@ export class SaleReturnsService {
      * cuadrar: eso se ve y se arregla con un ajuste. Es el mismo criterio con
      * el que producción reserva el cierre antes de consumir.
      */
-    let registro: SaleReturnDocument;
+    let registro: DevolucionData;
     try {
-      registro = await this.model.create({
+      registro = await this.model.crear({
       idempotencyKey: llave,
-      customerId: clienteId ? new Types.ObjectId(clienteId) : undefined,
-      saleId: sale._id,
+      customerId: clienteId,
+      saleId: sale.id,
       saleNumber: sale.saleNumber,
-      sedeId: new Types.ObjectId(sedeId),
+      sedeId,
       lines: plan.lines.map((l) => {
         const vendida = porNombre.get(l.productId);
         return {
-          productId: new Types.ObjectId(l.productId),
+          productId: l.productId,
           sku: vendida?.sku ?? '',
           name: vendida?.name ?? '',
           qty: l.qty,
@@ -416,6 +421,8 @@ export class SaleReturnsService {
       stockHecho: false,
       cajaHecha: false,
       asientoHecho: false,
+      abonoCartera: 0,
+      aSaldoFavor: 0,
       refundMethod: dto.refundMethod,
       refundTotal: plan.refundTotal,
       refundTax: plan.refundTax,
@@ -426,8 +433,8 @@ export class SaleReturnsService {
     });
     } catch (err) {
       // Dos reintentos simultáneos con la misma llave: gana uno y el otro lo devuelve.
-      if (llave && (err as { code?: number })?.code === 11000) {
-        const ganadora = await this.model.findOne({ saleId: sale._id, idempotencyKey: llave }).exec();
+      if (llave && err instanceof ClaveDuplicadaError) {
+        const ganadora = await this.model.buscarPorLlave(sale.id, llave);
         if (ganadora) return this.reanudar(ganadora, sale, user, mismaCarga(ganadora, dto));
       }
       throw err;
@@ -440,7 +447,7 @@ export class SaleReturnsService {
     // flip, así que en cualquier orden al menos una de las dos se retira.
     const ahora = await this.sales.getOrFail(saleId);
     if (ahora.status === 'void') {
-      await this.model.deleteOne({ _id: registro._id }).exec();
+      await this.model.eliminar(registro.id);
       throw new BadRequestException(
         'La venta se anuló mientras se registraba la devolución: ya se devolvió completa',
       );
@@ -456,7 +463,7 @@ export class SaleReturnsService {
       const key = l.productId.toString();
       vendido.set(key, (vendido.get(key) ?? 0) + l.qty);
     }
-    const despues = await this.alreadyReturned(sale._id);
+    const despues = await this.alreadyReturned(sale.id);
     // La propina también: dos devoluciones a la vez la calculan sobre el mismo
     // «ya devuelto» y, entre las dos, no pueden pasar de la cobrada.
     // Y la plata: una rebaja simultánea (Fase 6C) no puede sumarse a la
@@ -466,7 +473,7 @@ export class SaleReturnsService {
       despues.tipRefund > propinaCobrada(sale) ||
       excedePagado(sale, despues.money, despues.rebated);
     if (excede) {
-      await this.model.deleteOne({ _id: registro._id }).exec();
+      await this.model.eliminar(registro.id);
       throw new ConflictException(
         'Otra devolución de esta venta se registró al mismo tiempo. Revisa lo ya devuelto e inténtalo de nuevo.',
       );
@@ -483,7 +490,7 @@ export class SaleReturnsService {
       try {
         abonoCartera = await this.abonarCartera(sale, registro, plan.refundTotal, user);
       } catch (err) {
-        await this.model.deleteOne({ _id: registro._id }).exec();
+        await this.model.eliminar(registro.id);
         throw err;
       }
     }
@@ -493,17 +500,20 @@ export class SaleReturnsService {
         nota = await this.notas.emitir(sale, this.solicitudNota(registro, sale), user);
       } catch (err) {
         if (abonoCartera > 0) await this.revertirAbono(sale, registro, abonoCartera);
-        await this.model.deleteOne({ _id: registro._id }).exec();
+        await this.model.eliminar(registro.id);
         throw err;
       }
     }
     registro.abonoCartera = abonoCartera;
-    registro.aSaldoFavor = await this.parteASaldoFavor(registro, sale);
-    if (nota) registro.notaFiscal = nota as unknown as Record<string, unknown>;
-    registro.carteraHecha = true;
+    const aSaldoFavor = await this.parteASaldoFavor(registro, sale);
     const turno = registro.procesandoHasta ?? null;
     try {
-      await registro.save();
+      await this.guardar(registro, {
+        abonoCartera,
+        aSaldoFavor,
+        ...(nota ? { notaFiscal: nota as unknown as Record<string, unknown> } : {}),
+        carteraHecha: true,
+      });
       await this.completar(registro, sale, user, 'caja');
     } finally {
       await this.soltarTurno(registro, turno);
@@ -531,7 +541,7 @@ export class SaleReturnsService {
     saleId: string,
     dto: CreateSaleRebateDto,
     user: JwtUser,
-  ): Promise<SaleReturnDocument> {
+  ): Promise<DevolucionData> {
     const sale = await this.sales.getOrFail(saleId);
     const sedeId = this.sedeIdOf(sale);
     assertSedeAccess(user, sedeId);
@@ -544,7 +554,7 @@ export class SaleReturnsService {
       );
     }
     const llave = dto.idempotencyKey.trim();
-    const previa = await this.model.findOne({ saleId: sale._id, idempotencyKey: llave }).exec();
+    const previa = await this.model.buscarPorLlave(sale.id, llave);
     if (previa) return this.reanudar(previa, sale, user, mismaRebaja(previa, dto));
 
     const fiada = hasCreditPart(sale);
@@ -556,7 +566,7 @@ export class SaleReturnsService {
     }
     this.assertTerceroParaSaldo(dto.refundMethod, sale, cxc);
 
-    const ya = await this.alreadyReturned(sale._id);
+    const ya = await this.alreadyReturned(sale.id);
     let plan: ReturnType<typeof planDeRebaja>;
     try {
       plan = planDeRebaja(this.vendidos(sale), reconocidoPorProducto(ya), {
@@ -569,19 +579,19 @@ export class SaleReturnsService {
     }
     const porNombre = new Map(sale.lines.map((l) => [l.productId.toString(), l]));
 
-    let registro: SaleReturnDocument;
+    let registro: DevolucionData;
     try {
-      registro = await this.model.create({
+      registro = await this.model.crear({
         kind: 'rebaja',
         concepto: dto.concepto,
         idempotencyKey: llave,
-        saleId: sale._id,
+        saleId: sale.id,
         saleNumber: sale.saleNumber,
-        sedeId: new Types.ObjectId(sedeId),
+        sedeId,
         lines: plan.lines.map((l) => {
           const vendida = porNombre.get(l.productId);
           return {
-            productId: new Types.ObjectId(l.productId),
+            productId: l.productId,
             sku: vendida?.sku ?? '',
             name: vendida?.name ?? '',
             qty: 0,
@@ -593,6 +603,8 @@ export class SaleReturnsService {
         wasteRecorded: false,
         estado: 'en_curso',
         procesandoHasta: new Date(Date.now() + SaleReturnsService.TURNO_MS),
+        abonoCartera: 0,
+        aSaldoFavor: 0,
         carteraHecha: false,
         // No vuelve mercancía: el paso de stock nace hecho.
         stockHecho: true,
@@ -607,8 +619,8 @@ export class SaleReturnsService {
         userEmail: user.email,
       });
     } catch (err) {
-      if ((err as { code?: number })?.code === 11000) {
-        const ganadora = await this.model.findOne({ saleId: sale._id, idempotencyKey: llave }).exec();
+      if (err instanceof ClaveDuplicadaError) {
+        const ganadora = await this.model.buscarPorLlave(sale.id, llave);
         if (ganadora) return this.reanudar(ganadora, sale, user, mismaRebaja(ganadora, dto));
       }
       throw err;
@@ -617,9 +629,9 @@ export class SaleReturnsService {
     // Anulación, devolución u otra rebaja simultáneas: con el registro ya
     // creado se vuelve a sumar todo; si pasa de lo pagado, esta se retira.
     const ahora = await this.sales.getOrFail(saleId);
-    const despues = await this.alreadyReturned(sale._id);
+    const despues = await this.alreadyReturned(sale.id);
     if (ahora.status === 'void' || excedePagado(sale, despues.money, despues.rebated)) {
-      await this.model.deleteOne({ _id: registro._id }).exec();
+      await this.model.eliminar(registro.id);
       throw new ConflictException(
         ahora.status === 'void'
           ? 'La venta se anuló mientras se registraba la rebaja.'
@@ -633,7 +645,7 @@ export class SaleReturnsService {
       try {
         abonoCartera = await this.abonarCartera(sale, registro, plan.amount, user);
       } catch (err) {
-        await this.model.deleteOne({ _id: registro._id }).exec();
+        await this.model.eliminar(registro.id);
         throw err;
       }
     }
@@ -643,17 +655,20 @@ export class SaleReturnsService {
         nota = await this.notas.emitir(sale, this.solicitudNota(registro, sale), user);
       } catch (err) {
         if (abonoCartera > 0) await this.revertirAbono(sale, registro, abonoCartera);
-        await this.model.deleteOne({ _id: registro._id }).exec();
+        await this.model.eliminar(registro.id);
         throw err;
       }
     }
     registro.abonoCartera = abonoCartera;
-    registro.aSaldoFavor = await this.parteASaldoFavor(registro, sale);
-    if (nota) registro.notaFiscal = nota as unknown as Record<string, unknown>;
-    registro.carteraHecha = true;
+    const aSaldoFavor = await this.parteASaldoFavor(registro, sale);
     const turno = registro.procesandoHasta ?? null;
     try {
-      await registro.save();
+      await this.guardar(registro, {
+        abonoCartera,
+        aSaldoFavor,
+        ...(nota ? { notaFiscal: nota as unknown as Record<string, unknown> } : {}),
+        carteraHecha: true,
+      });
       await this.completar(registro, sale, user, 'caja');
     } finally {
       await this.soltarTurno(registro, turno);
@@ -663,7 +678,7 @@ export class SaleReturnsService {
   }
 
   /** Lo vendido por producto (lo que pagó el cliente, neto del descuento). */
-  private vendidos(sale: SaleDocument): ProductoVendido[] {
+  private vendidos(sale: VentaLeida): ProductoVendido[] {
     return sale.lines.map((l) => ({
       productId: l.productId.toString(),
       qty: l.qty,
@@ -678,19 +693,9 @@ export class SaleReturnsService {
    * el registro FRESCO (con las marcas que haya dejado otra petición) o
    * `null` si otro lo tiene.
    */
-  private async tomarTurno(id: Types.ObjectId): Promise<SaleReturnDocument | null> {
+  private async tomarTurno(id: string): Promise<DevolucionData | null> {
     const ahora = new Date();
-    return this.model
-      .findOneAndUpdate(
-        {
-          _id: id,
-          estado: { $in: ESTADOS_ABIERTOS },
-          $or: [{ procesandoHasta: null }, { procesandoHasta: { $lt: ahora } }],
-        },
-        { $set: { procesandoHasta: new Date(ahora.getTime() + SaleReturnsService.TURNO_MS) } },
-        { new: true },
-      )
-      .exec();
+    return this.model.tomarTurno(id, new Date(ahora.getTime() + SaleReturnsService.TURNO_MS), ahora);
   }
 
   /**
@@ -698,15 +703,13 @@ export class SaleReturnsService {
    * (N5): si el de esta petición venció y otra lo tomó, soltarlo a ciegas le
    * quitaría el turno a la otra. Si falla, el turno vence solo.
    */
-  private async soltarTurno(registro: SaleReturnDocument, turno: Date | null): Promise<void> {
+  private async soltarTurno(registro: DevolucionData, turno: Date | null): Promise<void> {
     if (!turno) return;
     try {
-      await this.model
-        .updateOne({ _id: registro._id, procesandoHasta: turno }, { $set: { procesandoHasta: null } })
-        .exec();
+      await this.model.soltarTurno(registro.id, turno);
     } catch (err) {
       this.logger.warn(
-        `No se pudo soltar el turno de la devolución ${registro._id.toString()} (vence solo): ${(err as Error).message}`,
+        `No se pudo soltar el turno de la devolución ${registro.id} (vence solo): ${(err as Error).message}`,
       );
     }
   }
@@ -720,21 +723,11 @@ export class SaleReturnsService {
   async listarPendientes(
     user: JwtUser,
     q: { sedeId?: string; page?: number; limit?: number } = {},
-  ): Promise<{ items: SaleReturnDocument[]; total: number; page: number; limit: number }> {
+  ): Promise<{ items: DevolucionData[]; total: number; page: number; limit: number }> {
     const alcance = resolveSedeScope(user, q.sedeId);
-    const filtro: Record<string, unknown> = { estado: { $in: ESTADOS_ABIERTOS } };
-    if (alcance) filtro.sedeId = { $in: alcance.map((id) => new Types.ObjectId(id)) };
     const limit = Math.min(Math.max(q.limit ?? 50, 1), 100);
     const page = Math.max(q.page ?? 1, 1);
-    const [items, total] = await Promise.all([
-      this.model
-        .find(filtro)
-        .sort({ createdAt: 1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .exec(),
-      this.model.countDocuments(filtro).exec(),
-    ]);
+    const { items, total } = await this.model.listarAbiertas(alcance ?? null, page, limit);
     return { items, total, page, limit };
   }
 
@@ -746,10 +739,8 @@ export class SaleReturnsService {
    * caja abierta, y sin caja abierta responde 409. Una completa se devuelve
    * tal cual.
    */
-  async completarPendiente(returnId: string, user: JwtUser): Promise<SaleReturnDocument> {
-    const registro = Types.ObjectId.isValid(returnId)
-      ? await this.model.findById(returnId).exec()
-      : null;
+  async completarPendiente(returnId: string, user: JwtUser): Promise<DevolucionData> {
+    const registro = esIdValido(returnId) ? await this.model.buscarPorId(returnId) : null;
     if (!registro) throw new NotFoundException('Devolución no encontrada');
     assertSedeAccess(user, registro.sedeId.toString());
     if (!estaAbierta(registro)) return registro;
@@ -767,15 +758,11 @@ export class SaleReturnsService {
     opts: { limite?: number; ahora?: Date } = {},
   ): Promise<{ completadas: number; pendientesCaja: number; fallidas: number; ocupadas: number }> {
     const ahora = opts.ahora ?? new Date();
-    const varadas = await this.model
-      .find({
-        estado: 'en_curso',
-        createdAt: { $lt: new Date(ahora.getTime() - SaleReturnsService.VARADA_MS) },
-        $or: [{ procesandoHasta: null }, { procesandoHasta: { $lt: ahora } }],
-      })
-      .sort({ createdAt: 1 })
-      .limit(opts.limite ?? 50)
-      .exec();
+    const varadas = await this.model.listarVaradas(
+      new Date(ahora.getTime() - SaleReturnsService.VARADA_MS),
+      ahora,
+      opts.limite ?? 50,
+    );
     let completadas = 0;
     let pendientesCaja = 0;
     let fallidas = 0;
@@ -797,7 +784,7 @@ export class SaleReturnsService {
         }
         fallidas++;
         this.logger.error(
-          `CONCILIAR: la devolución ${r._id.toString()} de la venta ${r.saleNumber} sigue en curso: ${(err as Error).message}`,
+          `CONCILIAR: la devolución ${r.id} de la venta ${r.saleNumber} sigue en curso: ${(err as Error).message}`,
         );
       }
     }
@@ -823,8 +810,8 @@ export class SaleReturnsService {
    * caja: caerse ENTRE el movimiento y su marca lo repetiría en el reintento.
    */
   private async completar(
-    registro: SaleReturnDocument,
-    sale: SaleDocument,
+    registro: DevolucionData,
+    sale: VentaLeida,
     user: JwtUser,
     caja: ModoCaja,
   ): Promise<void> {
@@ -837,8 +824,7 @@ export class SaleReturnsService {
       // para que el kárdex cuente la historia completa —volvió, y se dañó— en
       // vez de que la unidad desaparezca sin explicación.
       if (units.length > 0) await this.stock.reverseSale(sedeId, units, user);
-      registro.stockHecho = true;
-      await registro.save();
+      await this.guardar(registro, { stockHecho: true });
 
       if (registro.restock === 'waste' && units.length > 0) {
         /*
@@ -868,8 +854,7 @@ export class SaleReturnsService {
             );
           }
         }
-        registro.wasteRecorded = todas;
-        await registro.save();
+        await this.guardar(registro, { wasteRecorded: todas });
       }
     }
 
@@ -915,10 +900,7 @@ export class SaleReturnsService {
           );
         }
       }
-      if (hecha) {
-        registro.cajaHecha = true;
-        await registro.save();
-      }
+      if (hecha) await this.guardar(registro, { cajaHecha: true });
     }
 
     if (!registro.asientoHecho) {
@@ -932,19 +914,22 @@ export class SaleReturnsService {
       // reintento no abona dos veces.
       await this.abonarSaldoFavor(registro, sale);
       await this.postToLedger(registro, sale);
-      registro.asientoHecho = true;
-      await registro.save();
+      await this.guardar(registro, { asientoHecho: true });
     }
 
     if (registro.stockHecho && registro.cajaHecha && registro.asientoHecho) {
-      registro.estado = 'completa';
-      await registro.save();
+      await this.guardar(registro, { estado: 'completa' });
     } else if (registro.stockHecho && registro.asientoHecho && registro.estado !== 'pendiente_caja') {
       // Solo falta la salida de efectivo (N6): queda a la vista y fuera del
       // barrido, que no la puede anotar. La completa el cajero a mano.
-      registro.estado = 'pendiente_caja';
-      await registro.save();
+      await this.guardar(registro, { estado: 'pendiente_caja' });
     }
+  }
+
+  /** Fija esos campos en la base y en la copia que lleva el flujo. */
+  private async guardar(registro: DevolucionData, cambios: CambiosDevolucion): Promise<void> {
+    Object.assign(registro, cambios);
+    await this.model.actualizar(registro.id, cambios);
   }
 
   /**
@@ -952,7 +937,7 @@ export class SaleReturnsService {
    * cantidades que la devolución fijó al crearse, con sus lotes repartidos
    * igual que en `unitsToReturn`. Así el reintento mueve exactamente lo mismo.
    */
-  private unidadesDelRegistro(registro: SaleReturnDocument, sale: SaleDocument) {
+  private unidadesDelRegistro(registro: DevolucionData, sale: VentaLeida) {
     return (registro.components ?? [])
       .filter((c) => c.qty > 0)
       .map((c) => {
@@ -978,11 +963,11 @@ export class SaleReturnsService {
 
   /** Lo que la nota de la devolución acredita: los mismos valores que van al libro. */
   /** Pública para la transcripción de contingencia (Fase 9), que emite las notas que faltaron. */
-  solicitudNota(registro: SaleReturnDocument, sale: SaleDocument): Omit<SolicitudNotaVenta, 'saleId'> {
+  solicitudNota(registro: DevolucionData, sale: VentaLeida): Omit<SolicitudNotaVenta, 'saleId'> {
     if (registro.kind === 'rebaja') {
       // Rebaja (Fase 6C): sin unidades; la nota acredita el valor por producto.
       return {
-        origen: origenNotaRebaja(registro._id.toString()),
+        origen: origenNotaRebaja(registro.id),
         concepto: registro.concepto ?? '3',
         motivo: `Rebaja sobre la venta ${sale.saleNumber}: ${registro.note ?? ''}`.trim(),
         lineas: registro.lines.map((l) => ({
@@ -1000,7 +985,7 @@ export class SaleReturnsService {
       .filter(Boolean)
       .join(': ');
     return {
-      origen: origenNotaDevolucion(registro._id.toString()),
+      origen: origenNotaDevolucion(registro.id),
       concepto: '1' as const,
       motivo,
       // La propina viaja en el documento como cargo (AllowanceCharge): la nota
@@ -1027,11 +1012,11 @@ export class SaleReturnsService {
    *   emite la nota si no alcanzó a quedar (idempotente por devolución).
    */
   private async reanudar(
-    registro: SaleReturnDocument,
-    sale: SaleDocument,
+    registro: DevolucionData,
+    sale: VentaLeida,
     user: JwtUser,
     misma: boolean,
-  ): Promise<SaleReturnDocument> {
+  ): Promise<DevolucionData> {
     if (!misma) {
       throw new ConflictException(
         registro.kind === 'rebaja'
@@ -1044,8 +1029,7 @@ export class SaleReturnsService {
     // no alcanzó a quedar (idempotente por devolución).
     if (this.notas && !registro.notaFiscal) {
       const nota = await this.notas.emitir(sale, this.solicitudNota(registro, sale), user);
-      registro.notaFiscal = nota as unknown as Record<string, unknown>;
-      await registro.save();
+      await this.guardar(registro, { notaFiscal: nota as unknown as Record<string, unknown> });
       this.notas.transmitirDetras(nota, user);
     }
     return registro;
@@ -1057,14 +1041,14 @@ export class SaleReturnsService {
    * otra petición la está completando.
    */
   private async continuar(
-    previo: SaleReturnDocument,
-    sale: SaleDocument,
+    previo: DevolucionData,
+    sale: VentaLeida,
     user: JwtUser,
     caja: ModoCaja,
-  ): Promise<SaleReturnDocument> {
-    const registro = await this.tomarTurno(previo._id);
+  ): Promise<DevolucionData> {
+    const registro = await this.tomarTurno(previo.id);
     if (!registro) {
-      const ahora = await this.model.findById(previo._id).exec();
+      const ahora = await this.model.buscarPorId(previo.id);
       if (ahora && !estaAbierta(ahora)) return ahora;
       throw new ConflictException('La devolución se está procesando; reintenta en unos segundos.');
     }
@@ -1073,17 +1057,17 @@ export class SaleReturnsService {
     try {
       if (!registro.carteraHecha) {
         const cxc = hasCreditPart(sale) ? await this.cuentaPorCobrar(sale) : null;
+        let abonoCartera = registro.abonoCartera;
         if (cxc && registro.refundTotal > 0) {
-          registro.abonoCartera = await this.abonarCartera(sale, registro, registro.refundTotal, user);
+          abonoCartera = await this.abonarCartera(sale, registro, registro.refundTotal, user);
+          registro.abonoCartera = abonoCartera;
         }
-        registro.aSaldoFavor = await this.parteASaldoFavor(registro, sale);
-        registro.carteraHecha = true;
-        await registro.save();
+        const aSaldoFavor = await this.parteASaldoFavor(registro, sale);
+        await this.guardar(registro, { abonoCartera, aSaldoFavor, carteraHecha: true });
       }
       if (this.notas && !registro.notaFiscal) {
         nota = await this.notas.emitir(sale, this.solicitudNota(registro, sale), user);
-        registro.notaFiscal = nota as unknown as Record<string, unknown>;
-        await registro.save();
+        await this.guardar(registro, { notaFiscal: nota as unknown as Record<string, unknown> });
       }
       await this.completar(registro, sale, user, caja);
     } finally {
@@ -1103,7 +1087,7 @@ export class SaleReturnsService {
    */
   private async resolverCliente(
     indicado: string | undefined,
-    sale: SaleDocument,
+    sale: VentaLeida,
     cxc: FinanceReceivableDocument | null,
   ): Promise<string | undefined> {
     const deLaVenta = sale.customerId?.toString() ?? cxc?.customerId?.toString();
@@ -1129,7 +1113,7 @@ export class SaleReturnsService {
    */
   private assertTerceroParaSaldo(
     refundMethod: string,
-    sale: SaleDocument,
+    sale: VentaLeida,
     cxc: FinanceReceivableDocument | null,
     clienteId?: string,
   ): void {
@@ -1145,15 +1129,15 @@ export class SaleReturnsService {
    * con él (Fase 6C): después del abono a la CxC, hasta lo pagado con
    * `saldo_favor` menos lo que ya volvió en devoluciones y rebajas previas.
    */
-  private async parteASaldoFavor(registro: SaleReturnDocument, sale: SaleDocument): Promise<number> {
+  private async parteASaldoFavor(registro: DevolucionData, sale: VentaLeida): Promise<number> {
     const pagado = sumBy(
       salePartsOf(sale).filter((p) => p.method === 'saldo_favor'),
       (p) => p.amount,
     );
     if (pagado <= 0) return 0;
-    const previas = await this.model.find({ saleId: sale._id }).exec();
+    const previas = await this.model.todasDeVenta(sale.id);
     const yaVolvio = sumBy(
-      previas.filter((p) => String(p._id) !== String(registro._id)),
+      previas.filter((p) => p.id !== registro.id),
       (p) => p.aSaldoFavor ?? 0,
     );
     const reconocido = clampNonNegative(
@@ -1168,7 +1152,7 @@ export class SaleReturnsService {
    * propina), abonado al tercero de la venta. Sin tercero queda en el auxiliar
    * sin cliente: se ve en el reporte, pero nadie lo puede gastar.
    */
-  private async abonarSaldoFavor(registro: SaleReturnDocument, sale: SaleDocument): Promise<void> {
+  private async abonarSaldoFavor(registro: DevolucionData, sale: VentaLeida): Promise<void> {
     if (!this.saldoFavor) return;
     const aSaldo = registro.aSaldoFavor ?? 0;
     const resto = clampNonNegative(
@@ -1188,16 +1172,16 @@ export class SaleReturnsService {
       customerName: sale.customer?.name ?? clienteIndicado?.name,
       amount,
       sourceType: 'sale_return',
-      sourceId: registro._id.toString(),
+      sourceId: registro.id,
       sedeId: registro.sedeId.toString(),
       memo: `${registro.kind === 'rebaja' ? 'Rebaja' : 'Devolución'} de la venta ${sale.saleNumber}`,
     });
   }
 
   /** CxC del fiado a cliente (la del empleado no deja CxC). */
-  private async cuentaPorCobrar(sale: SaleDocument): Promise<FinanceReceivableDocument | null> {
+  private async cuentaPorCobrar(sale: VentaLeida): Promise<FinanceReceivableDocument | null> {
     if (!this.receivables) return null;
-    return this.receivables.findOne({ saleId: sale._id, status: { $ne: 'void' } }).exec();
+    return this.receivables.findOne({ saleId: new Types.ObjectId(sale.id), status: { $ne: 'void' } }).exec();
   }
 
   /**
@@ -1208,8 +1192,8 @@ export class SaleReturnsService {
    * se le devuelve por el medio elegido.
    */
   private async abonarCartera(
-    sale: SaleDocument,
-    registro: SaleReturnDocument,
+    sale: VentaLeida,
+    registro: DevolucionData,
     monto: number,
     user: JwtUser,
   ): Promise<number> {
@@ -1218,7 +1202,7 @@ export class SaleReturnsService {
       if (!cxc) return 0;
       // Un reintento (D1) no abona dos veces: si esta devolución ya bajó la
       // cartera, se devuelve lo que bajó.
-      const previo = (cxc.ajustes ?? []).find((a) => a.returnId === registro._id.toString());
+      const previo = (cxc.ajustes ?? []).find((a) => a.returnId === registro.id);
       if (previo) return previo.amount;
       const abono = Math.min(cop(monto), clampNonNegative(cxc.amount - cxc.paidAmount));
       if (abono <= 0) return 0;
@@ -1233,7 +1217,7 @@ export class SaleReturnsService {
               ajustes: {
                 date: fechaColombia(),
                 amount: abono,
-                returnId: registro._id.toString(),
+                returnId: registro.id,
                 motivo: `Devolución de la venta ${sale.saleNumber}`,
                 userEmail: user.email,
               },
@@ -1252,15 +1236,15 @@ export class SaleReturnsService {
 
   /** Deshace `abonarCartera` cuando la devolución se retira (la nota no se pudo emitir). */
   private async revertirAbono(
-    sale: SaleDocument,
-    registro: SaleReturnDocument,
+    sale: VentaLeida,
+    registro: DevolucionData,
     abono: number,
   ): Promise<void> {
-    const returnId = registro._id.toString();
+    const returnId = registro.id;
     try {
       const cxc = await this.receivables!
         .findOneAndUpdate(
-          { saleId: sale._id, 'ajustes.returnId': returnId },
+          { saleId: new Types.ObjectId(sale.id), 'ajustes.returnId': returnId },
           { $inc: { amount: abono }, $pull: { ajustes: { returnId } } },
           { new: true },
         )
@@ -1285,8 +1269,8 @@ export class SaleReturnsService {
    * que se postea un asiento propio por el monto devuelto.
    */
   private async postToLedger(
-    registro: SaleReturnDocument,
-    sale: SaleDocument,
+    registro: DevolucionData,
+    sale: VentaLeida,
   ): Promise<void> {
     // El costo ya repartido por ítem al armar el registro (0 si fue merma).
     const cogs = sumBy(registro.components ?? [], (c) => c.cogs);
@@ -1309,7 +1293,7 @@ export class SaleReturnsService {
     const ivaDevuelto = taxOf('iva');
 
     await this.ledgerPosting.postSaleReturn({
-      returnId: registro._id.toString(),
+      returnId: registro.id,
       saleNumber: sale.saleNumber,
       date: fechaColombia(),
       sedeId: registro.sedeId.toString(),
@@ -1337,7 +1321,7 @@ export class SaleReturnsService {
  * las cantidades por producto (agrupadas, como las agrupa el plan), el medio,
  * el destino de la mercancía y el motivo.
  */
-function mismaCarga(registro: SaleReturnDocument, dto: CreateSaleReturnDto): boolean {
+function mismaCarga(registro: DevolucionData, dto: CreateSaleReturnDto): boolean {
   const huella = (ls: readonly { productId: unknown; qty: number }[]) => {
     const m = new Map<string, number>();
     for (const l of ls) m.set(String(l.productId), (m.get(String(l.productId)) ?? 0) + l.qty);
@@ -1358,7 +1342,7 @@ function mismaCarga(registro: SaleReturnDocument, dto: CreateSaleReturnDto): boo
  * registró, con acceso solo a la sede de la devolución. No lleva permisos: lo
  * que falta (stock, caja, libro) no los pide.
  */
-function usuarioDelRegistro(r: SaleReturnDocument): JwtUser {
+function usuarioDelRegistro(r: DevolucionData): JwtUser {
   return {
     userId: r.userId,
     email: r.userEmail,
@@ -1384,7 +1368,7 @@ const estaAbierta = (r: { estado?: string }) =>
  * ¿El reintento trae la misma rebaja? Concepto, medio y lo rebajado: el total
  * si se pidió así, o el monto por producto.
  */
-function mismaRebaja(registro: SaleReturnDocument, dto: CreateSaleRebateDto): boolean {
+function mismaRebaja(registro: DevolucionData, dto: CreateSaleRebateDto): boolean {
   if (registro.kind !== 'rebaja') return false;
   if (registro.concepto !== dto.concepto || registro.refundMethod !== dto.refundMethod) return false;
   if (dto.amount !== undefined) return !dto.lines?.length && cop(dto.amount) === registro.refundTotal;
@@ -1420,7 +1404,7 @@ function reconocidoPorProducto(ya: {
  * él? Es la revisión de carrera entre devoluciones y rebajas simultáneas.
  */
 function excedePagado(
-  sale: SaleDocument,
+  sale: VentaLeida,
   money: ReadonlyMap<string, { refund: number; refundTax: number }>,
   rebated: ReadonlyMap<string, { amount: number; tax: number }>,
 ): boolean {

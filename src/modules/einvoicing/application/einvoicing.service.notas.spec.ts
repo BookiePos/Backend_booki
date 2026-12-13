@@ -165,7 +165,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
     });
     // Sin `saleId`: el índice saleId+type dejaría una sola nota por venta.
     expect(n.saleId).toBeUndefined();
-    expect(n.notaDeVenta).toBe(saleId);
+    expect(n.notaDeVenta).toEqual(saleId);
     expect(n.lines).toHaveLength(1);
     expect(n.lines[0]).toMatchObject({ refKey: HAMB.toString(), qty: 1, taxScheme: '04', base: 9_259, taxAmount: 741 });
     expect(n.charges).toBeUndefined();

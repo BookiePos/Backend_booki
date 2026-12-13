@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Types } from 'mongoose';
+import { conIdNuevo, contadoresEnMemoria, turnoAbiertoEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 // Mismo patrón que el resto de las pruebas de ventas: neutralizar los
 // decoradores de @nestjs/mongoose para poder importar los esquemas.
@@ -28,6 +29,7 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * Y el INC de bolsas plásticas (art. 512-15 ET): un valor fijo por bolsa que
  * se suma aparte del precio de la bolsa, solo si la empresa lo activó.
  */
+const CAJA_ABIERTA = new Types.ObjectId().toString();
 describe('SalesService.create · impuesto del domicilio y de las bolsas', () => {
   const sedeId = new Types.ObjectId();
   const PLATO = new Types.ObjectId();
@@ -93,14 +95,14 @@ describe('SalesService.create · impuesto del domicilio y de las bolsas', () => 
     };
     service = new SalesService(
       {
-        create: vi.fn((doc: any) => {
-          creada = { ...doc, _id: new Types.ObjectId() };
+        crear: vi.fn((doc: any) => {
+          creada = conIdNuevo(doc);
           return Promise.resolve(creada);
         }),
       } as never,
-      { findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve({ seq: 1 }) })) } as never,
-      { find: vi.fn(() => ({ exec: () => Promise.resolve([{ productId: INV, qty: 999 }]) })) } as never,
-      { findOne: vi.fn(() => ({ exec: () => Promise.resolve({ _id: new Types.ObjectId() }) })) } as never,
+      contadoresEnMemoria() as never,
+      { listar: vi.fn(async () => ([{ productId: INV, qty: 999 }] as { productId: unknown; qty: number }[]).map((i) => ({ ...i, productId: String(i.productId) }))) } as never,
+      turnoAbiertoEnMemoria({ id: CAJA_ABIERTA }) as never,
       {} as never, // discountModel
       {} as never, // receivableModel
       {
@@ -131,11 +133,10 @@ describe('SalesService.create · impuesto del domicilio y de las bolsas', () => 
       {} as never, // params
       ledger as never,
       treasury as never,
-      {} as never, // sedeModel
       tax as never,
       { findById: vi.fn().mockResolvedValue(null) } as never, // businesses
-      {} as never, // saleReturnModel
-      {} as never, // cajaMovementModel
+      {} as never, // devoluciones
+      {} as never, // movimientosCaja
     );
   });
 
@@ -301,7 +302,7 @@ describe('SalesService.create · impuesto del domicilio y de las bolsas', () => 
         offlineId: '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
         saleNumber: 'FVC-000001',
         soldAt,
-        cajaSessionId: new Types.ObjectId().toString(),
+        cajaSessionId: CAJA_ABIERTA,
         expectedGrandTotal: 146,
       };
       const dto = {

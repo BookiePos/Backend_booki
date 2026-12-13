@@ -2,7 +2,7 @@ import { ConflictException, Injectable, Logger, ServiceUnavailableException } fr
 import { ModuleRef } from '@nestjs/core';
 import { waitUntil } from '@vercel/functions';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
-import type { SaleDocument } from '../infrastructure/schemas/sale.schema';
+import type { VentaLeida } from '../domain/venta';
 import type { DocumentoFiscalVenta } from '../domain/documento-fiscal';
 import {
   EMISION_DOCUMENTO_FISCAL,
@@ -47,7 +47,7 @@ export class NotaFiscalVentaService {
   }
 
   async emitir(
-    sale: SaleDocument,
+    sale: VentaLeida,
     s: Omit<SolicitudNotaVenta, 'saleId'>,
     user: JwtUser,
   ): Promise<NotaFiscalOperacion> {

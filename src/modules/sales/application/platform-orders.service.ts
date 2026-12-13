@@ -1,15 +1,13 @@
-import { BadRequestException, HttpException, Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
+import { BadRequestException, HttpException, Inject, Injectable } from '@nestjs/common';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
 import {
-  PlatformSettlement,
-  PlatformSettlementDocument,
-} from '../infrastructure/schemas/platform-settlement.schema';
+  LIQUIDACION_PLATAFORMA_REPOSITORY,
+  type LiquidacionPlataformaRepository,
+} from '../domain/repositories/liquidacion-plataforma.repository';
 import {
-  CajaSession,
-  CajaSessionDocument,
-} from '../../caja/infrastructure/schemas/caja-session.schema';
+  SESION_CAJA_REPOSITORY,
+  type SesionCajaRepository,
+} from '../../caja/domain/repositories/sesion-caja.repository';
 import { CatalogService } from '../../catalog/application/catalog.service';
 import { SalesService } from './sales.service';
 import { ImportPlatformOrdersDto } from './dto/platform-orders.dto';
@@ -84,11 +82,11 @@ export interface ImportRowResult {
 @Injectable()
 export class PlatformOrdersService {
   constructor(
-    @InjectModel(Sale.name) private readonly saleModel: Model<SaleDocument>,
-    @InjectModel(PlatformSettlement.name)
-    private readonly settlementModel: Model<PlatformSettlementDocument>,
-    @InjectModel(CajaSession.name)
-    private readonly cajaSessionModel: Model<CajaSessionDocument>,
+    @Inject(VENTA_REPOSITORY) private readonly ventas: VentaRepository,
+    @Inject(LIQUIDACION_PLATAFORMA_REPOSITORY)
+    private readonly liquidaciones: LiquidacionPlataformaRepository,
+    @Inject(SESION_CAJA_REPOSITORY)
+    private readonly sesionesCaja: SesionCajaRepository,
     private readonly catalog: CatalogService,
     private readonly sales: SalesService,
   ) {}
@@ -108,17 +106,11 @@ export class PlatformOrdersService {
     );
     const priceById = new Map(products.map((p) => [p.id as string, p.salePrice]));
 
-    const existentes = await this.saleModel
-      .find({
-        'platform.code': dto.platform,
-        'platform.externalId': { $in: parsed.orders.map((o) => o.externalId) },
-        status: 'completed',
-      })
-      .select('saleNumber platform.externalId')
-      .exec();
-    const yaRegistrado = new Map(
-      existentes.map((s) => [s.platform!.externalId, s.saleNumber] as const),
+    const existentes = await this.ventas.buscarPedidosDePlataforma(
+      dto.platform,
+      parsed.orders.map((o) => o.externalId),
     );
+    const yaRegistrado = new Map(existentes.map((s) => [s.externalId, s.saleNumber] as const));
 
     const orders: PreviewOrder[] = parsed.orders.map((o) => {
       const errors: string[] = [];
@@ -184,10 +176,7 @@ export class PlatformOrdersService {
    */
   async import(dto: ImportPlatformOrdersDto, user: JwtUser) {
     const preview = await this.preview(dto, user);
-    const abierta = await this.cajaSessionModel
-      .findOne({ sedeId: new Types.ObjectId(dto.sedeId), status: 'open' })
-      .select('_id')
-      .exec();
+    const abierta = await this.sesionesCaja.buscarAbierta(dto.sedeId);
     if (!abierta) {
       throw new BadRequestException(
         'Debes abrir la caja de la sede antes de importar pedidos: quedan ligados al turno',
@@ -262,22 +251,16 @@ export class PlatformOrdersService {
     user: JwtUser,
   ) {
     assertSedeAccess(user, q.sedeId);
-    const filter: Record<string, unknown> = {
-      sedeId: new Types.ObjectId(q.sedeId),
-      status: 'completed',
-      'platform.code': q.platform ?? { $in: PLATFORM_CODES },
-    };
-    if (q.pending) filter['platform.settlementId'] = { $exists: false };
-    const rows = await this.saleModel
-      .find(filter)
-      .sort({ createdAt: -1 })
+    const rows = await this.ventas.listarPedidosDePlataforma({
+      sedeId: q.sedeId,
+      platform: q.platform,
+      pendientes: q.pending,
       // Los pendientes se devuelven completos (son los que se liquidan); el
       // resto, acotado.
-      .limit(q.pending ? 5000 : Math.min(Math.max(q.limit ?? 200, 1), 500))
-      .select('saleNumber total deliveryFee platform createdAt')
-      .exec();
+      limite: q.pending ? 5000 : Math.min(Math.max(q.limit ?? 200, 1), 500),
+    });
     return rows.map((s) => ({
-      id: s.id as string,
+      id: s.id,
       saleNumber: s.saleNumber,
       platform: s.platform!.code,
       externalId: s.platform!.externalId,
@@ -285,7 +268,7 @@ export class PlatformOrdersService {
       commissionEstimate: s.platform!.commissionEstimate ?? 0,
       amount: cop(s.total + (s.deliveryFee ?? 0)),
       settled: Boolean(s.platform!.settlementId),
-      settlementId: s.platform!.settlementId?.toString(),
+      settlementId: s.platform!.settlementId,
     }));
   }
 
@@ -298,71 +281,22 @@ export class PlatformOrdersService {
     user: JwtUser,
   ) {
     assertSedeAccess(user, q.sedeId);
-    const sedeId = new Types.ObjectId(q.sedeId);
-    const base = { sedeId, status: 'completed', 'platform.code': { $in: [...PLATFORM_CODES] } };
-    const rango: Record<string, Date> = {};
-    if (q.from) rango.$gte = new Date(`${q.from}T00:00:00-05:00`);
-    if (q.to) rango.$lte = new Date(`${q.to}T23:59:59.999-05:00`);
-    const amount = { $add: ['$total', { $ifNull: ['$deliveryFee', 0] }] };
+    const rango: { desde?: Date; hasta?: Date } = {};
+    if (q.from) rango.desde = new Date(`${q.from}T00:00:00-05:00`);
+    if (q.to) rango.hasta = new Date(`${q.to}T23:59:59.999-05:00`);
 
-    const [ventas, saldos, liquidaciones] = await Promise.all([
-      this.saleModel
-        .aggregate<{ _id: PlatformCode; orders: number; sales: number; commissionEstimate: number }>([
-          { $match: { ...base, ...(q.from || q.to ? { createdAt: rango } : {}) } },
-          {
-            $group: {
-              _id: '$platform.code',
-              orders: { $sum: 1 },
-              sales: { $sum: amount },
-              commissionEstimate: { $sum: { $ifNull: ['$platform.commissionEstimate', 0] } },
-            },
-          },
-        ])
-        .exec(),
-      this.saleModel
-        .aggregate<{ _id: PlatformCode; pendingOrders: number; pendingAmount: number }>([
-          { $match: { ...base, 'platform.settlementId': { $exists: false } } },
-          { $group: { _id: '$platform.code', pendingOrders: { $sum: 1 }, pendingAmount: { $sum: amount } } },
-        ])
-        .exec(),
-      this.settlementModel
-        .aggregate<{
-          _id: PlatformCode;
-          settlements: number;
-          received: number;
-          commission: number;
-          commissionIva: number;
-          retenciones: number;
-          ajustePrecio: number;
-        }>([
-          {
-            $match: {
-              sedeId,
-              status: 'active',
-              ...(q.from || q.to
-                ? { date: { ...(q.from ? { $gte: q.from } : {}), ...(q.to ? { $lte: q.to } : {}) } }
-                : {}),
-            },
-          },
-          {
-            $group: {
-              _id: '$platform',
-              settlements: { $sum: 1 },
-              received: { $sum: '$received' },
-              commission: { $sum: '$commission' },
-              commissionIva: { $sum: '$commissionIva' },
-              retenciones: { $sum: { $add: ['$retefuente', '$reteIca', '$reteIva'] } },
-              ajustePrecio: { $sum: '$ajustePrecio' },
-            },
-          },
-        ])
-        .exec(),
+    const [totalesVentas, liquidacionesActivas] = await Promise.all([
+      this.ventas.totalesDePlataformas(q.sedeId, rango),
+      this.liquidaciones.totalesPorPlataforma(q.sedeId, { desde: q.from, hasta: q.to }),
     ]);
+    const ventas = totalesVentas.ventas;
+    const saldos = totalesVentas.porCobrar;
+    const liquidaciones = liquidacionesActivas;
 
     const rows = PLATFORM_CODES.map((code) => {
-      const v = ventas.find((x) => x._id === code);
-      const s = saldos.find((x) => x._id === code);
-      const l = liquidaciones.find((x) => x._id === code);
+      const v = ventas.find((x) => x.platform === code);
+      const s = saldos.find((x) => x.platform === code);
+      const l = liquidaciones.find((x) => x.platform === code);
       return {
         platform: code,
         label: PLATFORM_LABELS[code],

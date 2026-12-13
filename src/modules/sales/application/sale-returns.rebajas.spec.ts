@@ -23,6 +23,7 @@ vi.mock('@vercel/functions', () => ({
 import { SaleReturnsService } from './sale-returns.service';
 import { NotaFiscalVentaService } from './nota-fiscal-venta.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { devolucionesEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * La devolución con su nota fiscal (Fase 6B): la nota lleva los MISMOS
@@ -32,21 +33,23 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * plata.
  */
 describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
-  const sedeId = new Types.ObjectId();
-  const saleId = new Types.ObjectId();
-  const HAMB = new Types.ObjectId();
-  const GAS = new Types.ObjectId();
+  const nuevoId = () => new Types.ObjectId().toString();
+  const sedeId = nuevoId();
+  const saleId = nuevoId();
+  const HAMB = nuevoId();
+  const GAS = nuevoId();
   const user = {
     userId: 'u1',
     email: 'cajero@bookipos.local',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   /** 3 hamburguesas con INC ($30.000) y 2 gaseosas con IVA ($10.000). */
   function venta(o: Record<string, unknown> = {}) {
     return {
+      id: saleId,
       _id: saleId,
       saleNumber: 'FV-000123',
       sedeId: { _id: sedeId },
@@ -66,7 +69,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
 
   let service: SaleReturnsService;
   let registros: any[];
-  let model: any;
+  let model: ReturnType<typeof devolucionesEnMemoria>;
   let stock: any;
   let caja: any;
   let ledger: any;
@@ -79,65 +82,12 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
   let saldoFavor: any;
 
   function build(sale: any = venta(), conNotas = true) {
-    registros = [];
+    model = devolucionesEnMemoria();
+    registros = model.filas as any[];
     orden = [];
     asignadas = [];
-    sinRef = { find: vi.fn(() => ({ exec: async () => asignadas })) };
+    sinRef = { listarConAsignacionA: vi.fn(async () => asignadas) };
     saldoFavor = { abonar: vi.fn(async () => void orden.push('saldo')) };
-    model = {
-      find: vi.fn((f: any = {}) => {
-        const filtrados = () =>
-          registros.filter(
-            (r) =>
-              (!f.estado || r.estado === f.estado) &&
-              (!f.createdAt || (r.createdAt && r.createdAt < f.createdAt.$lt)) &&
-              (!f.$or || !r.procesandoHasta || r.procesandoHasta < new Date()),
-          );
-        return {
-          sort: () => ({ exec: async () => filtrados(), limit: () => ({ exec: async () => filtrados() }) }),
-          exec: async () => filtrados(),
-        };
-      }),
-      findOne: vi.fn((f: any) => ({
-        exec: async () => registros.find((r) => r.idempotencyKey && r.idempotencyKey === f.idempotencyKey) ?? null,
-      })),
-      create: vi.fn(async (d: any) => {
-        const r = { ...d, _id: new Types.ObjectId(), save: vi.fn(async () => undefined) };
-        registros.push(r);
-        return r;
-      }),
-      // Turno atómico (N1): lo toma quien encuentre la devolución en curso y
-      // sin turno vigente, como el `findOneAndUpdate` condicionado de Mongo.
-      findOneAndUpdate: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          const r = registros.find((x) => String(x._id) === String(f._id));
-          if (!r || !(f.estado?.$in ?? [f.estado]).includes(r.estado)) return null;
-          if (r.procesandoHasta && r.procesandoHasta >= new Date()) return null;
-          Object.assign(r, upd.$set);
-          return r;
-        },
-      })),
-      updateOne: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          const r = registros.find((x) => String(x._id) === String(f._id));
-          // Condicionado al turno propio (N5), como el filtro de Mongo.
-          if ('procesandoHasta' in f && r?.procesandoHasta?.getTime?.() !== f.procesandoHasta?.getTime?.()) {
-            return {};
-          }
-          if (r) Object.assign(r, upd.$set);
-          return {};
-        },
-      })),
-      findById: vi.fn((id: any) => ({
-        exec: async () => registros.find((x) => String(x._id) === String(id)) ?? null,
-      })),
-      deleteOne: vi.fn((f: any) => ({
-        exec: async () => {
-          registros = registros.filter((r) => String(r._id) !== String(f._id));
-          return { deletedCount: 1 };
-        },
-      })),
-    };
     stock = {
       reverseSale: vi.fn(async () => void orden.push('stock')),
       adjust: vi.fn(async () => undefined),
@@ -174,7 +124,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
     };
     const notas = new NotaFiscalVentaService({ get: () => puerto } as never);
     service = new SaleReturnsService(
-      model as never,
+      model,
       { getOrFail: vi.fn(async () => sale) } as never,
       stock as never,
       {
@@ -192,7 +142,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
 
   const devolucion = (extra: Record<string, unknown> = {}) =>
     ({
-      lines: [{ productId: HAMB.toString(), qty: 1 }, { productId: GAS.toString(), qty: 1 }],
+      lines: [{ productId: HAMB, qty: 1 }, { productId: GAS, qty: 1 }],
       reason: 'defectuoso',
       restock: 'inventory',
       refundMethod: 'cash',
@@ -246,7 +196,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
   });
 
   it('saldo a favor: no toca la caja y el asiento va con credit_note (2805)', async () => {
-    const CLIENTE = new Types.ObjectId();
+    const CLIENTE = nuevoId();
     build(venta({ customerId: CLIENTE, customer: { name: 'Ana' } }));
     const r: any = await service.createRebaja(saleId.toString(), rebaja({ refundMethod: 'credit_note' }), user);
     expect(caja.movement).not.toHaveBeenCalled();
@@ -270,7 +220,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
   });
 
   it('venta pagada en parte con saldo a favor: esa parte vuelve a la 2805 y al saldo, nunca en efectivo', async () => {
-    const CLIENTE = new Types.ObjectId();
+    const CLIENTE = nuevoId();
     // $40.000: $10.000 con saldo a favor y $30.000 en efectivo.
     build(
       venta({
@@ -302,7 +252,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
 
   it('devolución a favor de una venta fiada sin tercero en la venta: el tercero sale de la CxC y solo el excedente', async () => {
     build(venta({ payment: { method: 'credit' } }));
-    const CLIENTE = new Types.ObjectId();
+    const CLIENTE = nuevoId();
     cxc = { _id: new Types.ObjectId(), customerId: CLIENTE, amount: 40_000, paidAmount: 38_000, status: 'partial' };
     await service.create(saleId.toString(), devolucion({ refundMethod: 'credit_note' }), user);
     // Devuelve $15.000: $2.000 bajan la CxC y $13.000 quedan a favor.
@@ -330,12 +280,12 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
     build();
     await service.createRebaja(
       saleId.toString(),
-      rebaja({ amount: undefined, lines: [{ productId: HAMB.toString(), amount: 6_000 }] }),
+      rebaja({ amount: undefined, lines: [{ productId: HAMB, amount: 6_000 }] }),
       user,
     );
     const d: any = await service.create(
       saleId.toString(),
-      devolucion({ lines: [{ productId: HAMB.toString(), qty: 3 }] }),
+      devolucion({ lines: [{ productId: HAMB, qty: 3 }] }),
       user,
     );
     // Pagó $30.000, se le rebajaron $6.000: vuelven $24.000, no $30.000.
@@ -346,18 +296,18 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
 
   it('tope cruzado: lo que una nota sin referencia asignó a la venta ya no se puede rebajar ni devolver', async () => {
     build();
-    asignadas = [{ asignaciones: [{ saleId, productId: HAMB.toString(), amount: 6_000, tax: 444 }] }];
+    asignadas = [{ asignaciones: [{ saleId, productId: HAMB, amount: 6_000, tax: 444 }] }];
     await expect(
       service.createRebaja(
         saleId.toString(),
-        rebaja({ amount: undefined, lines: [{ productId: HAMB.toString(), amount: 24_001 }] }),
+        rebaja({ amount: undefined, lines: [{ productId: HAMB, amount: 24_001 }] }),
         user,
       ),
     ).rejects.toThrow(/pasa de lo que queda/);
     // Y la devolución total de las hamburguesas devuelve lo pagado menos lo asignado.
     const d: any = await service.create(
       saleId.toString(),
-      devolucion({ lines: [{ productId: HAMB.toString(), qty: 3 }] }),
+      devolucion({ lines: [{ productId: HAMB, qty: 3 }] }),
       user,
     );
     expect(d.refundTotal).toBe(24_000);

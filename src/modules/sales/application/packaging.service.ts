@@ -1,7 +1,5 @@
-import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
+import { Inject, Injectable } from '@nestjs/common';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
 import { CatalogService } from '../../catalog/application/catalog.service';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
@@ -30,8 +28,8 @@ const DIAS_DE_MEMORIA = 90;
 @Injectable()
 export class PackagingService {
   constructor(
-    @InjectModel(Sale.name)
-    private readonly saleModel: Model<SaleDocument>,
+    @Inject(VENTA_REPOSITORY)
+    private readonly ventas: VentaRepository,
     private readonly catalog: CatalogService,
   ) {}
 
@@ -55,27 +53,16 @@ export class PackagingService {
     }
 
     const desde = new Date(Date.now() - DIAS_DE_MEMORIA * 24 * 60 * 60 * 1000);
-    const ventas = await this.saleModel
-      .find({
-        sedeId: new Types.ObjectId(sedeId),
-        status: 'completed',
-        packagingExplicit: true,
-        createdAt: { $gte: desde },
-      })
-      .select('lines.productId packaging createdAt')
-      .sort({ createdAt: -1 })
-      .limit(VENTAS_A_MIRAR)
-      .lean()
-      .exec();
+    const ventas = await this.ventas.listarConEmpaqueDesde(sedeId, desde, VENTAS_A_MIRAR);
 
     const historial: VentaConEmpaque[] = ventas.map((venta) => ({
-      productIds: (venta.lines ?? []).map((l) => l.productId.toString()),
+      productIds: (venta.lines ?? []).map((l) => l.productId),
       packaging: (venta.packaging ?? []).map((p) => ({
-        productId: p.productId.toString(),
+        productId: p.productId,
         name: p.name,
         qty: p.qty,
       })),
-      soldAt: (venta as { createdAt?: Date }).createdAt ?? desde,
+      soldAt: venta.createdAt ?? desde,
     }));
 
     const semilla = await this.catalog.packagingSeedFor(lines);

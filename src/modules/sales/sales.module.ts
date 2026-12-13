@@ -11,17 +11,9 @@ import {
   CounterSchema,
 } from './infrastructure/schemas/counter.schema';
 import {
-  StockItem,
-  StockItemSchema,
-} from '../inventory/infrastructure/schemas/stock-item.schema';
-import {
   CajaSession,
   CajaSessionSchema,
 } from '../caja/infrastructure/schemas/caja-session.schema';
-import {
-  CajaMovement,
-  CajaMovementSchema,
-} from '../caja/infrastructure/schemas/caja-movement.schema';
 import {
   FinanceReceivable,
   FinanceReceivableSchema,
@@ -81,7 +73,6 @@ import { PayrollModule } from '../payroll/payroll.module';
 import { CoreParamsModule } from '../core-params/core-params.module';
 import { CoreTaxModule } from '../core-tax/core-tax.module';
 import { ControlModule } from '../control/control.module';
-import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
 import { CONTADOR_REPOSITORY } from './domain/repositories/contador.repository';
 import { CUENTA_REPOSITORY } from './domain/repositories/cuenta.repository';
 import { RESERVA_OFFLINE_REPOSITORY } from './domain/repositories/reserva-offline.repository';
@@ -144,11 +135,8 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
       { name: SaldoFavorMovimiento.name, schema: SaldoFavorMovimientoSchema },
       { name: Order.name, schema: OrderSchema },
       { name: Counter.name, schema: CounterSchema },
-      { name: StockItem.name, schema: StockItemSchema },
       { name: CajaSession.name, schema: CajaSessionSchema },
-      { name: CajaMovement.name, schema: CajaMovementSchema },
       { name: FinanceReceivable.name, schema: FinanceReceivableSchema },
-      { name: Sede.name, schema: SedeSchema },
       // Modo sin conexión (ítem 6.3).
       { name: OfflineReservation.name, schema: OfflineReservationSchema },
       { name: OfflineSaleClaim.name, schema: OfflineSaleClaimSchema },

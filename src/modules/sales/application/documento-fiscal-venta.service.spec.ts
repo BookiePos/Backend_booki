@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -23,6 +22,7 @@ vi.mock('@vercel/functions', () => ({
 import { DocumentoFiscalVentaService } from './documento-fiscal-venta.service';
 import type { EmisionDocumentoFiscal } from './emision-documento-fiscal.puerto';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { ventaDePrueba, ventasEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Disparo del documento fiscal desde el cobro (PR 7B): después de confirmar la
@@ -40,7 +40,7 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
   };
 
   let puerto: { emitir: ReturnType<typeof vi.fn>; transmitir: ReturnType<typeof vi.fn> };
-  let saleModel: any;
+  let ventas: ReturnType<typeof ventasEnMemoria>;
   let moduleRef: any;
   let svc: DocumentoFiscalVentaService;
   let sale: any;
@@ -51,28 +51,27 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
       emitir: vi.fn(async () => emitido),
       transmitir: vi.fn(async () => undefined),
     };
-    saleModel = { updateOne: vi.fn(() => ({ exec: async () => ({}) })) };
+    sale = ventaDePrueba({ total: 1000 });
+    // La base guarda su copia: la venta que lleva el cobro es otra.
+    ventas = ventasEnMemoria([{ ...sale }]);
     moduleRef = { get: vi.fn(() => puerto as unknown as EmisionDocumentoFiscal) };
-    svc = new DocumentoFiscalVentaService(moduleRef, saleModel, 50);
-    sale = { _id: new Types.ObjectId(), total: 1000 };
+    svc = new DocumentoFiscalVentaService(moduleRef, ventas, 50);
   });
 
   it('sin documentoFiscal no emite nada (compatible con el Frontend actual)', async () => {
     const r = await svc.alCobrar(sale, undefined, user);
     expect(r).toBe(sale);
     expect(moduleRef.get).not.toHaveBeenCalled();
-    expect(saleModel.updateOne).not.toHaveBeenCalled();
+    expect(ventas.fijarDocumentoFiscalSiNoEmitido).not.toHaveBeenCalled();
     expect(sale.documentoFiscal).toBeUndefined();
   });
 
   it('POS anónimo: lo emite, lo guarda en la venta, lo devuelve y transmite en segundo plano', async () => {
     const r: any = await svc.alCobrar(sale, 'pos_anonimo', user);
-    expect(puerto.emitir).toHaveBeenCalledWith(sale._id.toString(), 'pos_anonimo', user);
+    expect(puerto.emitir).toHaveBeenCalledWith(sale.id, 'pos_anonimo', user);
     expect(r.documentoFiscal).toEqual({ solicitado: 'pos_anonimo', estado: 'emitido', ...emitido });
-    expect(saleModel.updateOne).toHaveBeenCalledWith(
-      { _id: sale._id, 'documentoFiscal.estado': { $ne: 'emitido' } },
-      { $set: { documentoFiscal: r.documentoFiscal } },
-    );
+    // Se guarda sin pisar un `emitido` previo (la condición vive en el repositorio).
+    expect(ventas.fijarDocumentoFiscalSiNoEmitido).toHaveBeenCalledWith(sale.id, r.documentoFiscal);
     // La transmisión no la espera el cobro: queda en waitUntil.
     expect(enSegundoPlano).toHaveLength(1);
     await Promise.all(enSegundoPlano);
@@ -116,27 +115,28 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
     terminar(emitido);
     await Promise.all(enSegundoPlano);
     await Promise.all(enSegundoPlano); // la transmisión se encola al terminar
-    const ultimo = saleModel.updateOne.mock.calls.at(-1);
-    expect(ultimo[1].$set.documentoFiscal).toMatchObject({ estado: 'emitido', documentoId: 'd1' });
+    const llamadas = ventas.fijarDocumentoFiscalSiNoEmitido.mock.calls;
+    const ultimo = llamadas[llamadas.length - 1]!;
+    expect(ultimo[1]).toMatchObject({ estado: 'emitido', documentoId: 'd1' });
     expect(puerto.transmitir).toHaveBeenCalledWith('d1', user);
   });
 
-  /** Modelo que aplica el filtro de `updateOne` como Mongo, sobre una sola venta. */
+  /** La venta sembrada, con `antesDeEscribir` para que otra escritura gane la carrera. */
   const ventaGuardada = (
     inicial: Record<string, unknown> | undefined,
     antesDeEscribir?: (estado: string) => Promise<void>,
   ) => {
-    const db: { documentoFiscal?: any } = { documentoFiscal: inicial };
-    saleModel.updateOne = vi.fn((filtro: any, upd: any) => ({
-      exec: async () => {
-        await antesDeEscribir?.(upd.$set.documentoFiscal.estado);
-        const cond = filtro['documentoFiscal.estado'];
-        const pasa = !cond || db.documentoFiscal?.estado !== cond.$ne;
-        if (pasa) db.documentoFiscal = upd.$set.documentoFiscal;
-        return { matchedCount: pasa ? 1 : 0 };
+    ventas.filas[0]!.documentoFiscal = inicial as never;
+    const real = ventas.fijarDocumentoFiscalSiNoEmitido.getMockImplementation()!;
+    ventas.fijarDocumentoFiscalSiNoEmitido.mockImplementation(async (id: string, estado: any) => {
+      await antesDeEscribir?.(estado.estado);
+      return real(id, estado);
+    });
+    return {
+      get documentoFiscal() {
+        return ventas.filas[0]!.documentoFiscal;
       },
-    }));
-    return db;
+    };
   };
 
   it('el «en_proceso» del plazo no pisa el «emitido» que la emisión tardía ya guardó', async () => {
@@ -150,7 +150,7 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
       await Promise.all(enSegundoPlano);
     });
     await svc.alCobrar(sale, 'pos_anonimo', user);
-    expect(saleModel.updateOne.mock.calls.map((c: any[]) => c[1].$set.documentoFiscal.estado)).toEqual(
+    expect(ventas.fijarDocumentoFiscalSiNoEmitido.mock.calls.map((c) => (c[1] as { estado: string }).estado)).toEqual(
       expect.arrayContaining(['en_proceso', 'emitido']),
     );
     expect(db.documentoFiscal).toMatchObject({ estado: 'emitido', documentoId: 'd1' });
@@ -170,7 +170,7 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
     const r: any = await svc.alCobrar(sale, 'pos_anonimo', user, { offline: true });
     expect(puerto.emitir).not.toHaveBeenCalled();
     expect(r.documentoFiscal).toEqual({ solicitado: 'pos_anonimo', estado: 'pendiente_contingencia_07' });
-    expect(saleModel.updateOne).toHaveBeenCalled();
+    expect(ventas.fijarDocumentoFiscalSiNoEmitido).toHaveBeenCalled();
   });
 
   it('reintento del mismo cobro (idempotencia): si ya está emitido no vuelve a llamar al emisor', async () => {
@@ -189,7 +189,7 @@ describe('DocumentoFiscalVentaService.alCobrar', () => {
   });
 
   it('si guardar el estado en la venta falla, el cobro tampoco se rompe', async () => {
-    saleModel.updateOne.mockReturnValue({ exec: async () => Promise.reject(new Error('down')) });
+    ventas.fijarDocumentoFiscalSiNoEmitido.mockRejectedValue(new Error('down'));
     const r: any = await svc.alCobrar(sale, 'pos_anonimo', user);
     expect(r.documentoFiscal.estado).toBe('emitido');
   });
