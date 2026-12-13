@@ -162,7 +162,8 @@ export class HabilitacionNominaService {
 
   private async correr(sedeId: string, enviar: boolean, ahora: Date, hasta?: number): Promise<VistaHabilitacionNomina> {
     const base = await this.preparar(sedeId);
-    let fila = await this.model.findOne({ emisorId: base.emisorId }).exec();
+    // emisorId como ObjectId, igual que lo guarda `create` (ver HabilitacionFacturaService.filtroSet).
+    let fila = await this.model.findOne({ emisorId: new Types.ObjectId(base.emisorId) }).exec();
     if (!fila) {
       if (!enviar) {
         return { estado: 'sin_iniciar', aprobada: false, mensaje: 'El set de pruebas de nómina aún no se inició.', documentos: [] };
@@ -175,8 +176,14 @@ export class HabilitacionNominaService {
         });
       } catch (err) {
         if ((err as { code?: number })?.code !== 11000) throw err;
-        fila = await this.model.findOne({ emisorId: base.emisorId }).exec();
-        if (!fila) throw err;
+        fila = await this.model.findOne({ emisorId: new Types.ObjectId(base.emisorId) }).exec();
+        if (!fila) {
+          // El índice único dice que el set existe pero no se pudo leer: no se crea otro.
+          this.logger.error(`Set de nómina del emisor ${base.emisorId}: el índice único lo ve pero findOne no lo devuelve.`);
+          throw new ConflictException(
+            'Ya hay un set de pruebas de nómina guardado para este emisor pero no se pudo leer. Avisa al soporte; no lo reenvíes.',
+          );
+        }
       }
     }
     const bloqueo = randomUUID();
