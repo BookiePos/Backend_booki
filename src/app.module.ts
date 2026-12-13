@@ -7,6 +7,7 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import type { Connection } from 'mongoose';
 import { TenancyModule } from './shared/tenancy/tenancy.module';
+import { PostgresModule } from './shared/db/postgres.module';
 import { MongoThrottlerStorage } from './shared/throttle/mongo-throttler.storage';
 import { sinLimitesParaE2e } from './shared/throttle/sin-limites-e2e';
 import type { ColeccionVentanas } from './shared/throttle/contador-ventana';
@@ -138,6 +139,9 @@ function adjuntarPoolAVercel(connection: Connection, logger: Logger): void {
     }),
     // Infraestructura multi-empresa (registry + middleware de contexto).
     TenancyModule,
+    // Postgres (Supabase) en paralelo a Mongo durante la migración. Sin
+    // DATABASE_URL no crea cliente y la app sigue igual que antes.
+    PostgresModule,
     ControlModule,
     HealthModule,
     CoreAuthModule,
