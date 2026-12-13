@@ -8,6 +8,13 @@
       "when": 1797188017877,
       "tag": "0000_base_tenancy",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797188489050,
+      "tag": "0001_rol_app_con_set",
+      "breakpoints": true
     }
   ]
 }
