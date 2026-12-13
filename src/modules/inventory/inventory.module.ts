@@ -72,6 +72,7 @@ import { TransaccionInventarioMongo } from './infrastructure/mongo/transaccion-i
     { provide: FUSION_PRODUCTOS_REPOSITORY, useClass: FusionProductosMongoRepository },
     { provide: TRANSACCION_INVENTARIO, useClass: TransaccionInventarioMongo },
   ],
-  exports: [ProductsService, StockService],
+  // PRODUCTO_REPOSITORY: lo lee finanzas (costo estándar) sin tocar el modelo.
+  exports: [ProductsService, StockService, PRODUCTO_REPOSITORY],
 })
 export class InventoryModule {}

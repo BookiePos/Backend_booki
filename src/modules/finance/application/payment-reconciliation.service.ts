@@ -1,8 +1,8 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+import { SedesService } from '../../sedes/application/sedes.service';
 import { BusinessService } from '../../control/application/business.service';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
@@ -10,10 +10,11 @@ import { LedgerPostingService } from '../../core-ledger/application/ledger-posti
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 import { ivaDescontablePorSede } from '../../core-tax/application/perfil-fiscal';
 import { TreasuryPostingService } from '../treasury/treasury-posting.service';
+import { RegistroDuplicadoError, type ConciliacionPagoData } from '../domain/finanzas';
 import {
-  PaymentSettlement,
-  PaymentSettlementDocument,
-} from '../infrastructure/schemas/payment-settlement.schema';
+  CONCILIACION_PAGO_REPOSITORY,
+  type ConciliacionPagoRepository,
+} from '../domain/repositories/conciliacion-pago.repository';
 import {
   ExpectedRow,
   ParsedStatement,
@@ -61,9 +62,9 @@ export class PaymentReconciliationService {
 
   constructor(
     @InjectModel(Sale.name) private readonly sales: Model<SaleDocument>,
-    @InjectModel(PaymentSettlement.name)
-    private readonly settlements: Model<PaymentSettlementDocument>,
-    @InjectModel(Sede.name) private readonly sedeModel: Model<SedeDocument>,
+    @Inject(CONCILIACION_PAGO_REPOSITORY)
+    private readonly settlements: ConciliacionPagoRepository,
+    private readonly sedes: SedesService,
     private readonly ledgerPosting: LedgerPostingService,
     private readonly treasury: TreasuryPostingService,
     private readonly businesses: BusinessService,
@@ -106,9 +107,9 @@ export class PaymentReconciliationService {
     );
   }
 
-  private view(d: PaymentSettlementDocument): SettlementView {
+  private view(d: ConciliacionPagoData): SettlementView {
     return {
-      id: d._id.toString(),
+      id: d.id,
       statementAmount: d.statementAmount,
       commission: d.commission,
       commissionIva: d.commissionIva,
@@ -126,9 +127,7 @@ export class PaymentReconciliationService {
   async list(user: JwtUser, query: { sedeId: string; from: string; to: string }) {
     assertSedeAccess(user, query.sedeId);
     const expected = await this.expected(query.sedeId, query.from, query.to);
-    const done = await this.settlements
-      .find({ sedeId: new Types.ObjectId(query.sedeId), date: { $gte: query.from, $lte: query.to } })
-      .exec();
+    const done = await this.settlements.listarDelRango(query.sedeId, query.from, query.to);
     const byId = new Map(done.map((d) => [`${d.date}|${d.key}`, d]));
     const rows: ReconciliationRow[] = expected.map((e) => {
       const d = byId.get(`${e.date}|${e.key}`);
@@ -181,11 +180,7 @@ export class PaymentReconciliationService {
     const last = dates[dates.length - 1]!;
     const expected = await this.expected(dto.sedeId, first, last);
     const exp = new Map(expected.map((e) => [`${e.date}|${e.key}`, e]));
-    const done = await this.settlements
-      .find({ sedeId: new Types.ObjectId(dto.sedeId), date: { $gte: first, $lte: last } })
-      .select('date key')
-      .lean()
-      .exec();
+    const done = await this.settlements.listarClaves(dto.sedeId, first, last);
     const existing = new Set(done.map((d) => `${d.date}|${d.key}`));
     const rows = parsed.rows.map((r) => {
       const key = reconKey(r.channel, r.franchise);
@@ -211,7 +206,7 @@ export class PaymentReconciliationService {
     const expected = await this.expected(dto.sedeId, dates[0]!, dates[dates.length - 1]!);
     const exp = new Map(expected.map((e) => [`${e.date}|${e.key}`, e]));
     const descuentaIva = (
-      await ivaDescontablePorSede({ sedes: this.sedeModel, businesses: this.businesses })
+      await ivaDescontablePorSede({ sedes: await this.sedes.list(), businesses: this.businesses })
     )(dto.sedeId);
 
     const created: SettlementView[] = [];
@@ -234,10 +229,10 @@ export class PaymentReconciliationService {
         reteIva: cop(item.reteIva ?? 0),
       };
       const difference = settlementDifference(figures);
-      let doc: PaymentSettlementDocument;
+      let doc: ConciliacionPagoData;
       try {
-        doc = await this.settlements.create({
-          sedeId: new Types.ObjectId(dto.sedeId),
+        doc = await this.settlements.crear({
+          sedeId: dto.sedeId,
           date: item.date,
           channel: item.channel,
           franchise,
@@ -251,14 +246,14 @@ export class PaymentReconciliationService {
           createdByEmail: user.email,
         });
       } catch (err) {
-        if ((err as { code?: number }).code === 11000) {
+        if (err instanceof RegistroDuplicadoError) {
           skipped.push({ date: item.date, key, reason: 'Ya estaba conciliado' });
           continue;
         }
         throw err;
       }
       const label = `${RECON_CHANNEL_LABEL[item.channel]}${franchise ? ` ${franchise}` : ''} ${item.date}`;
-      const id = doc._id.toString();
+      const id = doc.id;
       const asentado = await this.ledgerPosting.postPaymentSettlement({
         settlementId: id,
         label,
@@ -278,7 +273,7 @@ export class PaymentReconciliationService {
         this.logger.error(
           `CONCILIAR: se revierte la conciliación ${id} (${label}): no se pudo postear el asiento`,
         );
-        await this.settlements.deleteOne({ _id: doc._id }).exec();
+        await this.settlements.eliminar(doc.id);
         skipped.push({
           date: item.date,
           key,
@@ -312,13 +307,12 @@ export class PaymentReconciliationService {
 
   /** Deshace una conciliación: contra-asiento y movimiento de tesorería. */
   async remove(user: JwtUser, id: string): Promise<{ deleted: boolean }> {
-    if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Conciliación no encontrada');
-    const doc = await this.settlements.findById(id).exec();
+    const doc = await this.settlements.buscarPorId(id);
     if (!doc) throw new NotFoundException('Conciliación no encontrada');
-    assertSedeAccess(user, doc.sedeId.toString());
+    assertSedeAccess(user, doc.sedeId);
     await this.ledgerPosting.reversePaymentSettlement(id, user.email);
     await this.treasury.reverse('payment_settlement', id);
-    await this.settlements.deleteOne({ _id: doc._id }).exec();
+    await this.settlements.eliminar(doc.id);
     return { deleted: true };
   }
 }

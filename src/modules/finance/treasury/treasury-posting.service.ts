@@ -1,14 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { RegistroDuplicadoError, type CuentaTesoreriaData } from '../domain/finanzas';
 import {
-  FinanceAccount,
-  FinanceAccountDocument,
-} from '../infrastructure/schemas/finance-account.schema';
+  CUENTA_TESORERIA_REPOSITORY,
+  type CuentaTesoreriaRepository,
+} from '../domain/repositories/cuenta-tesoreria.repository';
 import {
-  FinanceMovement,
-  FinanceMovementDocument,
-} from '../infrastructure/schemas/finance-movement.schema';
+  MOVIMIENTO_TESORERIA_REPOSITORY,
+  type MovimientoTesoreriaRepository,
+} from '../domain/repositories/movimiento-tesoreria.repository';
 import {
   AccountAutoKey,
   FinancePaymentMethod,
@@ -47,10 +46,10 @@ export class TreasuryPostingService {
   private readonly logger = new Logger(TreasuryPostingService.name);
 
   constructor(
-    @InjectModel(FinanceAccount.name)
-    private readonly accounts: Model<FinanceAccountDocument>,
-    @InjectModel(FinanceMovement.name)
-    private readonly movements: Model<FinanceMovementDocument>,
+    @Inject(CUENTA_TESORERIA_REPOSITORY)
+    private readonly accounts: CuentaTesoreriaRepository,
+    @Inject(MOVIMIENTO_TESORERIA_REPOSITORY)
+    private readonly movements: MovimientoTesoreriaRepository,
   ) {}
 
   /**
@@ -61,17 +60,15 @@ export class TreasuryPostingService {
     method: FinancePaymentMethod,
     sedeId?: string | null,
     channel?: string,
-  ): Promise<FinanceAccountDocument | null> {
+  ): Promise<CuentaTesoreriaData | null> {
     // Primero la cuenta mapeada al canal (Nequi, Daviplata, QR, datáfono) y,
     // si el negocio no la configuró, la del medio de siempre.
     const keys = (channel ? [channel, method] : [method]) as AccountAutoKey[];
     for (const key of keys) {
-      const accts = await this.accounts
-        .find({ active: true, autoMethods: key })
-        .exec();
+      const accts = await this.accounts.listarActivasPorLlave(key);
       if (accts.length === 0) continue;
       if (sedeId) {
-        const own = accts.find((a) => a.sedeId?.toString() === sedeId);
+        const own = accts.find((a) => a.sedeId === sedeId);
         if (own) return own;
       }
       const shared = accts.find((a) => !a.sedeId);
@@ -90,13 +87,13 @@ export class TreasuryPostingService {
     try {
       const acc = await this.accountForMethod(p.method, p.sedeId ?? null, p.channel);
       if (!acc) return;
-      await this.movements.create({
-        accountId: acc._id,
-        sedeId: acc.sedeId ?? (p.sedeId ? new Types.ObjectId(p.sedeId) : null),
+      await this.movements.crear({
+        accountId: acc.id,
+        sedeId: acc.sedeId ?? (p.sedeId || null),
         date: p.date,
         direction: p.direction,
         amount,
-        categoryId: p.categoryId ? new Types.ObjectId(p.categoryId) : undefined,
+        categoryId: p.categoryId || undefined,
         concept: p.concept,
         reconciled: false,
         sourceType: p.sourceType,
@@ -105,7 +102,7 @@ export class TreasuryPostingService {
         createdByEmail: 'sistema',
       });
     } catch (err) {
-      if (isDuplicateKeyError(err)) return; // ya posteado (idempotente)
+      if (err instanceof RegistroDuplicadoError) return; // ya posteado (idempotente)
       this.logger.warn(
         `No se pudo auto-postear a tesorería (${p.sourceType}:${p.sourceId}): ${
           err instanceof Error ? err.message : String(err)
@@ -125,18 +122,9 @@ export class TreasuryPostingService {
     const ids = typeof sourceId === 'string' ? [sourceId] : [...sourceId];
     try {
       // Una venta con canales (ítem 6.4) deja movimientos `<ventaId>:<canal>...`.
-      const sourceFilter =
-        sourceType === 'sale'
-          ? {
-              $or: [
-                { sourceId: { $in: ids } },
-                { sourceId: { $regex: `^(${ids.map(escapeRegex).join('|')}):` } },
-              ],
-            }
-          : { sourceId: { $in: ids } };
-      await this.movements
-        .deleteMany({ sourceType, ...sourceFilter, auto: true })
-        .exec();
+      await this.movements.eliminarAutomaticos(sourceType, ids, {
+        conDerivados: sourceType === 'sale',
+      });
     } catch (err) {
       // Best-effort como el resto del servicio, pero el movimiento queda vivo
       // para una operación anulada: ERROR con el origen para conciliarlo.
@@ -147,17 +135,4 @@ export class TreasuryPostingService {
       );
     }
   }
-}
-
-/** ¿El error es un duplicado por índice único de Mongo (E11000)? */
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === 11000
-  );
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

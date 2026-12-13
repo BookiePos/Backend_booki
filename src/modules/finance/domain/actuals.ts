@@ -1,7 +1,7 @@
 import { Model, Types } from 'mongoose';
 import { SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
 import { PayrollRunDocument } from '../../payroll/infrastructure/schemas/payroll-run.schema';
-import { FinanceExpenseDocument } from '../infrastructure/schemas/finance-expense.schema';
+import type { GastoRepository } from './repositories/gasto.repository';
 import { CategoryKind } from './finance.constants';
 import { cop, sumBy } from './money.util';
 
@@ -32,7 +32,8 @@ export interface DateRange {
 export interface ActualsModels {
   sales: Model<SaleDocument>;
   runs: Model<PayrollRunDocument>;
-  expenses: Model<FinanceExpenseDocument>;
+  /** Gastos: ya no son un modelo de Mongoose sino un repositorio. */
+  gastos: Pick<GastoRepository, 'listarParaResultados'>;
   /**
    * Si la sede descuenta el IVA de sus gastos (arts. 437 y 488 ET). Lo resuelve
    * `ivaDescontablePorSede` (core-tax) con el mismo perfil que la venta.
@@ -73,6 +74,11 @@ function endExclusive(dateStr: string): Date {
 function sedeMatch(sedeIds: string[] | null): Record<string, unknown> {
   if (!sedeIds || sedeIds.length === 0) return {};
   return { sedeId: { $in: sedeIds.map((id) => new Types.ObjectId(id)) } };
+}
+
+/** Sin sedes (o lista vacía) no se filtra: el mismo criterio de `sedeMatch`. */
+function sedeIdsONulo(sedeIds: string[] | null): string[] | null {
+  return !sedeIds || sedeIds.length === 0 ? null : sedeIds;
 }
 
 /** ¿El período YYYY-MM de una corrida cae dentro del rango YYYY-MM-DD? */
@@ -186,15 +192,12 @@ async function expenseActual(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<number> {
-  const filter: Record<string, unknown> = {
-    date: { $gte: range.from, $lte: range.to },
-    ...sedeMatch(sedeIds),
-  };
-  if (categoryId) filter.categoryId = new Types.ObjectId(categoryId);
-  const expenses = await models.expenses
-    .find(filter)
-    .select('amount taxAmount sedeId')
-    .exec();
+  const expenses = await models.gastos.listarParaResultados({
+    desde: range.from,
+    hasta: range.to,
+    sedeIds: sedeIdsONulo(sedeIds),
+    categoriaId: categoryId ?? undefined,
+  });
   return sumBy(expenses, (e) => costoDelGasto(models.admiteIvaDescontable, e));
 }
 
@@ -275,10 +278,11 @@ export async function ivaDescontableDeGastos(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<number> {
-  const expenses = await models.expenses
-    .find({ date: { $gte: range.from, $lte: range.to }, ...sedeMatch(sedeIds) })
-    .select('taxAmount sedeId')
-    .exec();
+  const expenses = await models.gastos.listarParaResultados({
+    desde: range.from,
+    hasta: range.to,
+    sedeIds: sedeIdsONulo(sedeIds),
+  });
   return sumBy(
     expenses.filter((e) => models.admiteIvaDescontable(e.sedeId?.toString())),
     (e) => e.taxAmount || 0,

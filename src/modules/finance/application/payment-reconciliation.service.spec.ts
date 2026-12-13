@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PaymentReconciliationService } from './payment-reconciliation.service';
+import { RegistroDuplicadoError } from '../domain/finanzas';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -71,34 +72,26 @@ describe('PaymentReconciliationService', () => {
         select: () => ({ lean: () => ({ exec: () => Promise.resolve(ventas) }) }),
       })),
     };
+    // Conciliaciones con el índice único (sede, día, canal) del repositorio de Mongo.
     const settlements = {
-      find: vi.fn(() => {
-        const r: any = Promise.resolve(guardadas);
-        const chain: any = { exec: () => r, select: () => chain, lean: () => chain };
-        return chain;
-      }),
-      create: vi.fn((d: any) => {
+      listarDelRango: vi.fn(async () => guardadas),
+      listarClaves: vi.fn(async () => guardadas.map((g) => ({ date: g.date, key: g.key }))),
+      crear: vi.fn(async (d: any) => {
         if (guardadas.some((g) => g.date === d.date && g.key === d.key)) {
-          return Promise.reject({ code: 11000 });
+          throw new RegistroDuplicadoError();
         }
-        const doc = { ...d, _id: new Types.ObjectId() };
+        const id = new Types.ObjectId().toString();
+        const doc = { ...d, id, _id: id };
         guardadas.push(doc);
-        return Promise.resolve(doc);
+        return doc;
       }),
-      findById: vi.fn((id: string) => ({
-        exec: () => Promise.resolve(guardadas.find((g) => g._id.toString() === id) ?? null),
-      })),
-      deleteOne: vi.fn(({ _id }: any) => ({
-        exec: () => {
-          guardadas = guardadas.filter((g) => g._id !== _id);
-          return Promise.resolve({});
-        },
-      })),
+      buscarPorId: vi.fn(async (id: string) => guardadas.find((g) => g.id === id) ?? null),
+      eliminar: vi.fn(async (id: string) => {
+        guardadas = guardadas.filter((g) => g.id !== id);
+      }),
     };
     // Sede responsable de IVA: descuenta el IVA de la comisión.
-    const sedes = {
-      find: vi.fn(() => ({ select: () => ({ exec: () => Promise.resolve([]) }) })),
-    };
+    const sedes = { list: vi.fn(async () => []) };
     service = new PaymentReconciliationService(
       salesModel as never,
       settlements as never,

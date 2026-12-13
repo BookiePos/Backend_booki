@@ -27,7 +27,7 @@ describe('TreasuryPostingService.reverse · fallo', () => {
   it('no lanza, pero deja un log de error con el origen para conciliar', async () => {
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const movements = {
-      deleteMany: vi.fn(() => ({ exec: () => Promise.reject(new Error('timeout')) })),
+      eliminarAutomaticos: vi.fn(() => Promise.reject(new Error('timeout'))),
     };
     const service = new TreasuryPostingService({} as never, movements as never);
 

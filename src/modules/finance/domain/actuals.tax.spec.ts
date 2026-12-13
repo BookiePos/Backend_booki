@@ -48,7 +48,7 @@ describe('actuals · IVA e INC de las ventas por separado', () => {
     return {
       sales: { find: vi.fn(() => q(sales)) },
       runs: { find: vi.fn(() => q([])) },
-      expenses: { find: vi.fn(() => q(expenses)) },
+      gastos: { listarParaResultados: vi.fn(async () => expenses) },
       admiteIvaDescontable,
       ivaDescontableDeCompras: vi.fn(() => Promise.resolve(ivaCompras)),
     } as never;

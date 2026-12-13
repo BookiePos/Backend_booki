@@ -13,7 +13,14 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
   };
 });
 
-import { FinanceService } from './finance.service';
+import {
+  armarFinanceService,
+  categoriaDePrueba,
+  categoriasEnMemoria,
+  gastosEnMemoria,
+  sedeFiscal,
+  sedesParaFinanzas,
+} from '../testing/finanzas-en-memoria.test';
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { LedgerService, type PostEntryInput } from '../../core-ledger/application/ledger.service';
 import { ACC } from '../../core-ledger/domain/ledger.constants';
@@ -33,18 +40,15 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
  *
  * Se usa el posteo real sobre un libro en memoria, y el P&L real sobre ese
  * mismo libro: si coinciden aquí, coinciden en la vida real.
- *
- * Constructor (orden): categories, expenses, payables, recurring, receivables,
- * accounts, movements, budgets, sales, products, runs, caja, customers,
- * ledgerPosting, treasuryPosting, params, sedes, businesses, ledger.
  */
 describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () => {
-  const SEDE = new Types.ObjectId();
+  const SEDE = new Types.ObjectId().toString();
+  const CAT = new Types.ObjectId().toString();
   const user = {
     userId: 'u1',
     email: 'duena@bookipos.local',
     role: 'owner',
-    sedeIds: [SEDE.toString()],
+    sedeIds: [SEDE],
     permissions: [],
   } as unknown as JwtUser;
 
@@ -81,36 +85,18 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
     };
     const ledger = new LedgerService({} as never, entries as never);
 
-    const gastos: any[] = [];
-    const expenses = {
-      create: vi.fn((doc: any) => {
-        const saved = { ...doc, _id: new Types.ObjectId() };
-        gastos.push(saved);
-        return Promise.resolve(saved);
-      }),
-      find: vi.fn(() => q(gastos)),
-    };
-    const categories = {
-      findById: vi.fn(() =>
-        q({ _id: new Types.ObjectId(), name: 'Servicios', kind: 'expense' }),
-      ),
-    };
-    const sede = { _id: SEDE, responsabilidadFiscal };
-    const sedes = {
-      find: vi.fn(() => q([sede])),
-      findById: vi.fn(() => q(sede)),
-    };
-    const args: unknown[] = Array.from({ length: 19 }, () => ({}));
-    args[0] = categories;
-    args[1] = expenses;
-    args[8] = { find: vi.fn(() => q([])) }; // ventas
-    args[10] = { find: vi.fn(() => q([])) }; // nómina
-    args[13] = posting;
-    args[14] = { post: vi.fn(), reverse: vi.fn() };
-    args[16] = sedes;
-    args[17] = { findById: async () => null };
-    args[18] = ledger;
-    const service = new (FinanceService as any)(...args) as FinanceService;
+    const expenses = gastosEnMemoria();
+    const categories = categoriasEnMemoria(() => [categoriaDePrueba({ id: CAT, name: 'Servicios', kind: 'expense' })]);
+    const service = armarFinanceService({
+      categories,
+      expenses,
+      sales: { find: vi.fn(() => q([])) },
+      runs: { find: vi.fn(() => q([])) },
+      ledgerPosting: posting,
+      treasuryPosting: { post: vi.fn(), reverse: vi.fn() },
+      sedes: sedesParaFinanzas([sedeFiscal(SEDE, { responsabilidadFiscal: responsabilidadFiscal as never })]),
+      ledger,
+    });
     const run = <T>(fn: () => Promise<T>) =>
       TenantContext.run({ businessId: 'b1', dbName: 'biz_b1', tipoNegocio }, fn);
     const debito = (code: string) =>
@@ -122,8 +108,8 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
   }
 
   const gasto = {
-    sedeId: SEDE.toString(),
-    categoryId: new Types.ObjectId().toString(),
+    sedeId: SEDE,
+    categoryId: CAT,
     concept: 'Mantenimiento',
     amount: 100_000,
     taxAmount: 19_000,
@@ -134,7 +120,7 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
 
   const pl = (ctx: ReturnType<typeof build>) =>
     ctx.run(() =>
-      ctx.service.profitAndLoss(user, '2026-10-01', '2026-10-31', SEDE.toString()),
+      ctx.service.profitAndLoss(user, '2026-10-01', '2026-10-31', SEDE),
     );
 
   it('responsable de IVA: el gasto va a la base y el IVA a la 2408, en el libro y en el P&L', async () => {
@@ -177,7 +163,7 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
     await ctx.posting.postPurchaseReceipt({
       receiptId: 'r1',
       date: '2026-10-12',
-      sedeId: SEDE.toString(),
+      sedeId: SEDE,
       amount: 1_000_000,
       ivaDescontable: 190_000,
       onCredit: true,
@@ -196,7 +182,7 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
     await ctx.posting.postPurchaseReceipt({
       receiptId: 'r1',
       date: '2026-10-12',
-      sedeId: SEDE.toString(),
+      sedeId: SEDE,
       amount: 1_000_000,
       ivaDescontable: 190_000,
       onCredit: true,
