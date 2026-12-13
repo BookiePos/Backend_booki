@@ -66,7 +66,7 @@ describe('DirectoDian', () => {
       expect(d.urlServicio).toBe(URL_DIAN_POR_AMBIENTE[amb]);
       await d.consultar({ cufe: 'c' });
       expect(f.llamadas[0]!.url).toBe(URL_DIAN_POR_AMBIENTE[amb]);
-      expect(f.llamadas[0]!.init.body).toContain(`<wsa:To wsu:Id=`);
+      expect(f.llamadas[0]!.init.body).toMatch(/<wsa:To [^>]*wsu:Id="id-to-/);
       expect(f.llamadas[0]!.init.body).toContain(`>${URL_DIAN_POR_AMBIENTE[amb]}</wsa:To>`);
     }
     expect(() => directo(falso(200, '').transporte, { tipoAmbiente: '3' as never })).toThrow(/Ambiente/);

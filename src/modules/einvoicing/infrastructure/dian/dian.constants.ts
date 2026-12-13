@@ -49,13 +49,13 @@ export const ALG_RSA_SHA256 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256
 export const ALG_SHA256 = 'http://www.w3.org/2001/04/xmlenc#sha256';
 
 /**
- * Partes del encabezado que se firman: `To`, `Action` y `Timestamp` (el sello
- * firmado impide reusar un mensaje capturado fuera de su ventana). La práctica
- * conocida de las librerías que hablan con la DIAN firma solo `wsa:To`; si WCF
- * rechaza alguna referencia en habilitación, se ajusta aquí. POR CONFIRMAR.
+ * Partes del encabezado que se firman: solo `wsa:To`, como el cliente de AlíaCorp que sí pasa contra la DIAN
+ * (`apps/erp/lib/dian/ws-dian.ts`). Con `To`, `Action` y `Timestamp` el WCF de habilitación respondió
+ * «An error occurred when verifying security for the message» (Crunchy Munch, 2026-12-13). Firmar más
+ * partes queda disponible por `partes` para pruebas, no como valor por defecto.
  */
-export const PARTES_FIRMADAS = ['To', 'Action', 'Timestamp'] as const;
-export type ParteFirmada = (typeof PARTES_FIRMADAS)[number];
+export const PARTES_FIRMADAS = ['To'] as const satisfies readonly ('To' | 'Action' | 'Timestamp')[];
+export type ParteFirmada = 'To' | 'Action' | 'Timestamp';
 
 /** Vida del `wsu:Timestamp` (Created → Expires). */
 export const VIDA_TIMESTAMP_MS = 60_000;
@@ -92,3 +92,10 @@ export const PATRON_NO_ENCONTRADO = /no (fue )?encontrad[oa]|no existe|not found
 
 /** OperationCode de GetNumberingRange cuando la consulta salió bien. */
 export const OPERACION_RANGOS_OK = '100';
+
+/**
+ * `InclusiveNamespaces PrefixList` de la firma WS-Security. Sin ellos el WCF de la DIAN canonicaliza
+ * distinto, el digest no cuadra y rechaza el sobre (comprobado en AlíaCorp contra la DIAN real).
+ */
+export const PREFIJOS_C14N_SIGNEDINFO = ['wsa', 'soap', 'wcf'] as const;
+export const PREFIJOS_C14N_REFERENCIA = ['soap', 'wcf'] as const;
