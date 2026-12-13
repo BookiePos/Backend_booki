@@ -72,6 +72,7 @@ import { TransaccionInventarioMongo } from './infrastructure/mongo/transaccion-i
     { provide: FUSION_PRODUCTOS_REPOSITORY, useClass: FusionProductosMongoRepository },
     { provide: TRANSACCION_INVENTARIO, useClass: TransaccionInventarioMongo },
   ],
-  exports: [ProductsService, StockService],
+  // La existencia por sede la lee `sales` para saber qué se puede vender.
+  exports: [ProductsService, StockService, EXISTENCIA_REPOSITORY],
 })
 export class InventoryModule {}

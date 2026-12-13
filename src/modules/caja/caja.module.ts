@@ -39,6 +39,7 @@ import { VentasDelTurnoMongoRepository } from './infrastructure/mongo/ventas-del
     { provide: MOVIMIENTO_CAJA_REPOSITORY, useClass: MovimientoCajaMongoRepository },
     { provide: VENTAS_DEL_TURNO_REPOSITORY, useClass: VentasDelTurnoMongoRepository },
   ],
-  exports: [CajaService],
+  // Los repositorios de turnos y movimientos los usa `sales` (cobrar, anular, modo sin conexión).
+  exports: [CajaService, SESION_CAJA_REPOSITORY, MOVIMIENTO_CAJA_REPOSITORY],
 })
 export class CajaModule {}
