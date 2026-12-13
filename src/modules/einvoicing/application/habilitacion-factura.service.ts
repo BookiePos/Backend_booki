@@ -159,7 +159,7 @@ export class HabilitacionFacturaService {
     const emisor = await this.emisores.obtenerPorSede(sedeId);
     if (!emisor) return sinIniciar('La sede aún no tiene emisor fiscal.');
     const emisorId = emisor.id as string;
-    const fila = await this.model.findOne({ emisorId, clase }).exec();
+    const fila = await this.model.findOne(this.filtroSet(emisorId, clase)).exec();
     if (!fila) return sinIniciar('El set de pruebas aún no se inició.');
     // Solo presencia y el valor del TestSetId (no es secreto): no descifra nada.
     const { testSetId } = await this.emisores.estadoFactura(emisorId);
@@ -209,7 +209,7 @@ export class HabilitacionFacturaService {
         'La habilitación solo se confirma en el ambiente de habilitación (2); el emisor está en producción.',
       );
     }
-    const fila = await this.model.findOne({ emisorId, clase }).exec();
+    const fila = await this.model.findOne(this.filtroSet(emisorId, clase)).exec();
     if (!fila) throw new ConflictException('El set de pruebas aún no se inició: no hay nada que confirmar.');
     const bloqueo = randomUUID();
     const tomado = await this.model
@@ -290,6 +290,17 @@ export class HabilitacionFacturaService {
 
   // ── Núcleo ────────────────────────────────────────────────────────────────
 
+  /**
+   * Filtro del set de un emisor. El `emisorId` va como ObjectId, igual que lo guarda `create`.
+   *
+   * Por qué explícito: en producción (2026-12-13, Crunchy Munch) el `findOne` con el id en
+   * string no encontró un set que sí existía; `create` chocaba con el índice único y la
+   * pantalla mostraba el set como «sin iniciar». Con el tipo exacto no depende del casteo.
+   */
+  private filtroSet(emisorId: string, clase: ClaseSet): { emisorId: Types.ObjectId; clase: ClaseSet } {
+    return { emisorId: new Types.ObjectId(emisorId), clase };
+  }
+
   private nombre(clase: ClaseSet): string {
     return clase === 'pos' ? 'pos' : 'factura';
   }
@@ -302,7 +313,7 @@ export class HabilitacionFacturaService {
     hasta?: number,
   ): Promise<VistaHabilitacionFactura> {
     const base = await this.preparar(sedeId, clase);
-    let fila = await this.model.findOne({ emisorId: base.emisorId, clase }).exec();
+    let fila = await this.model.findOne(this.filtroSet(base.emisorId, clase)).exec();
     if (!fila) {
       if (!enviar) {
         return {
@@ -325,8 +336,17 @@ export class HabilitacionFacturaService {
         });
       } catch (err) {
         if ((err as { code?: number })?.code !== 11000) throw err;
-        fila = await this.model.findOne({ emisorId: base.emisorId, clase }).exec();
-        if (!fila) throw err;
+        fila = await this.model.findOne(this.filtroSet(base.emisorId, clase)).exec();
+        if (!fila) {
+          // El índice único dice que el set existe pero no se pudo leer: no se crea otro (duplicaría
+          // envíos a la DIAN). Se deja rastro y se responde 409 claro en vez de un 500 mudo.
+          this.logger.error(
+            `Set de ${this.nombre(clase)} del emisor ${base.emisorId}: el índice único lo ve pero findOne no lo devuelve.`,
+          );
+          throw new ConflictException(
+            'Ya hay un set de pruebas guardado para este emisor pero no se pudo leer. Avisa al soporte; no lo reenvíes.',
+          );
+        }
       }
     }
     const bloqueo = randomUUID();

@@ -38,6 +38,12 @@ const EMISOR = {
 const EXIGIDAS = SET_FACTURA_EXIGIDO.fv;
 const OK = { ok: true, isValid: true, origen: 'dian', codigo: '00', mensajes: [] };
 
+const mismoSet = (fila: any, filtro: any): boolean =>
+  filtro.emisorId instanceof Types.ObjectId &&
+  fila.emisorId instanceof Types.ObjectId &&
+  fila.emisorId.equals(filtro.emisorId) &&
+  (filtro.clase === undefined || fila.clase === filtro.clase);
+
 function armar(
   opts: {
     ambiente?: string;
@@ -53,8 +59,16 @@ function armar(
   const copia = <T>(v: T): T => JSON.parse(JSON.stringify(v));
   const modelo = {
     find: () => ({ sort: () => ({ exec: async () => filas.map((f) => ({ ...f, conjunto: copia(f.conjunto) })) }) }),
-    findOne: () => ({ exec: async () => (filas[0] ? { ...filas[0], conjunto: copia(filas[0].conjunto) } : null) }),
+    // Como Mongo: un ObjectId guardado solo empata con un ObjectId en el filtro (sin casteo de
+    // Mongoose), y el índice único (emisorId, clase) rechaza el segundo set con E11000.
+    findOne: (filtro: any) => ({
+      exec: async () => {
+        const f = filas.find((x) => mismoSet(x, filtro));
+        return f ? { ...f, conjunto: copia(f.conjunto) } : null;
+      },
+    }),
     create: async (d: any) => {
+      if (filas.some((x) => mismoSet(x, d))) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
       const f = { _id: new Types.ObjectId(), ...d };
       filas.push(f);
       return { ...f };
@@ -353,6 +367,36 @@ describe('HabilitacionFacturaService', () => {
       expect(c.revisados).toBe(1);
       expect(c.omitidos + c.errores).toBe(1);
       expect(otro.marcados).toHaveLength(0);
+    });
+  });
+
+  describe('set ya guardado (caso Crunchy Munch 2026-12-13)', () => {
+    it('al volver a la pantalla se ve el set enviado, no «sin iniciar»', async () => {
+      const { s } = armar();
+      await dentro(() => s.iniciar(SEDE, owner));
+      const v = await dentro(() => s.estado(SEDE, owner));
+      expect(v.estado).not.toBe('sin_iniciar');
+      expect(v.documentos.filter((d) => d.tipo === 'fv').every((d) => d.estado === 'enviado')).toBe(true);
+    });
+
+    it('reenviar continúa el MISMO set: no choca con el índice único ni reenvía lo ya enviado', async () => {
+      const { s, filas, envios } = armar();
+      await dentro(() => s.iniciar(SEDE, owner));
+      const enviadas = envios.map((e) => e.fullNumber);
+      envios.length = 0;
+      await expect(dentro(() => s.iniciar(SEDE, owner))).resolves.toBeDefined();
+      expect(filas).toHaveLength(1);
+      for (const e of envios) expect(enviadas).not.toContain(e.fullNumber);
+    });
+
+    it('si el índice ve el set pero no se puede leer, responde 409 claro y no crea otro', async () => {
+      const { s, filas, envios } = armar();
+      await dentro(() => s.iniciar(SEDE, owner));
+      envios.length = 0;
+      (s as any).model.findOne = () => ({ exec: async () => null });
+      await expect(dentro(() => s.iniciar(SEDE, owner))).rejects.toThrow(/no se pudo leer/);
+      expect(filas).toHaveLength(1);
+      expect(envios).toHaveLength(0);
     });
   });
 
