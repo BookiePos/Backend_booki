@@ -1,12 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { dbNameForBusiness } from '../../../shared/tenancy/tenant-context';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   BusinessPlan,
   BusinessStatus,
   BusinessType,
-  CONTROL_CONNECTION,
   TRIAL_DAYS,
 } from '../domain/control.constants';
 import {
@@ -15,10 +11,11 @@ import {
   type BusinessAddOns,
 } from '../domain/plans';
 import { PlanUpgradeRequiredException } from '../domain/plan-upgrade.exception';
+import type { BusinessRecord } from '../domain/business';
 import {
-  Business,
-  BusinessDocument,
-} from '../infrastructure/schemas/business.schema';
+  BUSINESS_REPOSITORY,
+  type BusinessRepository,
+} from '../domain/repositories/business.repository';
 
 export interface CreateBusinessInput {
   name: string;
@@ -36,33 +33,31 @@ export interface CreateBusinessInput {
 @Injectable()
 export class BusinessService {
   constructor(
-    @InjectModel(Business.name, CONTROL_CONNECTION)
-    private readonly businesses: Model<BusinessDocument>,
+    @Inject(BUSINESS_REPOSITORY)
+    private readonly businesses: BusinessRepository,
   ) {}
 
-  async create(input: CreateBusinessInput): Promise<BusinessDocument> {
-    const _id = new Types.ObjectId();
+  /** El repositorio asigna el `id` y deriva de él `dbName` (`biz_<id>`). */
+  async create(input: CreateBusinessInput): Promise<BusinessRecord> {
     const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 86400 * 1000);
     return this.businesses.create({
-      _id,
       name: input.name.trim(),
       nit: input.nit?.trim(),
       plan: input.plan,
       tipoNegocio: input.tipoNegocio,
       status: 'trial',
       trialEndsAt,
-      dbName: dbNameForBusiness(_id.toString()),
       ownerEmail: input.ownerEmail.toLowerCase(),
     });
   }
 
   /** Deshace un alta que no llegó a terminar (compensación del registro). */
   async remove(id: string): Promise<void> {
-    await this.businesses.deleteOne({ _id: id }).exec();
+    await this.businesses.deleteById(id);
   }
 
-  findById(id: string): Promise<BusinessDocument | null> {
-    return this.businesses.findById(id).exec();
+  findById(id: string): Promise<BusinessRecord | null> {
+    return this.businesses.findById(id);
   }
 
   /** Mes actual en formato YYYY-MM (zona Colombia, UTC-5). */
@@ -80,12 +75,7 @@ export class BusinessService {
    */
   async addDocCredits(id: string, docs: number, paymentId: string): Promise<void> {
     if (docs <= 0) return;
-    await this.businesses
-      .updateOne(
-        { _id: id, docCreditPayments: { $ne: paymentId } },
-        { $inc: { docCredits: docs }, $addToSet: { docCreditPayments: paymentId } },
-      )
-      .exec();
+    await this.businesses.addDocCredits(id, docs, paymentId);
   }
 
   /**
@@ -102,30 +92,13 @@ export class BusinessService {
     const base = PLAN_QUOTAS[normalizePlan(plan)].documentsPerMonth;
 
     // Reinicia el contador si cambió el mes (atómico e idempotente).
-    await this.businesses
-      .updateOne(
-        { _id: id, docsPeriod: { $ne: period } },
-        { $set: { docsPeriod: period, docsThisMonth: 0 } },
-      )
-      .exec();
+    await this.businesses.resetDocsPeriodIfChanged(id, period);
 
     // 1) Consumir del cupo mensual del plan.
-    const monthly = await this.businesses
-      .findOneAndUpdate(
-        { _id: id, docsThisMonth: { $lt: base } },
-        { $inc: { docsThisMonth: 1 } },
-      )
-      .exec();
-    if (monthly) return 'monthly';
+    if (await this.businesses.takeMonthlyDocument(id, base)) return 'monthly';
 
     // 2) Mes agotado → consumir un crédito comprado.
-    const credit = await this.businesses
-      .findOneAndUpdate(
-        { _id: id, docCredits: { $gt: 0 } },
-        { $inc: { docCredits: -1, docsThisMonth: 1 } },
-      )
-      .exec();
-    if (credit) return 'credit';
+    if (await this.businesses.takeDocCredit(id)) return 'credit';
 
     throw new PlanUpgradeRequiredException(
       `Alcanzaste el tope de ${base} documentos electrónicos de tu plan este mes. Compra un paquete de documentos o mejora tu plan.`,
@@ -142,34 +115,11 @@ export class BusinessService {
   async refundDocument(id: string, origen: 'monthly' | 'credit'): Promise<void> {
     const period = this.currentDocsPeriod();
     if (origen === 'credit') {
-      await this.businesses
-        .updateOne(
-          { _id: id },
-          [
-            {
-              $set: {
-                docCredits: { $add: ['$docCredits', 1] },
-                docsThisMonth: {
-                  $cond: [
-                    { $eq: ['$docsPeriod', period] },
-                    { $max: [0, { $subtract: ['$docsThisMonth', 1] }] },
-                    '$docsThisMonth',
-                  ],
-                },
-              },
-            },
-          ],
-        )
-        .exec();
+      await this.businesses.refundDocCredit(id, period);
       return;
     }
     // Solo si seguimos en el mismo mes: si el contador ya se reinició, no hay nada que devolver.
-    await this.businesses
-      .updateOne(
-        { _id: id, docsPeriod: period, docsThisMonth: { $gt: 0 } },
-        { $inc: { docsThisMonth: -1 } },
-      )
-      .exec();
+    await this.businesses.refundMonthlyDocument(id, period);
   }
 
   /**
@@ -185,20 +135,9 @@ export class BusinessService {
     const period = this.currentDocsPeriod();
     const base = PLAN_QUOTAS[normalizePlan(plan)].invoiceScansPerMonth;
 
-    await this.businesses
-      .updateOne(
-        { _id: id, scansPeriod: { $ne: period } },
-        { $set: { scansPeriod: period, scansThisMonth: 0 } },
-      )
-      .exec();
+    await this.businesses.resetScansPeriodIfChanged(id, period);
 
-    const consumed = await this.businesses
-      .findOneAndUpdate(
-        { _id: id, scansThisMonth: { $lt: base } },
-        { $inc: { scansThisMonth: 1 } },
-      )
-      .exec();
-    if (consumed) return;
+    if (await this.businesses.takeScan(id, base)) return;
 
     throw new PlanUpgradeRequiredException(
       `Alcanzaste el tope de ${base} facturas por foto de tu plan este mes. Mejora tu plan para leer más.`,
@@ -242,32 +181,22 @@ export class BusinessService {
       addOns?: BusinessAddOns;
       status?: BusinessStatus;
     },
-  ): Promise<BusinessDocument | null> {
-    const set: Record<string, unknown> = {};
-    if (patch.plan !== undefined) set.plan = patch.plan;
-    if (patch.addOns !== undefined) set.addOns = patch.addOns;
-    if (patch.status !== undefined) set.status = patch.status;
-    if (Object.keys(set).length === 0) return this.findById(id);
-    return this.businesses
-      .findByIdAndUpdate(id, { $set: set }, { new: true })
-      .exec();
+  ): Promise<BusinessRecord | null> {
+    return this.businesses.updatePlan(id, patch);
   }
 
   /**
    * Empresas operativas (trial o activas) con su base de datos. Lo usan los
    * procesos programados para iterar tenant por tenant abriendo su contexto.
    */
-  listActive(): Promise<BusinessDocument[]> {
-    return this.businesses
-      .find({ status: { $in: ['trial', 'active'] } })
-      .select('_id dbName tipoNegocio status')
-      .exec();
+  listActive(): Promise<BusinessRecord[]> {
+    return this.businesses.listActive();
   }
 
   /** ¿Ya existe una empresa con este NIT? (unicidad a nivel plataforma). */
   async nitExists(nit: string): Promise<boolean> {
     const clean = nit.trim();
     if (!clean) return false;
-    return (await this.businesses.exists({ nit: clean })) != null;
+    return this.businesses.existsByNit(clean);
   }
 }

@@ -266,7 +266,7 @@ export class CertificadoEmisorService {
       const { procesadas, pendientes, fallidas } = await recorrerEmpresas(
         businesses,
         async (biz) => {
-          const businessId = biz._id.toString();
+          const businessId = biz.id;
           try {
             const r = await TenantContext.run(
               { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },
@@ -283,7 +283,7 @@ export class CertificadoEmisorService {
             throw err;
           }
         },
-        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz._id.toString() },
+        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz.id },
       );
       const cifras = {
         empresas: businesses.length,

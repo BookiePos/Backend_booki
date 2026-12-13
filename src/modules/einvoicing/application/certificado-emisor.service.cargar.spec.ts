@@ -326,7 +326,7 @@ describe('CertificadoEmisorService.marcarAvisos', () => {
 
   it('el barrido recorre las empresas activas y reporta las cifras', async () => {
     const model = { find: vi.fn(() => chain([{ _id: 'a', certVenceAt: new Date(Date.now() + DIA) }])), updateOne: vi.fn(() => chain({})) };
-    const businesses = { listActive: vi.fn(async () => [{ _id: 'b1', dbName: 'biz_b1' }, { _id: 'b2', dbName: 'biz_b2' }]) };
+    const businesses = { listActive: vi.fn(async () => [{ id: 'b1', dbName: 'biz_b1' }, { id: 'b2', dbName: 'biz_b2' }]) };
     const svc = new CertificadoEmisorService(model as never, {} as never, {} as never, {} as never, businesses as never);
     const r = await svc.barrerVencimientos();
     expect(r).toMatchObject({ estado: 'ok', cifras: { empresas: 2, procesadas: 2, porVencer: 2, vencidos: 0 } });

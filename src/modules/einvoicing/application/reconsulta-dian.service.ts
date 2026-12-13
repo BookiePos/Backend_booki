@@ -58,7 +58,7 @@ export class ReconsultaDianService {
       const { procesadas, pendientes, fallidas } = await recorrerEmpresas(
         businesses,
         async (biz) => {
-          const businessId = biz._id.toString();
+          const businessId = biz.id;
           try {
             const r = await TenantContext.run(
               { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },
@@ -91,7 +91,7 @@ export class ReconsultaDianService {
             throw err;
           }
         },
-        { hasta, clave: (biz) => biz._id.toString() },
+        { hasta, clave: (biz) => biz.id },
       );
       const total: CifrasReconsulta = sumarCifras(sumarCifras(facturas, nomina), sets);
       const cifras = {

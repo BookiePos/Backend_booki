@@ -18,7 +18,7 @@ import { HabilitacionNominaService } from './habilitacion-nomina.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { REPOSO_RECONSULTA_MS, cifrasVacias } from '../domain/reconsulta';
 
-const biz = (id: string) => ({ _id: { toString: () => id }, dbName: `biz_${id}`, tipoNegocio: 'retail' });
+const biz = (id: string) => ({ id, dbName: `biz_${id}`, tipoNegocio: 'retail' });
 const cifras = (p: Partial<ReturnType<typeof cifrasVacias>> = {}) => ({ ...cifrasVacias(), ...p });
 
 describe('ReconsultaDianService.barrer', () => {

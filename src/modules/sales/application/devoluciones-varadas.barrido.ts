@@ -58,7 +58,7 @@ export class DevolucionesVaradasBarrido {
       const { procesadas, pendientes, fallidas } = await recorrerEmpresas(
         empresas,
         async (biz) => {
-          const businessId = biz._id.toString();
+          const businessId = biz.id;
           const r = await TenantContext.run(
             { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },
             async () => {
@@ -86,7 +86,7 @@ export class DevolucionesVaradasBarrido {
             );
           }
         },
-        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz._id.toString() },
+        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz.id },
       );
       const cifras = {
         empresas: empresas.length,

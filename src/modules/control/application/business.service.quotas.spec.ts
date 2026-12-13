@@ -1,23 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { BusinessService } from './business.service';
 import { PLAN_QUOTAS } from '../domain/plans';
 import { PlanUpgradeRequiredException } from '../domain/plan-upgrade.exception';
+import type { BusinessRepository } from '../domain/repositories/business.repository';
 
 /**
  * Cupo de documentos electrónicos: cuántas facturas puede emitir una empresa.
@@ -28,48 +13,43 @@ import { PlanUpgradeRequiredException } from '../domain/plan-upgrade.exception';
  * comprados—; al revés, un cliente gastaría paquetes que compró teniendo cupo
  * gratis disponible.
  *
- * Y todo esto lo ejecutan peticiones concurrentes: dos facturas emitidas a la
- * vez no pueden pasar ambas por el último cupo. Por eso el descuento es un
- * `findOneAndUpdate` condicional y no un leer-y-después-escribir.
+ * La atomicidad (el descuento condicionado que impide que dos facturas pasen
+ * por el último cupo) vive en el repositorio y se prueba en
+ * `infrastructure/mongo/business.mongo-repository.spec.ts`. Aquí se prueba la
+ * REGLA: el orden, el tope por plan y el 402.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado. El constructor
- * es: (businesses).
+ * El servicio se instancia DIRECTAMENTE con el repositorio simulado.
  */
 describe('BusinessService · cupo de documentos electrónicos', () => {
   const BIZ = '68b0f3c2a1d4e5f6a7b8c9d0';
   const CUPO_PUNTO = PLAN_QUOTAS.punto.documentsPerMonth;
 
-  let businesses: any;
+  let repo: { [K in keyof BusinessRepository]: ReturnType<typeof vi.fn> };
   let service: BusinessService;
 
-  /**
-   * @param mensualDisponible  ¿queda cupo del mes?
-   * @param creditoDisponible  ¿quedan créditos comprados?
-   */
-  function build(mensualDisponible: boolean, creditoDisponible: boolean) {
-    businesses = {
-      updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-      findOneAndUpdate: vi.fn((filter: any) => ({
-        exec: () => {
-          // El doble imita el filtro condicional de Mongo: solo "encuentra"
-          // el documento si la condición de cupo se cumple.
-          if (filter.docsThisMonth) {
-            return Promise.resolve(mensualDisponible ? { _id: BIZ } : null);
-          }
-          if (filter.docCredits) {
-            return Promise.resolve(creditoDisponible ? { _id: BIZ } : null);
-          }
-          return Promise.resolve(null);
-        },
-      })),
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
+  function build(opts: {
+    mensual?: boolean;
+    credito?: boolean;
+    scan?: boolean;
+    empresa?: unknown;
+  } = {}) {
+    repo = {
+      create: vi.fn(),
+      deleteById: vi.fn(async () => undefined),
+      findById: vi.fn(async () => opts.empresa ?? null),
+      listActive: vi.fn(),
+      existsByNit: vi.fn(),
+      updatePlan: vi.fn(),
+      addDocCredits: vi.fn(async () => undefined),
+      resetDocsPeriodIfChanged: vi.fn(async () => undefined),
+      takeMonthlyDocument: vi.fn(async () => opts.mensual ?? false),
+      takeDocCredit: vi.fn(async () => opts.credito ?? false),
+      refundDocCredit: vi.fn(async () => undefined),
+      refundMonthlyDocument: vi.fn(async () => undefined),
+      resetScansPeriodIfChanged: vi.fn(async () => undefined),
+      takeScan: vi.fn(async () => opts.scan ?? false),
     };
-    service = new BusinessService(businesses as never);
-  }
-
-  /** Operaciones de `$inc` que se intentaron, en orden. */
-  function incrementos(): any[] {
-    return businesses.findOneAndUpdate.mock.calls.map((c: any[]) => c[1].$inc);
+    service = new BusinessService(repo as unknown as BusinessRepository);
   }
 
   beforeEach(() => {
@@ -77,35 +57,25 @@ describe('BusinessService · cupo de documentos electrónicos', () => {
   });
 
   it('consume primero el cupo mensual del plan, sin tocar los créditos', async () => {
-    build(true, true);
+    build({ mensual: true, credito: true });
 
-    await service.consumeDocument(BIZ, 'punto');
+    await expect(service.consumeDocument(BIZ, 'punto')).resolves.toBe('monthly');
 
-    expect(incrementos()).toEqual([{ docsThisMonth: 1 }]);
-  });
-
-  it('el descuento mensual va condicionado al tope del plan', async () => {
-    build(true, false);
-
-    await service.consumeDocument(BIZ, 'punto');
-
-    const filtro = businesses.findOneAndUpdate.mock.calls[0][0];
-    expect(filtro.docsThisMonth).toEqual({ $lt: CUPO_PUNTO });
+    expect(repo.takeMonthlyDocument).toHaveBeenCalledWith(BIZ, CUPO_PUNTO);
+    expect(repo.takeDocCredit).not.toHaveBeenCalled();
   });
 
   it('agotado el mes, tira de un crédito comprado', async () => {
-    build(false, true);
+    build({ mensual: false, credito: true });
 
-    await service.consumeDocument(BIZ, 'punto');
+    await expect(service.consumeDocument(BIZ, 'punto')).resolves.toBe('credit');
 
-    expect(incrementos()).toEqual([
-      { docsThisMonth: 1 },
-      { docCredits: -1, docsThisMonth: 1 },
-    ]);
+    expect(repo.takeMonthlyDocument).toHaveBeenCalledOnce();
+    expect(repo.takeDocCredit).toHaveBeenCalledWith(BIZ);
   });
 
   it('sin cupo mensual ni créditos, pide mejorar el plan', async () => {
-    build(false, false);
+    build();
 
     await expect(service.consumeDocument(BIZ, 'punto')).rejects.toBeInstanceOf(
       PlanUpgradeRequiredException,
@@ -113,7 +83,7 @@ describe('BusinessService · cupo de documentos electrónicos', () => {
   });
 
   it('el mensaje de tope nombra el cupo real del plan', async () => {
-    build(false, false);
+    build();
 
     await expect(service.consumeDocument(BIZ, 'cadena')).rejects.toThrow(
       String(PLAN_QUOTAS.cadena.documentsPerMonth),
@@ -121,43 +91,42 @@ describe('BusinessService · cupo de documentos electrónicos', () => {
   });
 
   it('cada plan tiene su propio tope', async () => {
-    build(true, false);
+    build({ mensual: true });
     await service.consumeDocument(BIZ, 'cadena');
 
-    expect(businesses.findOneAndUpdate.mock.calls[0][0].docsThisMonth).toEqual({
-      $lt: PLAN_QUOTAS.cadena.documentsPerMonth,
-    });
+    expect(repo.takeMonthlyDocument).toHaveBeenCalledWith(
+      BIZ,
+      PLAN_QUOTAS.cadena.documentsPerMonth,
+    );
   });
 
   it('una empresa sin plan cae en el plan base, no en cupo infinito', async () => {
-    build(true, false);
+    build({ mensual: true });
 
     await service.consumeDocument(BIZ, null);
 
-    const tope = businesses.findOneAndUpdate.mock.calls[0][0].docsThisMonth.$lt;
+    const tope = repo.takeMonthlyDocument.mock.calls[0]![1];
     expect(typeof tope).toBe('number');
     expect(tope).toBeGreaterThan(0);
   });
 
   describe('reinicio mensual', () => {
-    it('pone el contador a cero solo si cambió el mes', async () => {
-      build(true, false);
+    it('reinicia el contador ANTES de reclamar cupo', async () => {
+      build({ mensual: true });
 
       await service.consumeDocument(BIZ, 'punto');
 
-      const [filtro, update] = businesses.updateOne.mock.calls[0];
-      // Condicionado a que el período guardado sea distinto del actual: si ya
-      // es el de este mes, la operación no encuentra nada y no borra el conteo.
-      expect(filtro.docsPeriod.$ne).toMatch(/^\d{4}-\d{2}$/);
-      expect(update.$set.docsThisMonth).toBe(0);
+      expect(repo.resetDocsPeriodIfChanged.mock.invocationCallOrder[0]).toBeLessThan(
+        repo.takeMonthlyDocument.mock.invocationCallOrder[0]!,
+      );
     });
 
     it('el período se calcula en hora de Colombia', async () => {
-      build(true, false);
+      build({ mensual: true });
 
       await service.consumeDocument(BIZ, 'punto');
 
-      const periodo = businesses.updateOne.mock.calls[0][0].docsPeriod.$ne;
+      const periodo = repo.resetDocsPeriodIfChanged.mock.calls[0]![1];
       const esperado = new Date(Date.now() - 5 * 3600 * 1000)
         .toISOString()
         .slice(0, 7);
@@ -165,95 +134,113 @@ describe('BusinessService · cupo de documentos electrónicos', () => {
     });
   });
 
-  describe('créditos comprados', () => {
-    it('suma los documentos del paquete al saldo', async () => {
-      build(true, true);
+  describe('devolución del cupo', () => {
+    it('un crédito comprado vuelve al saldo de créditos', async () => {
+      build();
 
-      await service.addDocCredits(BIZ, 500, 'pay1');
+      await service.refundDocument(BIZ, 'credit');
 
-      expect(businesses.updateOne).toHaveBeenCalledOnce();
-      expect(businesses.updateOne.mock.calls[0][1]).toEqual({
-        $inc: { docCredits: 500 },
-        $addToSet: { docCreditPayments: 'pay1' },
-      });
+      expect(repo.refundDocCredit).toHaveBeenCalledWith(BIZ, expect.stringMatching(/^\d{4}-\d{2}$/));
+      expect(repo.refundMonthlyDocument).not.toHaveBeenCalled();
     });
 
-    it('un mismo pago no acredita dos veces: el filtro excluye los ya acreditados', async () => {
-      // El suma y el registro del pago van en el MISMO update atómico: si el
-      // pago ya está en la lista, el filtro no casa y no se suma nada.
-      build(true, true);
+    it('un documento del mes vuelve al cupo mensual', async () => {
+      build();
+
+      await service.refundDocument(BIZ, 'monthly');
+
+      expect(repo.refundMonthlyDocument).toHaveBeenCalledWith(BIZ, expect.stringMatching(/^\d{4}-\d{2}$/));
+      expect(repo.refundDocCredit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('créditos comprados', () => {
+    it('suma los documentos del paquete al saldo, identificados por pago', async () => {
+      build();
 
       await service.addDocCredits(BIZ, 500, 'pay1');
 
-      expect(businesses.updateOne.mock.calls[0][0]).toEqual({
-        _id: BIZ,
-        docCreditPayments: { $ne: 'pay1' },
-      });
+      expect(repo.addDocCredits).toHaveBeenCalledWith(BIZ, 500, 'pay1');
     });
 
     it('acreditar cero o menos no toca el saldo', async () => {
-      build(true, true);
+      build();
 
       await service.addDocCredits(BIZ, 0, 'pay1');
       await service.addDocCredits(BIZ, -10, 'pay2');
 
-      expect(businesses.updateOne).not.toHaveBeenCalled();
+      expect(repo.addDocCredits).not.toHaveBeenCalled();
     });
   });
 
   describe('lecturas de factura por foto', () => {
     it('llevan contador propio: escanear no gasta documentos electrónicos', async () => {
-      businesses = {
-        updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-        findOneAndUpdate: vi.fn(() => ({
-          exec: () => Promise.resolve({ _id: BIZ }),
-        })),
-        findById: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
-      };
-      service = new BusinessService(businesses as never);
+      build({ scan: true });
 
       await service.consumeScan(BIZ, 'punto');
 
-      expect(businesses.findOneAndUpdate.mock.calls[0][1].$inc).toEqual({
-        scansThisMonth: 1,
-      });
-      expect(businesses.updateOne.mock.calls[0][1].$set).toHaveProperty(
-        'scansThisMonth',
+      expect(repo.takeScan).toHaveBeenCalledWith(
+        BIZ,
+        PLAN_QUOTAS.punto.invoiceScansPerMonth,
       );
+      expect(repo.resetScansPeriodIfChanged).toHaveBeenCalledOnce();
+      expect(repo.takeMonthlyDocument).not.toHaveBeenCalled();
+      expect(repo.takeDocCredit).not.toHaveBeenCalled();
     });
 
     it('agotado el mes no hay créditos que valgan: se mejora el plan', async () => {
-      businesses = {
-        updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-        findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
-        findById: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
-      };
-      service = new BusinessService(businesses as never);
+      build({ scan: false });
 
       await expect(service.consumeScan(BIZ, 'punto')).rejects.toBeInstanceOf(
         PlanUpgradeRequiredException,
       );
       // Un solo intento: no existe el respaldo de créditos comprados.
-      expect(businesses.findOneAndUpdate).toHaveBeenCalledOnce();
+      expect(repo.takeScan).toHaveBeenCalledOnce();
+      expect(repo.takeDocCredit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('alta y consulta', () => {
+    it('al crear, normaliza el texto y abre la prueba gratis', async () => {
+      build();
+      repo.create.mockResolvedValue({ id: BIZ });
+
+      await service.create({
+        name: '  Mi Tienda ',
+        nit: ' 900123 ',
+        plan: 'punto',
+        tipoNegocio: 'retail',
+        ownerEmail: 'DUENO@Correo.COM',
+      });
+
+      const arg = repo.create.mock.calls[0]![0];
+      expect(arg).toMatchObject({
+        name: 'Mi Tienda',
+        nit: '900123',
+        status: 'trial',
+        ownerEmail: 'dueno@correo.com',
+      });
+      expect(arg.trialEndsAt.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('un NIT en blanco no cuenta como existente y no consulta', async () => {
+      build();
+
+      await expect(service.nitExists('   ')).resolves.toBe(false);
+      expect(repo.existsByNit).not.toHaveBeenCalled();
     });
   });
 
   describe('uso informado en el panel', () => {
     it('un período viejo se muestra como consumo cero, no como el del mes pasado', async () => {
-      businesses = {
-        updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-        findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
-        findById: vi.fn(() => ({
-          exec: () =>
-            Promise.resolve({
-              plan: 'punto',
-              docsPeriod: '2020-01',
-              docsThisMonth: 380,
-              docCredits: 100,
-            }),
-        })),
-      };
-      service = new BusinessService(businesses as never);
+      build({
+        empresa: {
+          plan: 'punto',
+          docsPeriod: '2020-01',
+          docsThisMonth: 380,
+          docCredits: 100,
+        },
+      });
 
       const uso = await service.documentUsage(BIZ);
 
@@ -266,20 +253,14 @@ describe('BusinessService · cupo de documentos electrónicos', () => {
       const periodo = new Date(Date.now() - 5 * 3600 * 1000)
         .toISOString()
         .slice(0, 7);
-      businesses = {
-        updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-        findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve(null) })),
-        findById: vi.fn(() => ({
-          exec: () =>
-            Promise.resolve({
-              plan: 'punto',
-              docsPeriod: periodo,
-              docsThisMonth: 380,
-              docCredits: 0,
-            }),
-        })),
-      };
-      service = new BusinessService(businesses as never);
+      build({
+        empresa: {
+          plan: 'punto',
+          docsPeriod: periodo,
+          docsThisMonth: 380,
+          docCredits: 0,
+        },
+      });
 
       const uso = await service.documentUsage(BIZ);
 

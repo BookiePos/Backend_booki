@@ -129,7 +129,7 @@ export async function enCadaEmpresa(
     logger.log(`${tarea.nombre} — ${modo} — ${empresas.length} empresa(s)`);
     for (const biz of empresas) {
       if (!biz) continue;
-      const businessId = biz._id.toString();
+      const businessId = biz.id;
       try {
         await TenantContext.run(
           { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },

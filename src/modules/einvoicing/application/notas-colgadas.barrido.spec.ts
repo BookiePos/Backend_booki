@@ -18,8 +18,8 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
 describe('NotasColgadasBarrido', () => {
   const ahora = new Date('2026-11-06T12:00:00Z');
   const empresas = [
-    { _id: new Types.ObjectId(), dbName: 'biz_a' },
-    { _id: new Types.ObjectId(), dbName: 'biz_b' },
+    { id: new Types.ObjectId().toString(), dbName: 'biz_a' },
+    { id: new Types.ObjectId().toString(), dbName: 'biz_b' },
   ];
 
   function build(porDb: Record<string, number>, minutos?: string, emiten: string[] = ['biz_a', 'biz_b']) {

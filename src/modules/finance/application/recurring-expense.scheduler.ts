@@ -85,7 +85,7 @@ export class RecurringExpenseScheduler implements OnModuleInit, OnModuleDestroy 
       const { procesadas, pendientes, fallidas } = await recorrerEmpresas(
         businesses,
         async (biz) => {
-          const businessId = biz._id.toString();
+          const businessId = biz.id;
           try {
             const { generated } = await TenantContext.run(
               { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },
@@ -110,7 +110,7 @@ export class RecurringExpenseScheduler implements OnModuleInit, OnModuleDestroy 
           hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS,
           // El día del año rota el punto de partida (ver recorrerEmpresas).
           desplazamiento: diaDelAnio(),
-          clave: (biz) => biz._id.toString(),
+          clave: (biz) => biz.id,
         },
       );
       if (total > 0) {

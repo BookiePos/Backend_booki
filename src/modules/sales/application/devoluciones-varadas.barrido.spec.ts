@@ -15,7 +15,7 @@ import { DevolucionesVaradasBarrido } from './devoluciones-varadas.barrido';
  * completa sus devoluciones en curso.
  */
 describe('DevolucionesVaradasBarrido', () => {
-  const empresa = (n: number) => ({ _id: new Types.ObjectId(), dbName: `biz_${n}`, tipoNegocio: 'tienda' });
+  const empresa = (n: number) => ({ id: new Types.ObjectId().toString(), dbName: `biz_${n}`, tipoNegocio: 'tienda' });
 
   it('completa empresa por empresa, cada una en su propio contexto', async () => {
     const empresas = [empresa(1), empresa(2)];

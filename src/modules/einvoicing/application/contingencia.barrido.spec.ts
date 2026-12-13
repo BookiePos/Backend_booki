@@ -20,8 +20,8 @@ describe('ContingenciaBarrido', () => {
   const ahora = new Date('2026-11-06T12:00:00Z');
   const h = (n: number) => new Date(ahora.getTime() - n * 3_600_000);
   const empresas = [
-    { _id: new Types.ObjectId(), dbName: 'biz_a' },
-    { _id: new Types.ObjectId(), dbName: 'biz_b' },
+    { id: new Types.ObjectId().toString(), dbName: 'biz_a' },
+    { id: new Types.ObjectId().toString(), dbName: 'biz_b' },
   ];
   const chain = (v: unknown): any => {
     const c: any = { select: () => c, sort: () => c, limit: () => c, lean: () => c, exec: async () => v };

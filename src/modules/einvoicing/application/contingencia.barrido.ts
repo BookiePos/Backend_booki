@@ -92,7 +92,7 @@ export class ContingenciaBarrido {
       const { procesadas, pendientes, fallidas } = await recorrerEmpresas(
         empresas,
         async (biz) => {
-          const businessId = biz._id.toString();
+          const businessId = biz.id;
           await TenantContext.run(
             { businessId, dbName: biz.dbName, tipoNegocio: biz.tipoNegocio },
             async () => {
@@ -105,7 +105,7 @@ export class ContingenciaBarrido {
             },
           );
         },
-        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz._id.toString() },
+        { hasta: opts.hasta ?? Date.now() + PRESUPUESTO_MS, clave: (biz) => biz.id },
       );
       const cifras = { empresas: empresas.length, procesadas, pendientes, fallidas: fallidas.length, ...total };
       if (fallidas.length > 0 || pendientes > 0) {

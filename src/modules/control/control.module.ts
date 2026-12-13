@@ -19,6 +19,14 @@ import {
 } from './infrastructure/schemas/registro-pendiente.schema';
 import { BusinessService } from './application/business.service';
 import { DirectoryService } from './application/directory.service';
+import { BUSINESS_REPOSITORY } from './domain/repositories/business.repository';
+import { DIRECTORY_REPOSITORY } from './domain/repositories/directory.repository';
+import { PASSWORD_RESET_REPOSITORY } from './domain/repositories/password-reset.repository';
+import { REGISTRO_PENDIENTE_REPOSITORY } from './domain/repositories/registro-pendiente.repository';
+import { BusinessMongoRepository } from './infrastructure/mongo/business.mongo-repository';
+import { DirectoryMongoRepository } from './infrastructure/mongo/directory.mongo-repository';
+import { PasswordResetMongoRepository } from './infrastructure/mongo/password-reset.mongo-repository';
+import { RegistroPendienteMongoRepository } from './infrastructure/mongo/registro-pendiente.mongo-repository';
 
 /**
  * Control-plane: registro de empresas y directorio email → empresa. Sus modelos
@@ -38,9 +46,26 @@ import { DirectoryService } from './application/directory.service';
       CONTROL_CONNECTION,
     ),
   ],
-  providers: [BusinessService, DirectoryService],
-  // Se reexporta MongooseModule para que core-auth pueda inyectar los modelos
-  // de control (recuperación de contraseña) sin duplicar su registro.
-  exports: [BusinessService, DirectoryService, MongooseModule],
+  providers: [
+    BusinessService,
+    DirectoryService,
+    { provide: BUSINESS_REPOSITORY, useClass: BusinessMongoRepository },
+    { provide: DIRECTORY_REPOSITORY, useClass: DirectoryMongoRepository },
+    { provide: PASSWORD_RESET_REPOSITORY, useClass: PasswordResetMongoRepository },
+    {
+      provide: REGISTRO_PENDIENTE_REPOSITORY,
+      useClass: RegistroPendienteMongoRepository,
+    },
+  ],
+  // core-auth consume los repositorios de recuperación de contraseña y de altas
+  // pendientes por sus tokens. MongooseModule se sigue reexportando solo hasta
+  // que core-auth deje de inyectar esos modelos.
+  exports: [
+    BusinessService,
+    DirectoryService,
+    PASSWORD_RESET_REPOSITORY,
+    REGISTRO_PENDIENTE_REPOSITORY,
+    MongooseModule,
+  ],
 })
 export class ControlModule {}

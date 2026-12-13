@@ -26,7 +26,7 @@ describe('RecurringExpenseScheduler.sweep', () => {
   let finance: any;
   let scheduler: RecurringExpenseScheduler;
 
-  const empresa = (id: string) => ({ _id: id, dbName: `biz_${id}`, tipoNegocio: 'retail' });
+  const empresa = (id: string) => ({ id, dbName: `biz_${id}`, tipoNegocio: 'retail' });
 
   beforeEach(() => {
     businesses = { listActive: vi.fn().mockResolvedValue([empresa('a'), empresa('b')]) };

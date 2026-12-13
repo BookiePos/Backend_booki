@@ -1,11 +1,9 @@
-import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import { CONTROL_CONNECTION } from '../domain/control.constants';
+import { Inject, Injectable } from '@nestjs/common';
+import type { DirectoryEntry } from '../domain/business';
 import {
-  BusinessDirectory,
-  BusinessDirectoryDocument,
-} from '../infrastructure/schemas/business-directory.schema';
+  DIRECTORY_REPOSITORY,
+  type DirectoryRepository,
+} from '../domain/repositories/directory.repository';
 
 /**
  * Directorio global email → empresa (base de control). Enruta el login y
@@ -15,39 +13,33 @@ import {
 @Injectable()
 export class DirectoryService {
   constructor(
-    @InjectModel(BusinessDirectory.name, CONTROL_CONNECTION)
-    private readonly directory: Model<BusinessDirectoryDocument>,
+    @Inject(DIRECTORY_REPOSITORY)
+    private readonly directory: DirectoryRepository,
   ) {}
 
   /** Empresa a la que pertenece un correo, o null si no está registrado. */
-  findByEmail(email: string): Promise<BusinessDirectoryDocument | null> {
-    return this.directory.findOne({ email: email.toLowerCase() }).exec();
+  findByEmail(email: string): Promise<DirectoryEntry | null> {
+    return this.directory.findByEmail(email.toLowerCase());
   }
 
   /** Empresa a la que pertenece un username, o null si no está registrado. */
-  findByUsername(username: string): Promise<BusinessDirectoryDocument | null> {
-    return this.directory
-      .findOne({ username: username.toLowerCase() })
-      .exec();
+  findByUsername(username: string): Promise<DirectoryEntry | null> {
+    return this.directory.findByUsername(username.toLowerCase());
   }
 
   /** Quita el vínculo de un alta que no terminó (compensación del registro). */
   async unlink(email: string, businessId: string): Promise<void> {
-    await this.directory
-      .deleteOne({ email: email.toLowerCase(), businessId })
-      .exec();
+    await this.directory.unlink(email.toLowerCase(), businessId);
   }
 
   /** ¿El correo ya está usado por alguna empresa? */
-  async exists(email: string): Promise<boolean> {
-    return (await this.directory.exists({ email: email.toLowerCase() })) != null;
+  exists(email: string): Promise<boolean> {
+    return this.directory.emailExists(email.toLowerCase());
   }
 
   /** ¿El username ya está usado por alguna empresa? */
-  async usernameExists(username: string): Promise<boolean> {
-    return (
-      (await this.directory.exists({ username: username.toLowerCase() })) != null
-    );
+  usernameExists(username: string): Promise<boolean> {
+    return this.directory.usernameExists(username.toLowerCase());
   }
 
   /**
@@ -60,14 +52,11 @@ export class DirectoryService {
     dbName: string,
     username?: string,
   ): Promise<void> {
-    const set: Record<string, string> = { businessId, dbName };
-    if (username) set.username = username.toLowerCase();
-    await this.directory
-      .updateOne(
-        { email: email.toLowerCase() },
-        { $set: set },
-        { upsert: true },
-      )
-      .exec();
+    await this.directory.upsertLink(
+      email.toLowerCase(),
+      businessId,
+      dbName,
+      username ? username.toLowerCase() : undefined,
+    );
   }
 }
