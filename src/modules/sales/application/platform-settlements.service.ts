@@ -1,19 +1,20 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../infrastructure/schemas/sale.schema';
+import type { LiquidacionPlataformaData } from '../domain/liquidacion-plataforma';
 import {
-  PlatformSettlement,
-  PlatformSettlementDocument,
-} from '../infrastructure/schemas/platform-settlement.schema';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+  LIQUIDACION_PLATAFORMA_REPOSITORY,
+  type LiquidacionPlataformaRepository,
+} from '../domain/repositories/liquidacion-plataforma.repository';
+import { VENTA_REPOSITORY, type VentaRepository } from '../domain/repositories/venta.repository';
+import { esIdValido } from '../domain/id-valido';
+import { SedesService } from '../../sedes/application/sedes.service';
 import { CreatePlatformSettlementDto } from './dto/platform-orders.dto';
 import {
   PLATFORM_LABELS,
@@ -25,7 +26,7 @@ import {
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { TreasuryPostingService } from '../../finance/treasury/treasury-posting.service';
 import { BusinessService } from '../../control/application/business.service';
-import { perfilFiscalDeSede } from '../../core-tax/application/perfil-fiscal';
+import { tipoNegocioActivo } from '../../core-tax/application/perfil-fiscal';
 import { admiteIvaDescontable } from '../../core-tax/domain/sale-tax';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
@@ -55,33 +56,24 @@ export class PlatformSettlementsService {
   private readonly logger = new Logger(PlatformSettlementsService.name);
 
   constructor(
-    @InjectModel(Sale.name) private readonly saleModel: Model<SaleDocument>,
-    @InjectModel(PlatformSettlement.name)
-    private readonly settlementModel: Model<PlatformSettlementDocument>,
+    @Inject(VENTA_REPOSITORY) private readonly ventas: VentaRepository,
+    @Inject(LIQUIDACION_PLATAFORMA_REPOSITORY)
+    private readonly liquidaciones: LiquidacionPlataformaRepository,
     private readonly ledgerPosting: LedgerPostingService,
     private readonly treasury: TreasuryPostingService,
     /** Responsabilidad de IVA de la sede: decide si el IVA de la comisión se descuenta. */
-    @InjectModel(Sede.name) private readonly sedeModel: Model<SedeDocument>,
+    private readonly sedes: SedesService,
     /** Control-plane: el giro del negocio cuando el token no lo trae. */
     private readonly businesses: BusinessService,
   ) {}
 
-  async create(dto: CreatePlatformSettlementDto, user: JwtUser): Promise<PlatformSettlementDocument> {
+  async create(dto: CreatePlatformSettlementDto, user: JwtUser): Promise<LiquidacionPlataformaData> {
     assertSedeAccess(user, dto.sedeId);
-    const ids = [...new Set(dto.saleIds)].map((id) => new Types.ObjectId(id));
-    const sedeId = new Types.ObjectId(dto.sedeId);
+    const ids = [...new Set(dto.saleIds)];
+    const sedeId = dto.sedeId;
 
     // Los pedidos candidatos: de esta sede y plataforma, completados y libres.
-    const libres = await this.saleModel
-      .find({
-        _id: { $in: ids },
-        sedeId,
-        status: 'completed',
-        'platform.code': dto.platform,
-        'platform.settlementId': { $exists: false },
-      })
-      .select('total deliveryFee platform createdAt')
-      .exec();
+    const libres = await this.ventas.listarLibresParaLiquidar(ids, sedeId, dto.platform);
     if (libres.length !== ids.length) {
       throw new BadRequestException(
         'Algún pedido no es de esta sede y plataforma, está anulado o ya fue liquidado',
@@ -108,7 +100,7 @@ export class PlatformSettlementsService {
     const fecha = fechaContablePedido(pedida, hoy);
     if ('error' in fecha) throw new BadRequestException('La fecha de la liquidación no puede ser futura');
     const ultimoPedido = libres
-      .map((s) => s.platform?.accountingDate ?? fechaColombia((s as unknown as { createdAt?: Date }).createdAt))
+      .map((s) => s.platform?.accountingDate ?? fechaColombia(s.createdAt))
       .sort()
       .reverse()[0]!;
     if (pedida < ultimoPedido) {
@@ -123,13 +115,10 @@ export class PlatformSettlementsService {
     const ivaDescontable =
       commissionIva > 0 &&
       admiteIvaDescontable(
-        await perfilFiscalDeSede(
-          { sedes: this.sedeModel, businesses: this.businesses },
-          dto.sedeId,
-        ),
+        await this.perfilFiscal(dto.sedeId),
       );
 
-    const settlement = await this.settlementModel.create({
+    const settlement = await this.liquidaciones.crear({
       platform: dto.platform,
       sedeId,
       saleIds: ids,
@@ -144,34 +133,20 @@ export class PlatformSettlementsService {
       ajustePrecio,
       date,
       note: dto.note?.trim() || undefined,
-      status: 'active',
       createdByEmail: user.email,
     });
 
     // Reserva atómica de los pedidos. Si otra liquidación se adelantó con alguno,
     // modifiedCount queda corto: se suelta lo propio y se aborta antes del libro.
-    const reserva = await this.saleModel
-      .updateMany(
-        {
-          _id: { $in: ids },
-          sedeId,
-          status: 'completed',
-          'platform.code': dto.platform,
-          'platform.settlementId': { $exists: false },
-        },
-        { $set: { 'platform.settlementId': settlement._id } },
-      )
-      .exec();
-    if (reserva.modifiedCount !== ids.length) {
+    const reservados = await this.ventas.reservarParaLiquidacion(ids, sedeId, dto.platform, settlement.id);
+    if (reservados !== ids.length) {
       try {
-        await this.liberar(settlement._id);
-        await this.settlementModel.deleteOne({ _id: settlement._id }).exec();
+        await this.liberar(settlement.id);
+        await this.liquidaciones.eliminar(settlement.id);
       } catch {
         // No se pudo soltar: la liquidación queda en `voiding` para que anularla
         // termine el trabajo; borrarla dejaría pedidos apuntando a la nada.
-        await this.settlementModel
-          .updateOne({ _id: settlement._id }, { $set: { status: 'voiding' } })
-          .exec();
+        await this.liquidaciones.marcarAnulando(settlement.id);
         throw new InternalServerErrorException(
           'No se pudo completar la liquidación y quedaron pedidos reservados: anula la liquidación pendiente para liberarlos.',
         );
@@ -184,7 +159,7 @@ export class PlatformSettlementsService {
     // El asiento es best-effort e idempotente: si falla, `safePost` deja el
     // CONCILIAR en el log y el pendiente del libro (igual que el resto).
     await this.ledgerPosting.postPlatformSettlement({
-      settlementId: settlement._id.toString(),
+      settlementId: settlement.id,
       platformLabel: PLATFORM_LABELS[dto.platform],
       date,
       sedeId: dto.sedeId,
@@ -202,7 +177,7 @@ export class PlatformSettlementsService {
     // Lo consignado entra a la cuenta bancaria mapeada a transferencias.
     await this.treasury.post({
       sourceType: 'platform_settlement',
-      sourceId: settlement._id.toString(),
+      sourceId: settlement.id,
       sedeId: dto.sedeId,
       method: 'transfer',
       direction: 'in',
@@ -219,65 +194,56 @@ export class PlatformSettlementsService {
    * «por cobrar». Reintentable: si un paso falla queda en `voiding` y los
    * pedidos NO se liberan hasta que la reversa del libro haya ocurrido.
    */
-  async void(id: string, user: JwtUser): Promise<PlatformSettlementDocument> {
+  async void(id: string, user: JwtUser): Promise<LiquidacionPlataformaData> {
     const existing = await this.getOrFail(id);
-    assertSedeAccess(user, existing.sedeId.toString());
+    assertSedeAccess(user, existing.sedeId);
     // Toma atómica: solo una anulación gana (o se reintenta una a medias).
-    const tomada = await this.settlementModel
-      .findOneAndUpdate(
-        { _id: existing._id, status: { $in: ['active', 'voiding'] } },
-        {
-          $set: { status: 'voiding', voidedByEmail: user.email, voidedAt: new Date() },
-        },
-        { new: true },
-      )
-      .exec();
+    const tomada = await this.liquidaciones.tomarParaAnular(existing.id, user.email, new Date());
     if (!tomada) throw new BadRequestException('La liquidación ya está anulada');
 
     try {
       // Estricta: si el libro no se reversa, los pedidos siguen liquidados.
-      await this.ledgerPosting.reversePlatformSettlement(tomada._id.toString(), user.email);
-      await this.treasury.reverse('platform_settlement', tomada._id.toString());
-      await this.liberar(tomada._id);
+      await this.ledgerPosting.reversePlatformSettlement(tomada.id, user.email);
+      await this.treasury.reverse('platform_settlement', tomada.id);
+      await this.liberar(tomada.id);
     } catch (err) {
       this.logger.error(
-        `CONCILIAR: la anulación de la liquidación ${tomada._id.toString()} quedó a medias: ${(err as Error).message}`,
+        `CONCILIAR: la anulación de la liquidación ${tomada.id} quedó a medias: ${(err as Error).message}`,
       );
       throw new InternalServerErrorException(
         'No se pudo terminar de anular la liquidación (queda en proceso de anulación y los pedidos siguen liquidados). Reintenta.',
       );
     }
-    const anulada = await this.settlementModel
-      .findOneAndUpdate({ _id: tomada._id }, { $set: { status: 'void' } }, { new: true })
-      .exec();
+    const anulada = await this.liquidaciones.marcarAnulada(tomada.id);
     return anulada ?? tomada;
   }
 
   /** Suelta los pedidos reservados por una liquidación. */
-  private async liberar(settlementId: Types.ObjectId): Promise<void> {
-    await this.saleModel
-      .updateMany(
-        { 'platform.settlementId': settlementId },
-        { $unset: { 'platform.settlementId': '' } },
-      )
-      .exec();
+  private async liberar(settlementId: string): Promise<void> {
+    await this.ventas.liberarDeLiquidacion(settlementId);
   }
 
-  async getOrFail(id: string): Promise<PlatformSettlementDocument> {
-    const doc = Types.ObjectId.isValid(id) ? await this.settlementModel.findById(id).exec() : null;
+  /** Perfil fiscal de la sede: el giro de la empresa más la responsabilidad de IVA de la sede. */
+  private async perfilFiscal(sedeId: string) {
+    const tipoNegocio = await tipoNegocioActivo(this.businesses);
+    const sede = await this.sedes.findOrFail(sedeId);
+    return {
+      tipoNegocio,
+      responsabilidadFiscal: sede.responsabilidadFiscal,
+      responsableIva: sede.responsableIva,
+      responsableInc: sede.responsableInc,
+      franquicia: sede.franquicia,
+    };
+  }
+
+  async getOrFail(id: string): Promise<LiquidacionPlataformaData> {
+    const doc = esIdValido(id) ? await this.liquidaciones.buscarPorId(id) : null;
     if (!doc) throw new NotFoundException('Liquidación no encontrada');
     return doc;
   }
 
   async list(q: { sedeId: string; platform?: PlatformCode }, user: JwtUser) {
     assertSedeAccess(user, q.sedeId);
-    return this.settlementModel
-      .find({
-        sedeId: new Types.ObjectId(q.sedeId),
-        ...(q.platform ? { platform: q.platform } : {}),
-      })
-      .sort({ date: -1, createdAt: -1 })
-      .limit(100)
-      .exec();
+    return this.liquidaciones.listar({ sedeId: q.sedeId, platform: q.platform });
   }
 }
