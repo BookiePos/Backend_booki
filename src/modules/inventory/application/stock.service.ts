@@ -1,30 +1,39 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Model, Types } from 'mongoose';
-import { TenantModelRegistry } from '../../../shared/tenancy/tenant-model.registry';
+import { randomBytes } from 'crypto';
 import {
-  StockItem,
-  StockItemDocument,
-} from '../infrastructure/schemas/stock-item.schema';
+  EXISTENCIA_REPOSITORY,
+  type ExistenciaRepository,
+} from '../domain/repositories/existencia.repository';
 import {
-  StockLot,
-  StockLotDocument,
-} from '../infrastructure/schemas/stock-lot.schema';
+  LOTE_REPOSITORY,
+  type LoteRepository,
+} from '../domain/repositories/lote.repository';
 import {
-  StockMovement,
-  StockMovementDocument,
-} from '../infrastructure/schemas/stock-movement.schema';
+  MOVIMIENTO_REPOSITORY,
+  type MovimientoRepository,
+} from '../domain/repositories/movimiento.repository';
 import {
-  Product,
-  ProductDocument,
-} from '../infrastructure/schemas/product.schema';
-import { ProductCategory } from '../infrastructure/schemas/product-category.schema';
-import { Sede } from '../../sedes/infrastructure/schemas/sede.schema';
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../domain/repositories/producto.repository';
+import {
+  TRANSACCION_INVENTARIO,
+  type TransaccionInventario,
+  type UnidadDeTrabajo,
+} from '../domain/repositories/unidad-de-trabajo';
+import type {
+  EstadoVencimiento,
+  ExistenciaData,
+  LoteData,
+  MovimientoData,
+} from '../domain/existencias';
+import type { ProductoData, ProductoListado } from '../domain/producto';
+import { esIdValido } from '../domain/id-valido';
 import { ProductsService } from './products.service';
 import { SedesService } from '../../sedes/application/sedes.service';
 import { StockEntryDto } from './dto/stock-entry.dto';
@@ -39,7 +48,7 @@ import { assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { cop } from '../../finance/domain/money.util';
 
 export interface ConsumedPortion {
-  lot?: StockLotDocument;
+  lot?: LoteData;
   qty: number;
 }
 
@@ -51,7 +60,7 @@ export interface SaleLineInput {
 
 /** Resultado del descuento de una línea vendida (para derivar costos). */
 export interface SoldLine {
-  product: ProductDocument;
+  product: ProductoData;
   portions: ConsumedPortion[];
 }
 
@@ -63,59 +72,50 @@ export interface SoldLine {
 export type ConsumeLineInput = SaleLineInput;
 export type ConsumedLine = SoldLine;
 
+/** Sede con la forma mínima con que se muestra dentro de otra fila. */
+interface SedeRef {
+  _id: string;
+  code: string;
+  name: string;
+}
+
+/** Copia de `obj` con solo `campos` (los definidos) más su `_id`. */
+function proyectar<T extends { id: string }>(
+  obj: T,
+  campos: readonly (keyof T)[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { _id: obj.id };
+  for (const campo of campos) {
+    if (obj[campo] !== undefined) out[campo as string] = obj[campo];
+  }
+  return out;
+}
+
 @Injectable()
 export class StockService {
-  private readonly logger = new Logger(StockService.name);
-
   constructor(
-    @InjectModel(StockItem.name)
-    private readonly stockItemModel: Model<StockItemDocument>,
-    @InjectModel(StockLot.name)
-    private readonly lotModel: Model<StockLotDocument>,
-    @InjectModel(StockMovement.name)
-    private readonly movementModel: Model<StockMovementDocument>,
-    private readonly tenant: TenantModelRegistry,
+    @Inject(EXISTENCIA_REPOSITORY)
+    private readonly existencias: ExistenciaRepository,
+    @Inject(LOTE_REPOSITORY)
+    private readonly lotes: LoteRepository,
+    @Inject(MOVIMIENTO_REPOSITORY)
+    private readonly movimientos: MovimientoRepository,
+    @Inject(TRANSACCION_INVENTARIO)
+    private readonly transaccion: TransaccionInventario,
     private readonly products: ProductsService,
     private readonly sedes: SedesService,
-    /**
-     * Modelos referenciados por `populate`. Van EXPLÍCITOS en cada populate
-     * porque los modelos se compilan de forma perezosa sobre la base de cada
-     * empresa: si el referenciado todavía no lo estaba, mongoose lanzaba
-     * MissingSchemaError y la pantalla salía en 500 hasta que otra petición lo
-     * compilara. Se declaran al final para no mover el orden de los parámetros
-     * ya existentes (varias pruebas construyen el servicio posicionalmente).
-     */
-    @InjectModel(Product.name)
-    private readonly productModel: Model<unknown>,
-    @InjectModel(ProductCategory.name)
-    private readonly categoryModel: Model<unknown>,
-    @InjectModel(Sede.name)
-    private readonly sedeModel: Model<unknown>,
+    // Producto y categoría solo se leen para armar las respuestas con su
+    // producto resuelto (lo que antes hacía `populate`), y para borrar la ficha
+    // dentro de la transacción de `removeProduct`.
+    @Inject(PRODUCTO_REPOSITORY)
+    private readonly productos: ProductoRepository,
   ) {}
 
-  /**
-   * Ejecuta `fn` dentro de una transacción. Si el servidor de Mongo no las
-   * soporta (standalone sin replica set), reintenta sin sesión para no
-   * bloquear entornos de desarrollo.
-   */
-  private async withTransaction<T>(
-    fn: (session?: ClientSession) => Promise<T>,
+  /** Ejecuta `fn` dentro de una transacción (ver `TransaccionInventario`). */
+  private withTransaction<T>(
+    fn: (unidad?: UnidadDeTrabajo) => Promise<T>,
   ): Promise<T> {
-    // Conexión a la base de la empresa activa: la transacción y los modelos
-    // (proxies) operan sobre la MISMA base (useCache reutiliza la conexión).
-    const connection = this.tenant.connectionFor();
-    try {
-      return await connection.transaction((session) => fn(session));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/replica set|transaction numbers|retryable writes/i.test(message)) {
-        this.logger.warn(
-          'MongoDB sin soporte de transacciones; ejecutando sin sesión',
-        );
-        return fn(undefined);
-      }
-      throw err;
-    }
+    return this.transaccion.ejecutar(fn);
   }
 
   // ─── Entradas ──────────────────────────────────────────────────────────────
@@ -144,7 +144,7 @@ export class StockService {
       );
     }
     await this.sedes.findOrFail(dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
+    const sedeId = dto.sedeId;
 
     // La mercancía llega como la despacha el proveedor —3 bultos de harina—,
     // no en la unidad en que se consume. Si la entrada viene marcada así, la
@@ -171,52 +171,41 @@ export class StockService {
         : undefined;
     const unitCost = enteredCost ?? product.cost ?? 0;
 
-    return this.withTransaction(async (session) => {
+    return this.withTransaction(async (unidad) => {
       // La primera compra REAL retira el saldo de ejemplo: si no, la valorización
       // (existencias × costo) contaría las unidades de muestra como compradas.
       if ((opts.movementType ?? 'entry') === 'entry') {
-        await this.darDeBajaMuestra(product._id, sedeId, user, session);
+        await this.darDeBajaMuestra(product.id, sedeId, user, unidad);
       }
-      const item = await this.stockItemModel
-        .findOneAndUpdate(
-          { productId: product._id, sedeId },
-          { $inc: { qty } },
-          { upsert: true, new: true, session },
-        )
-        .exec();
+      const item = await this.existencias.sumar(product.id, sedeId, qty, unidad);
 
-      let lot: StockLotDocument | undefined;
+      let lot: LoteData | undefined;
       if (product.trackLots) {
-        const [created] = await this.lotModel.create(
-          [
-            {
-              productId: product._id,
-              sedeId,
-              lotCode: dto.lotCode?.trim() || this.generateLotCode(),
-              // Sin proveedor en la entrada, hereda el habitual del producto.
-              supplier: dto.supplier?.trim() || product.supplier || undefined,
-              supplierId: dto.supplierId
-                ? new Types.ObjectId(dto.supplierId)
-                : (product.supplierId ?? undefined),
-              expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
-              qty,
-              initialQty: qty,
-              unitCost,
-              receivedAt: new Date(),
-            },
-          ],
-          { session },
+        lot = await this.lotes.crear(
+          {
+            productId: product.id,
+            sedeId,
+            lotCode: dto.lotCode?.trim() || this.generateLotCode(),
+            // Sin proveedor en la entrada, hereda el habitual del producto.
+            supplier: dto.supplier?.trim() || product.supplier || undefined,
+            supplierId: dto.supplierId || (product.supplierId ?? undefined),
+            expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
+            qty,
+            initialQty: qty,
+            unitCost,
+            receivedAt: new Date(),
+          },
+          unidad,
         );
-        lot = created;
       }
 
-      const [movement] = await this.movementModel.create(
+      const [movement] = await this.movimientos.registrar(
         [
           {
             type: opts.movementType ?? ('entry' satisfies MovementType),
-            productId: product._id,
+            productId: product.id,
             sedeId,
-            lotId: lot?._id,
+            lotId: lot?.id,
             delta: qty,
             balanceAfter: item.qty,
             unitCost,
@@ -225,14 +214,13 @@ export class StockService {
             userEmail: user.email,
           },
         ],
-        { session },
+        { unidad },
       );
 
       // Último costo de compra como referencia del producto, ya por unidad de
       // consumo: si vino el precio del bulto, lo que se guarda es el del gramo.
       if (enteredCost !== undefined && enteredCost !== product.cost) {
-        product.cost = enteredCost;
-        await product.save({ session });
+        await this.productos.actualizar(product.id, { cost: enteredCost }, unidad);
       }
 
       return { item, lot, movement };
@@ -255,31 +243,26 @@ export class StockService {
     assertSedeAccess(user, dto.sedeId);
     const product = await this.products.getOrFail(dto.productId);
     await this.sedes.findOrFail(dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
-    const hay = await this.stockItemModel
-      .exists({ productId: product._id, sedeId })
-      .exec();
+    const sedeId = dto.sedeId;
+    const hay = await this.existencias.existe(product.id, sedeId);
     if (hay) return false;
-    return this.withTransaction(async (session) => {
-      const [item] = await this.stockItemModel.create(
-        [{ productId: product._id, sedeId, qty: dto.qty }],
-        { session },
-      );
-      await this.movementModel.create(
+    return this.withTransaction(async (unidad) => {
+      const item = await this.existencias.crear(product.id, sedeId, dto.qty, unidad);
+      await this.movimientos.registrar(
         [
           {
             type: 'sample' satisfies MovementType,
-            productId: product._id,
+            productId: product.id,
             sedeId,
             delta: dto.qty,
-            balanceAfter: item!.qty,
+            balanceAfter: item.qty,
             unitCost: 0,
             note: 'Existencias de ejemplo de la plantilla (sin costo)',
             userId: user.userId,
             userEmail: user.email,
           },
         ],
-        { session },
+        { unidad },
       );
       return true;
     });
@@ -293,55 +276,32 @@ export class StockService {
    * compra posterior jamás se come stock real.
    */
   private async darDeBajaMuestra(
-    productId: Types.ObjectId,
-    sedeId: Types.ObjectId,
+    productId: string,
+    sedeId: string,
     user: JwtUser,
-    session?: ClientSession,
+    unidad?: UnidadDeTrabajo,
   ): Promise<void> {
-    const [resumen] = await this.movementModel
-      .aggregate<{ sembrado: number; bajas: number }>([
-        { $match: { productId, sedeId, type: 'sample' } },
-        {
-          $group: {
-            _id: null,
-            sembrado: {
-              $sum: { $cond: [{ $gt: ['$delta', 0] }, '$delta', 0] },
-            },
-            bajas: { $sum: { $cond: [{ $lt: ['$delta', 0] }, 1, 0] } },
-          },
-        },
-      ])
-      .session(session ?? null)
-      .exec();
+    const resumen = await this.movimientos.resumenDeMuestra(productId, sedeId, unidad);
     if (!resumen || resumen.sembrado <= 0 || resumen.bajas > 0) return;
-    const actual = await this.stockItemModel
-      .findOne({ productId, sedeId })
-      .session(session ?? null)
-      .exec();
+    const actual = await this.existencias.buscar(productId, sedeId, unidad);
     const baja = Math.min(resumen.sembrado, actual?.qty ?? 0);
     if (baja <= 0) return;
-    const item = await this.stockItemModel
-      .findOneAndUpdate(
-        { productId, sedeId },
-        { $inc: { qty: -baja } },
-        { new: true, session },
-      )
-      .exec();
-    await this.movementModel.create(
+    const item = await this.existencias.sumar(productId, sedeId, -baja, unidad);
+    await this.movimientos.registrar(
       [
         {
           type: 'sample' satisfies MovementType,
           productId,
           sedeId,
           delta: -baja,
-          balanceAfter: item?.qty ?? 0,
+          balanceAfter: item.qty,
           unitCost: 0,
           note: 'Baja de las existencias de ejemplo al llegar la primera entrada real',
           userId: user.userId,
           userEmail: user.email,
         },
       ],
-      { session },
+      { unidad },
     );
   }
 
@@ -354,12 +314,8 @@ export class StockService {
   async quitarMuestras(productIds: string[]): Promise<string[]> {
     const limpios: string[] = [];
     for (const id of productIds) {
-      const productId = new Types.ObjectId(id);
-      const real = await this.movementModel
-        .exists({ productId, type: { $nin: ['sample', 'sale', 'sale_void'] } })
-        .exec();
-      if (real) continue;
-      await this.stockItemModel.deleteMany({ productId }).exec();
+      if (await this.movimientos.tieneHistoriaReal(id)) continue;
+      await this.existencias.eliminarDeProducto(id);
       limpios.push(id);
     }
     return limpios;
@@ -371,7 +327,7 @@ export class StockService {
     assertSedeAccess(user, dto.sedeId);
     const product = await this.products.getOrFail(dto.productId);
     await this.sedes.findOrFail(dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
+    const sedeId = dto.sedeId;
 
     if (dto.direction === 'add') {
       // Un perecedero no puede entrar sin vencimiento (rompería el FEFO).
@@ -380,42 +336,33 @@ export class StockService {
           'Un ajuste positivo de un producto perecedero requiere fecha de vencimiento',
         );
       }
-      return this.withTransaction(async (session) => {
-        const item = await this.stockItemModel
-          .findOneAndUpdate(
-            { productId: product._id, sedeId },
-            { $inc: { qty: dto.qty } },
-            { upsert: true, new: true, session },
-          )
-          .exec();
+      return this.withTransaction(async (unidad) => {
+        const item = await this.existencias.sumar(product.id, sedeId, dto.qty, unidad);
 
-        let lot: StockLotDocument | undefined;
+        let lot: LoteData | undefined;
         if (product.trackLots) {
-          const [created] = await this.lotModel.create(
-            [
-              {
-                productId: product._id,
-                sedeId,
-                lotCode: dto.lotCode?.trim() || this.generateLotCode('AJ'),
-                expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
-                qty: dto.qty,
-                initialQty: dto.qty,
-                unitCost: product.cost ?? 0,
-                receivedAt: new Date(),
-              },
-            ],
-            { session },
+          lot = await this.lotes.crear(
+            {
+              productId: product.id,
+              sedeId,
+              lotCode: dto.lotCode?.trim() || this.generateLotCode('AJ'),
+              expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : undefined,
+              qty: dto.qty,
+              initialQty: dto.qty,
+              unitCost: product.cost ?? 0,
+              receivedAt: new Date(),
+            },
+            unidad,
           );
-          lot = created;
         }
 
-        const [movement] = await this.movementModel.create(
+        const [movement] = await this.movimientos.registrar(
           [
             {
               type: 'adjust_in' satisfies MovementType,
-              productId: product._id,
+              productId: product.id,
               sedeId,
-              lotId: lot?._id,
+              lotId: lot?.id,
               delta: dto.qty,
               balanceAfter: item.qty,
               reason: dto.reason,
@@ -424,7 +371,7 @@ export class StockService {
               userEmail: user.email,
             },
           ],
-          { session },
+          { unidad },
         );
         return { item, movement };
       });
@@ -435,12 +382,12 @@ export class StockService {
       ? 'waste'
       : 'adjust_out';
 
-    return this.withTransaction(async (session) => {
+    return this.withTransaction(async (unidad) => {
       const { item, portions } = await this.consume(
         product,
         sedeId,
         dto.qty,
-        session,
+        unidad,
         dto.lotId,
       );
       const movements = await this.recordExits(
@@ -449,7 +396,7 @@ export class StockService {
         sedeId,
         item,
         portions,
-        session,
+        unidad,
         { reason: dto.reason, note: dto.note, user },
       );
       return { item, movements };
@@ -481,7 +428,7 @@ export class StockService {
   ): Promise<StockCountResult> {
     assertSedeAccess(user, dto.sedeId);
     await this.sedes.findOrFail(dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
+    const sedeId = dto.sedeId;
 
     const result: StockCountResult = {
       total: dto.rows.length,
@@ -507,9 +454,7 @@ export class StockService {
         // una cosa y otra pudo venderse algo. Un producto que nunca ha entrado
         // a esta sede no tiene fila de existencias todavía, y eso es un cero
         // legítimo —puede aparecer en el estante y hay que registrarlo—.
-        const item = await this.stockItemModel
-          .findOne({ productId: product._id, sedeId })
-          .exec();
+        const item = await this.existencias.buscar(product.id, sedeId);
         const actual = item?.qty ?? 0;
 
         if (row.expected !== undefined && row.expected !== actual) {
@@ -597,8 +542,8 @@ export class StockService {
     const sedes = await this.sedes.list();
     const sedeByKey = new Map<string, string>();
     for (const s of sedes) {
-      sedeByKey.set(norm(s.name), s._id.toString());
-      if (s.code) sedeByKey.set(norm(s.code), s._id.toString());
+      sedeByKey.set(norm(s.name), s.id);
+      if (s.code) sedeByKey.set(norm(s.code), s.id);
     }
 
     for (let i = 0; i < rows.length; i += 1) {
@@ -623,7 +568,7 @@ export class StockService {
 
         await this.entry(
           {
-            productId: product._id.toString(),
+            productId: product.id,
             sedeId,
             qty,
             unitCost: row.unitCost,
@@ -662,17 +607,18 @@ export class StockService {
     const product = await this.products.getOrFail(dto.productId);
     await this.sedes.findOrFail(dto.fromSedeId);
     await this.sedes.findOrFail(dto.toSedeId);
-    const fromSedeId = new Types.ObjectId(dto.fromSedeId);
-    const toSedeId = new Types.ObjectId(dto.toSedeId);
-    const transferGroupId = new Types.ObjectId().toString();
+    const fromSedeId = dto.fromSedeId;
+    const toSedeId = dto.toSedeId;
+    // Misma forma (24 hex) que el id de grupo que siempre se guardó.
+    const transferGroupId = randomBytes(12).toString('hex');
 
-    return this.withTransaction(async (session) => {
+    return this.withTransaction(async (unidad) => {
       // 1. Salida en la sede de origen (FEFO).
       const { item: fromItem, portions } = await this.consume(
         product,
         fromSedeId,
         dto.qty,
-        session,
+        unidad,
       );
       await this.recordExits(
         'transfer_out',
@@ -680,65 +626,54 @@ export class StockService {
         fromSedeId,
         fromItem,
         portions,
-        session,
+        unidad,
         { note: dto.note, user, transferGroupId },
       );
 
       // 2. Entrada en la sede destino, conservando lote y vencimiento.
-      const toItem = await this.stockItemModel
-        .findOneAndUpdate(
-          { productId: product._id, sedeId: toSedeId },
-          { $inc: { qty: dto.qty } },
-          { upsert: true, new: true, session },
-        )
-        .exec();
+      const toItem = await this.existencias.sumar(product.id, toSedeId, dto.qty, unidad);
 
       let balance = toItem.qty - dto.qty;
       for (const portion of portions) {
-        let destLot: StockLotDocument | undefined;
+        let destLot: LoteData | undefined;
         if (portion.lot) {
           // Si en destino ya existe el mismo lote (código + vencimiento), se suma.
           destLot =
-            (await this.lotModel
-              .findOneAndUpdate(
-                {
-                  productId: product._id,
-                  sedeId: toSedeId,
-                  lotCode: portion.lot.lotCode,
-                  expiresAt: portion.lot.expiresAt ?? null,
-                },
-                { $inc: { qty: portion.qty, initialQty: portion.qty } },
-                { new: true, session },
-              )
-              .exec()) ?? undefined;
+            (await this.lotes.sumarAExistente(
+              {
+                productoId: product.id,
+                sedeId: toSedeId,
+                lotCode: portion.lot.lotCode,
+                expiresAt: portion.lot.expiresAt ?? null,
+              },
+              portion.qty,
+              unidad,
+            )) ?? undefined;
           if (!destLot) {
-            const [created] = await this.lotModel.create(
-              [
-                {
-                  productId: product._id,
-                  sedeId: toSedeId,
-                  lotCode: portion.lot.lotCode,
-                  supplier: portion.lot.supplier,
-                  expiresAt: portion.lot.expiresAt,
-                  qty: portion.qty,
-                  initialQty: portion.qty,
-                  unitCost: portion.lot.unitCost,
-                  receivedAt: new Date(),
-                },
-              ],
-              { session },
+            destLot = await this.lotes.crear(
+              {
+                productId: product.id,
+                sedeId: toSedeId,
+                lotCode: portion.lot.lotCode,
+                supplier: portion.lot.supplier,
+                expiresAt: portion.lot.expiresAt,
+                qty: portion.qty,
+                initialQty: portion.qty,
+                unitCost: portion.lot.unitCost,
+                receivedAt: new Date(),
+              },
+              unidad,
             );
-            destLot = created;
           }
         }
         balance += portion.qty;
-        await this.movementModel.create(
+        await this.movimientos.registrar(
           [
             {
               type: 'transfer_in' satisfies MovementType,
-              productId: product._id,
+              productId: product.id,
               sedeId: toSedeId,
-              lotId: destLot?._id,
+              lotId: destLot?.id,
               delta: portion.qty,
               balanceAfter: balance,
               unitCost: portion.lot?.unitCost,
@@ -748,7 +683,7 @@ export class StockService {
               userEmail: user.email,
             },
           ],
-          { session },
+          { unidad },
         );
       }
 
@@ -792,7 +727,7 @@ export class StockService {
     meta: { note?: string; reason?: string } = {},
   ): Promise<ConsumedLine[]> {
     await this.sedes.findOrFail(sedeId);
-    const sede = new Types.ObjectId(sedeId);
+    const sede = sedeId;
     const items = await Promise.all(
       lines.map(async (l) => ({
         product: await this.products.getOrFail(l.productId),
@@ -800,16 +735,16 @@ export class StockService {
       })),
     );
 
-    return this.withTransaction(async (session) => {
+    return this.withTransaction(async (unidad) => {
       const consumed: ConsumedLine[] = [];
       for (const { product, qty } of items) {
         const { item, portions } = await this.consume(
           product,
           sede,
           qty,
-          session,
+          unidad,
         );
-        await this.recordExits(type, product, sede, item, portions, session, {
+        await this.recordExits(type, product, sede, item, portions, unidad, {
           user,
           note: meta.note,
           reason: meta.reason,
@@ -835,7 +770,7 @@ export class StockService {
     }[],
     user: JwtUser,
   ): Promise<void> {
-    const sede = new Types.ObjectId(sedeId);
+    const sede = sedeId;
     // Cargar productos fuera de la transacción (falla claro si alguno ya no existe).
     const loaded = await Promise.all(
       units.map(async (u) => ({
@@ -845,15 +780,9 @@ export class StockService {
       })),
     );
 
-    await this.withTransaction(async (session) => {
+    await this.withTransaction(async (unidad) => {
       for (const { product, qty, consumedLots } of loaded) {
-        const item = await this.stockItemModel
-          .findOneAndUpdate(
-            { productId: product._id, sedeId: sede },
-            { $inc: { qty } },
-            { upsert: true, new: true, session },
-          )
-          .exec();
+        const item = await this.existencias.sumar(product.id, sede, qty, unidad);
 
         // Reparte la devolución en las porciones de lote consumidas; si no había
         // lotes (producto sin trackLots), una sola porción por el total.
@@ -864,24 +793,16 @@ export class StockService {
         let balance = item.qty - qty; // saldo antes de la devolución
         for (const portion of portions) {
           if (portion.lotId) {
-            await this.lotModel
-              .updateOne(
-                { _id: new Types.ObjectId(portion.lotId) },
-                { $inc: { qty: portion.qty } },
-                { session },
-              )
-              .exec();
+            await this.lotes.devolver(portion.lotId, portion.qty, unidad);
           }
           balance += portion.qty;
-          await this.movementModel.create(
+          await this.movimientos.registrar(
             [
               {
                 type: 'sale_void' satisfies MovementType,
-                productId: product._id,
+                productId: product.id,
                 sedeId: sede,
-                lotId: portion.lotId
-                  ? new Types.ObjectId(portion.lotId)
-                  : undefined,
+                lotId: portion.lotId,
                 delta: portion.qty,
                 balanceAfter: balance,
                 unitCost: portion.unitCost,
@@ -890,7 +811,7 @@ export class StockService {
                 userEmail: user.email,
               },
             ],
-            { session },
+            { unidad },
           );
         }
       }
@@ -906,25 +827,16 @@ export class StockService {
     // Se anota antes de borrar la ficha: después ya no habría de dónde sacar la
     // ruta y el archivo se quedaría para siempre en el store, pagándose.
     const imagePathname = product.imagePathname;
-    const result = await this.withTransaction(async (session) => {
-      await this.movementModel
-        .deleteMany({ productId: product._id })
-        .session(session ?? null)
-        .exec();
-      await this.lotModel
-        .deleteMany({ productId: product._id })
-        .session(session ?? null)
-        .exec();
-      await this.stockItemModel
-        .deleteMany({ productId: product._id })
-        .session(session ?? null)
-        .exec();
-      await product.deleteOne({ session });
+    const result = await this.withTransaction(async (unidad) => {
+      await this.movimientos.eliminarDeProducto(product.id, unidad);
+      await this.lotes.eliminarDeProducto(product.id, unidad);
+      await this.existencias.eliminarDeProducto(product.id, unidad);
+      await this.productos.eliminar(product.id, unidad);
       return { ok: true };
     });
     // Retira también su vendible automático del POS (fuera de la transacción:
     // el catálogo no participa del arrastre de inventario).
-    await this.products.syncCatalogRemoved(product._id);
+    await this.products.syncCatalogRemoved(product.id);
     // Y su foto. Va después de borrar: si esto falla queda un archivo huérfano,
     // no un producto que no se pudo eliminar.
     if (imagePathname) await this.products.removeStoredImage(imagePathname);
@@ -943,12 +855,7 @@ export class StockService {
    * sustituye al decremento condicional, solo evita el caso común.
    */
   async availableQty(productId: string, sedeId: string): Promise<number> {
-    const item = await this.stockItemModel
-      .findOne({
-        productId: new Types.ObjectId(productId),
-        sedeId: new Types.ObjectId(sedeId),
-      })
-      .exec();
+    const item = await this.existencias.buscar(productId, sedeId);
     return item?.qty ?? 0;
   }
 
@@ -960,83 +867,39 @@ export class StockService {
    * producto convierte una pantalla en una tormenta de consultas.
    */
   async qtyByProduct(
-    productIds: (Types.ObjectId | string)[],
+    productIds: string[],
     sedeId?: string,
     restrict?: string[] | null,
   ): Promise<Map<string, number>> {
-    if (productIds.length === 0) return new Map();
-    const match: Record<string, unknown> = {
-      productId: { $in: productIds.map((id) => new Types.ObjectId(id)) },
-      ...(this.sedeMatch(sedeId, restrict) ?? {}),
-    };
-    const rows = await this.stockItemModel.aggregate<{
-      _id: Types.ObjectId;
-      qty: number;
-    }>([
-      { $match: match },
-      { $group: { _id: '$productId', qty: { $sum: '$qty' } } },
-    ]);
-    return new Map(rows.map((r) => [r._id.toString(), r.qty]));
+    return this.existencias.sumarPorProducto(productIds, {
+      sedeId,
+      restringirA: restrict,
+    });
   }
 
   /** Existencias consolidadas (opcionalmente filtradas por sede). */
   async stock(sedeId?: string, restrict?: string[] | null) {
-    const sedeMatch = this.sedeMatch(sedeId, restrict);
-    const filter = sedeMatch ?? {};
-    const items = await this.stockItemModel
-      .find(filter)
-      // Anidado: la UI muestra la categoría del producto en existencias.
-      .populate({
-        path: 'productId',
-        model: this.productModel,
-        populate: {
-          path: 'categoryId',
-          select: 'name',
-          model: this.categoryModel,
-        },
-      })
-      .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-      .sort({ updatedAt: -1 })
-      .exec();
+    const filtro = { sedeId, restringirA: restrict };
+    const items = await this.existencias.listar(filtro);
+
+    // Lo que antes resolvía `populate`: producto (con su categoría) y sede.
+    const productos = await this.productosPorId(items.map((i) => i.productId));
+    const sedes = await this.sedesPorId();
 
     // Resumen de lotes vigentes por producto+sede para vencimientos y valor.
     // `value` = Σ (qty × unitCost) del lote: costo real de lo que hay en bodega.
-    const lotFilter: Record<string, unknown> = {
-      qty: { $gt: 0 },
-      ...sedeMatch,
-    };
-    const lotSummary = await this.lotModel.aggregate<{
-      _id: { productId: Types.ObjectId; sedeId: Types.ObjectId };
-      lotCount: number;
-      nextExpiresAt: Date | null;
-      value: number;
-    }>([
-      { $match: lotFilter },
-      {
-        $group: {
-          _id: { productId: '$productId', sedeId: '$sedeId' },
-          lotCount: { $sum: 1 },
-          nextExpiresAt: { $min: '$expiresAt' },
-          value: { $sum: { $multiply: ['$qty', '$unitCost'] } },
-        },
-      },
-    ]);
+    const lotSummary = await this.lotes.resumenPorProductoYSede(filtro);
     const summaryMap = new Map(
-      lotSummary.map((s) => [
-        `${s._id.productId.toString()}:${s._id.sedeId.toString()}`,
-        s,
-      ]),
+      lotSummary.map((s) => [`${s.productId}:${s.sedeId}`, s]),
     );
 
     return (
       items
         // Descarta referencias huérfanas (producto o sede borrados físicamente).
-        .filter((item) => item.productId && item.sedeId)
+        .filter((item) => productos.has(item.productId) && sedes.has(item.sedeId))
         .map((item) => {
-          const product = item.productId as unknown as ProductDocument;
-          const key = `${product._id.toString()}:${(
-            item.sedeId as unknown as { _id: Types.ObjectId }
-          )._id.toString()}`;
+          const product = productos.get(item.productId)!;
+          const key = `${item.productId}:${item.sedeId}`;
           const summary = summaryMap.get(key);
           // Valor a costo real: si hay lotes, suma su (qty × unitCost); si el
           // producto no maneja lotes, se aproxima con qty × costo del producto.
@@ -1044,9 +907,9 @@ export class StockService {
             ? summary.value
             : item.qty * (product.cost ?? 0);
           return {
-            id: item._id.toString(),
+            id: item.id,
             product,
-            sede: item.sedeId,
+            sede: sedes.get(item.sedeId)!,
             qty: item.qty,
             minStock: item.minStock ?? product.minStock ?? 0,
             lotCount: summary?.lotCount ?? 0,
@@ -1059,19 +922,19 @@ export class StockService {
 
   /** Lotes vigentes de un producto (FEFO). */
   async lots(productId: string, sedeId?: string, restrict?: string[] | null) {
-    if (!Types.ObjectId.isValid(productId)) {
+    if (!esIdValido(productId)) {
       throw new NotFoundException('Producto no encontrado');
     }
-    const filter: Record<string, unknown> = {
-      productId: new Types.ObjectId(productId),
-      qty: { $gt: 0 },
-      ...this.sedeMatch(sedeId, restrict),
-    };
-    const lots = await this.lotModel
-      .find(filter)
-      .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-      .exec();
-    return this.sortFefo(lots);
+    const lots = await this.lotes.listarVigentes({
+      productoId: productId,
+      sedeId,
+      restringirA: restrict,
+    });
+    const sedes = await this.sedesPorId();
+    return this.sortFefo(lots).map((l) => ({
+      ...l,
+      sedeId: sedes.get(l.sedeId) ?? null,
+    }));
   }
 
   /**
@@ -1090,7 +953,7 @@ export class StockService {
   async allLots(query: {
     sedeId?: string;
     productId?: string;
-    status?: 'all' | 'expired' | 'expiring' | 'ok';
+    status?: EstadoVencimiento;
     days?: number;
     restrict?: string[] | null;
   }) {
@@ -1099,33 +962,29 @@ export class StockService {
     const limitDate = new Date();
     limitDate.setDate(limitDate.getDate() + days);
 
-    const filter: Record<string, unknown> = {
-      qty: { $gt: 0 },
-      ...this.sedeMatch(query.sedeId, query.restrict),
+    const lots = await this.lotes.listarPorEstado({
+      sedeId: query.sedeId,
+      restringirA: query.restrict,
+      productoId: query.productId,
+      estado: query.status,
+      ahora: now,
+      limite: limitDate,
+      tope: 500,
+    });
+    const productos = await this.productosPorId(lots.map((l) => l.productId));
+    const sedes = await this.sedesPorId();
+
+    return {
+      days,
+      rows: this.sortFefo(lots).map((l) => ({
+        ...l,
+        productId: this.refProducto(
+          productos.get(l.productId),
+          ['sku', 'name', 'unit', 'trackLots', 'perishable', 'imageUrl'],
+        ),
+        sedeId: sedes.get(l.sedeId) ?? null,
+      })),
     };
-    if (query.productId && Types.ObjectId.isValid(query.productId)) {
-      filter.productId = new Types.ObjectId(query.productId);
-    }
-    if (query.status === 'expired') {
-      filter.expiresAt = { $lt: now };
-    } else if (query.status === 'expiring') {
-      filter.expiresAt = { $gte: now, $lte: limitDate };
-    } else if (query.status === 'ok') {
-      filter.$or = [{ expiresAt: { $gt: limitDate } }, { expiresAt: null }];
-    }
-
-    const lots = await this.lotModel
-      .find(filter)
-      .populate({
-        path: 'productId',
-        select: 'sku name unit trackLots perishable imageUrl',
-        model: this.productModel,
-      })
-      .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-      .limit(500)
-      .exec();
-
-    return { days, rows: this.sortFefo(lots) };
   }
 
   /** Kardex paginado. */
@@ -1137,39 +996,41 @@ export class StockService {
     limit?: number;
     restrict?: string[] | null;
   }) {
-    const filter: Record<string, unknown> = {
-      ...this.sedeMatch(query.sedeId, query.restrict),
-    };
-    if (query.productId) filter.productId = new Types.ObjectId(query.productId);
-    if (query.type) filter.type = query.type;
-
     const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
     const page = Math.max(query.page ?? 1, 1);
 
-    const [total, rows] = await Promise.all([
-      this.movementModel.countDocuments(filter).exec(),
-      this.movementModel
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .populate({
-          path: 'productId',
-          select: 'sku name unit',
-          model: this.productModel,
-        })
-        .populate({
-          path: 'sedeId',
-          select: 'code name',
-          model: this.sedeModel,
-        })
-        .populate({
-          path: 'lotId',
-          select: 'lotCode expiresAt',
-          model: this.lotModel,
-        })
-        .exec(),
-    ]);
+    const { total, rows: movimientos } = await this.movimientos.listarPaginado(
+      {
+        sedeId: query.sedeId,
+        restringirA: query.restrict,
+        productoId: query.productId,
+        type: query.type,
+      },
+      page,
+      limit,
+    );
+    const productos = await this.productosPorId(movimientos.map((m) => m.productId));
+    const sedes = await this.sedesPorId();
+    const lotes = new Map(
+      (
+        await this.lotes.buscarPorIds(
+          movimientos.map((m) => m.lotId).filter((id): id is string => !!id),
+        )
+      ).map((l) => [l.id, l]),
+    );
+
+    const rows = movimientos.map((m) => ({
+      ...m,
+      productId: this.refProducto(productos.get(m.productId), ['sku', 'name', 'unit']),
+      sedeId: sedes.get(m.sedeId) ?? null,
+      ...(m.lotId
+        ? {
+            lotId: lotes.has(m.lotId)
+              ? proyectar(lotes.get(m.lotId)!, ['lotCode', 'expiresAt'])
+              : null,
+          }
+        : {}),
+    }));
 
     return { total, page, limit, rows };
   }
@@ -1197,27 +1058,15 @@ export class StockService {
     to?: string;
     restrict?: string[] | null;
   }) {
-    const filter: Record<string, unknown> = {
-      type: 'waste',
-      ...this.sedeMatch(query.sedeId, query.restrict),
-    };
-    const rango: Record<string, Date> = {};
-    if (query.from) rango.$gte = new Date(`${query.from}T00:00:00`);
     // El `to` es inclusivo: quien escribe "hasta el 30" espera que el 30 entre.
-    if (query.to) rango.$lte = new Date(`${query.to}T23:59:59.999`);
-    if (Object.keys(rango).length > 0) filter.createdAt = rango;
-
-    const movimientos = await this.movementModel
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .limit(5000)
-      .populate({
-        path: 'productId',
-        select: 'sku name unit',
-        model: this.productModel,
-      })
-      .populate({ path: 'sedeId', select: 'code name', model: this.sedeModel })
-      .exec();
+    const movimientos = await this.movimientos.listarMermas({
+      sedeId: query.sedeId,
+      restringirA: query.restrict,
+      desde: query.from ? new Date(`${query.from}T00:00:00`) : undefined,
+      hasta: query.to ? new Date(`${query.to}T23:59:59.999`) : undefined,
+      tope: 5000,
+    });
+    const productos = await this.productosPorId(movimientos.map((m) => m.productId));
 
     type Fila = {
       productId: string;
@@ -1236,19 +1085,14 @@ export class StockService {
     let totalValue = 0;
 
     for (const m of movimientos) {
-      const product = m.productId as unknown as {
-        _id: Types.ObjectId;
-        sku?: string;
-        name?: string;
-        unit?: string;
-      } | null;
-      if (!product?._id) continue; // producto borrado: no se puede reportar
+      const product = productos.get(m.productId);
+      if (!product) continue; // producto borrado: no se puede reportar
 
       // El `delta` de una salida es negativo; la merma se lee en positivo.
       const qty = Math.abs(m.delta);
       const value = cop(qty * (m.unitCost ?? 0));
       const razon = m.reason ?? 'otro';
-      const key = product._id.toString();
+      const key = product.id;
 
       const fila = porProducto.get(key) ?? {
         productId: key,
@@ -1290,32 +1134,23 @@ export class StockService {
 
   /** Alertas: stock bajo + lotes vencidos o por vencer. */
   async alerts(sedeId?: string, days = 7, restrict?: string[] | null) {
-    const [stock, expiringLots] = await Promise.all([
+    const limitDate = new Date();
+    limitDate.setDate(limitDate.getDate() + days);
+    const [stock, vencen] = await Promise.all([
       this.stock(sedeId, restrict),
-      (async () => {
-        const limitDate = new Date();
-        limitDate.setDate(limitDate.getDate() + days);
-        const filter: Record<string, unknown> = {
-          qty: { $gt: 0 },
-          expiresAt: { $lte: limitDate },
-          ...this.sedeMatch(sedeId, restrict),
-        };
-        return this.lotModel
-          .find(filter)
-          .sort({ expiresAt: 1 })
-          .populate({
-            path: 'productId',
-            select: 'sku name unit perishable',
-            model: this.productModel,
-          })
-          .populate({
-            path: 'sedeId',
-            select: 'code name',
-            model: this.sedeModel,
-          })
-          .exec();
-      })(),
+      this.lotes.listarQueVencenAntesDe({
+        sedeId,
+        restringirA: restrict,
+        limite: limitDate,
+      }),
     ]);
+    const productos = await this.productosPorId(vencen.map((l) => l.productId));
+    const sedes = await this.sedesPorId();
+    const expiringLots = vencen.map((l) => ({
+      ...l,
+      productId: this.refProducto(productos.get(l.productId), ['sku', 'name', 'unit', 'perishable']),
+      sedeId: sedes.get(l.sedeId) ?? null,
+    }));
 
     const now = new Date();
     const lowStock = stock.filter(
@@ -1329,21 +1164,28 @@ export class StockService {
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
-  /**
-   * Construye el match por sede: una sede concreta, o `{ $in }` con las sedes
-   * permitidas del usuario (aislamiento), o `null` si no hay restricción.
-   */
-  private sedeMatch(
-    sedeId?: string,
-    restrict?: string[] | null,
+  /** Fichas por id, con su categoría resuelta (lo que antes hacía `populate`). */
+  private async productosPorId(ids: string[]): Promise<Map<string, ProductoListado>> {
+    const unicos = [...new Set(ids)];
+    const fichas = await this.productos.buscarPorIds(unicos);
+    const conCategoria = await this.products.withCategory(fichas);
+    return new Map(conCategoria.map((p) => [p.id, p]));
+  }
+
+  /** Sedes por id, con la forma mínima con que se muestran dentro de otra fila. */
+  private async sedesPorId(): Promise<Map<string, SedeRef>> {
+    const todas = await this.sedes.list();
+    return new Map(
+      todas.map((s) => [s.id, { _id: s.id, code: s.code, name: s.name }]),
+    );
+  }
+
+  /** El producto reducido a `campos` (más su `_id`), o `null` si ya no existe. */
+  private refProducto(
+    product: ProductoListado | undefined,
+    campos: readonly (keyof ProductoListado)[],
   ): Record<string, unknown> | null {
-    if (sedeId) return { sedeId: new Types.ObjectId(sedeId) };
-    if (restrict) {
-      return {
-        sedeId: { $in: restrict.map((id) => new Types.ObjectId(id)) },
-      };
-    }
-    return null;
+    return product ? proyectar(product, campos) : null;
   }
 
   private generateLotCode(prefix = 'L'): string {
@@ -1354,7 +1196,9 @@ export class StockService {
   }
 
   /** Orden FEFO: primero lo que vence primero; sin vencimiento, al final. */
-  private sortFefo(lots: StockLotDocument[]): StockLotDocument[] {
+  private sortFefo<T extends { expiresAt?: Date | null; receivedAt: Date }>(
+    lots: T[],
+  ): T[] {
     return [...lots].sort((a, b) => {
       if (a.expiresAt && b.expiresAt) {
         return a.expiresAt.getTime() - b.expiresAt.getTime();
@@ -1370,26 +1214,17 @@ export class StockService {
    * consume FEFO (o el lote indicado) y devuelve las porciones usadas.
    */
   private async consume(
-    product: ProductDocument,
-    sedeId: Types.ObjectId,
+    product: ProductoData,
+    sedeId: string,
     qty: number,
-    session: ClientSession | undefined,
+    unidad: UnidadDeTrabajo | undefined,
     lotId?: string,
-  ): Promise<{ item: StockItemDocument; portions: ConsumedPortion[] }> {
+  ): Promise<{ item: ExistenciaData; portions: ConsumedPortion[] }> {
     // Decremento condicional: falla si no hay stock suficiente (protege
     // también frente a operaciones concurrentes).
-    const item = await this.stockItemModel
-      .findOneAndUpdate(
-        { productId: product._id, sedeId, qty: { $gte: qty } },
-        { $inc: { qty: -qty } },
-        { new: true, session },
-      )
-      .exec();
+    const item = await this.existencias.descontarSiHay(product.id, sedeId, qty, unidad);
     if (!item) {
-      const current = await this.stockItemModel
-        .findOne({ productId: product._id, sedeId })
-        .session(session ?? null)
-        .exec();
+      const current = await this.existencias.buscar(product.id, sedeId, unidad);
       throw new BadRequestException(
         `Stock insuficiente de ${product.name}: hay ${current?.qty ?? 0} y se requieren ${qty}`,
       );
@@ -1399,19 +1234,13 @@ export class StockService {
       return { item, portions: [{ qty }] };
     }
 
-    let candidates: StockLotDocument[];
+    let candidates: LoteData[];
     if (lotId) {
-      const lot = await this.lotModel
-        .findOne({ _id: lotId, productId: product._id, sedeId })
-        .session(session ?? null)
-        .exec();
+      const lot = await this.lotes.buscarDeProductoEnSede(lotId, product.id, sedeId, unidad);
       if (!lot) throw new NotFoundException('Lote no encontrado');
       candidates = [lot];
     } else {
-      const open = await this.lotModel
-        .find({ productId: product._id, sedeId, qty: { $gt: 0 } })
-        .session(session ?? null)
-        .exec();
+      const open = await this.lotes.listarAbiertos(product.id, sedeId, unidad);
       candidates = this.sortFefo(open);
     }
 
@@ -1421,9 +1250,9 @@ export class StockService {
       if (remaining <= 0) break;
       const take = Math.min(lot.qty, remaining);
       if (take <= 0) continue;
-      lot.qty -= take;
-      await lot.save({ session });
-      portions.push({ lot, qty: take });
+      const restante = lot.qty - take;
+      await this.lotes.fijarCantidad(lot.id, restante, unidad);
+      portions.push({ lot: { ...lot, qty: restante }, qty: take });
       remaining -= take;
     }
     if (remaining > 0) {
@@ -1437,30 +1266,30 @@ export class StockService {
   /** Registra los movimientos de salida (uno por lote consumido). */
   private async recordExits(
     type: MovementType,
-    product: ProductDocument,
-    sedeId: Types.ObjectId,
-    item: StockItemDocument,
+    product: ProductoData,
+    sedeId: string,
+    item: ExistenciaData,
     portions: ConsumedPortion[],
-    session: ClientSession | undefined,
+    unidad: UnidadDeTrabajo | undefined,
     meta: {
       reason?: string;
       note?: string;
       transferGroupId?: string;
       user: JwtUser;
     },
-  ): Promise<StockMovementDocument[]> {
+  ): Promise<MovimientoData[]> {
     const totalOut = portions.reduce((sum, p) => sum + p.qty, 0);
     let balance = item.qty + totalOut; // saldo antes de la salida
-    const movements: StockMovementDocument[] = [];
+    const movements: MovimientoData[] = [];
     for (const portion of portions) {
       balance -= portion.qty;
-      const created = await this.movementModel.create(
+      const created = await this.movimientos.registrar(
         [
           {
             type,
-            productId: product._id,
+            productId: product.id,
             sedeId,
-            lotId: portion.lot?._id,
+            lotId: portion.lot?.id,
             delta: -portion.qty,
             balanceAfter: balance,
             unitCost: portion.lot?.unitCost,
@@ -1471,7 +1300,7 @@ export class StockService {
             userEmail: meta.user.email,
           },
         ],
-        { session },
+        { unidad },
       );
       movements.push(...created);
     }

@@ -18,6 +18,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { StockService } from './stock.service';
+import { crearFakesInventario } from './stock.fakes';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -33,10 +34,8 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  *    salen el costo de venta y el costo del terminado de producción. Si se
  *    consumiera del lote equivocado, el margen queda mal calculado en silencio.
  *
- * El servicio se instancia DIRECTAMENTE con dependencias mockeadas. El
- * constructor es:
- *   (stockItemModel, lotModel, movementModel, tenant, products, sedes,
- *    productModel, categoryModel, sedeModel)
+ * El servicio se instancia DIRECTAMENTE con repositorios en memoria
+ * (`stock.fakes.ts`) y un servicio de productos y de sedes simulados.
  */
 describe('StockService.consumeLines · FEFO y costo real', () => {
   const sedeId = new Types.ObjectId();
@@ -53,7 +52,8 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
 
   /** Ítem de inventario que controla lotes. */
   const harina = {
-    _id: harinaId,
+    id: harinaId.toString(),
+    _id: harinaId.toString(),
     name: 'Harina',
     trackLots: true,
     cost: 3_000,
@@ -66,66 +66,44 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
     receivedAt?: string;
     unitCost: number;
   }) {
+    const id = new Types.ObjectId().toString();
     return {
-      _id: new Types.ObjectId(),
-      productId: harinaId,
-      sedeId,
+      id,
+      _id: id,
+      productId: harinaId.toString(),
+      sedeId: sedeId.toString(),
+      lotCode: `L-${id.slice(-4)}`,
       qty: opts.qty,
+      initialQty: opts.qty,
       expiresAt: opts.expiresAt ? new Date(`${opts.expiresAt}T00:00:00`) : null,
       receivedAt: new Date(`${opts.receivedAt ?? '2026-01-01'}T00:00:00`),
       unitCost: opts.unitCost,
-      save: vi.fn().mockResolvedValue(undefined),
     };
   }
 
-  let stockItemModel: any;
-  let lotModel: any;
-  let movementModel: any;
-  let products: any;
+  let fakes: ReturnType<typeof crearFakesInventario>;
   let service: StockService;
-  /** Existencia consolidada tras el descuento (la devuelve el $inc condicional). */
-  let itemTrasDescuento: { qty: number } | null;
 
-  function build(lots: any[], product: any = harina) {
-    itemTrasDescuento = { qty: 100 };
-    stockItemModel = {
-      findOneAndUpdate: vi.fn(() => ({
-        exec: () => Promise.resolve(itemTrasDescuento),
-      })),
-      findOne: vi.fn(() => ({
-        session: () => ({ exec: () => Promise.resolve({ qty: 2 }) }),
-      })),
-    };
-    lotModel = {
-      find: vi.fn(() => ({
-        session: () => ({ exec: () => Promise.resolve(lots) }),
-      })),
-      findOne: vi.fn(() => ({
-        session: () => ({ exec: () => Promise.resolve(lots[0] ?? null) }),
-      })),
-    };
-    movementModel = {
-      create: vi.fn((docs: unknown[]) => Promise.resolve(docs)),
-    };
-    products = { getOrFail: vi.fn().mockResolvedValue(product) };
-
+  function build(lots: ReturnType<typeof lote>[], product: any = harina) {
+    // Existencia consolidada de 100; los lotes llegan en orden arbitrario.
+    fakes = crearFakesInventario({
+      items: [{ id: 'i1', _id: 'i1', productId: harina.id, sedeId: sedeId.toString(), qty: 100 }],
+      lotes: lots as never,
+    });
     service = new StockService(
-      stockItemModel as never,
-      lotModel as never,
-      movementModel as never,
-      // Sin replica set el servicio corre sin sesión; se imita ese camino.
-      { connectionFor: () => ({ transaction: (cb: any) => cb(undefined) }) } as never,
-      products as never,
+      fakes.existencias,
+      fakes.lotes,
+      fakes.movimientos,
+      fakes.transaccion,
+      { getOrFail: vi.fn().mockResolvedValue(product) } as never,
       { findOrFail: vi.fn().mockResolvedValue({ _id: sedeId }) } as never,
-      {} as never,
-      {} as never,
       {} as never,
     );
   }
 
   /** Movimientos de kardex escritos, aplanados. */
   function kardex(): any[] {
-    return movementModel.create.mock.calls.flatMap((c: any[]) => c[0]);
+    return fakes.state.movs as any[];
   }
 
   beforeEach(() => {
@@ -144,9 +122,9 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
       .then((consumed) => {
         const portions = consumed[0]!.portions;
         expect(portions).toHaveLength(1);
-        expect(portions[0]!.lot).toBe(nuevo);
-        expect(nuevo.qty).toBe(40);
-        expect(viejo.qty).toBe(50);
+        expect(portions[0]!.lot!.id).toBe(nuevo.id);
+        expect(fakes.state.lotes.find((l) => l.id === nuevo.id)!.qty).toBe(40);
+        expect(fakes.state.lotes.find((l) => l.id === viejo.id)!.qty).toBe(50);
       });
   });
 
@@ -171,8 +149,8 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
       0,
     );
     expect(costo).toBe(78_000);
-    expect(primero.qty).toBe(0);
-    expect(segundo.qty).toBe(15);
+    expect(fakes.state.lotes.find((l) => l.id === primero.id)!.qty).toBe(0);
+    expect(fakes.state.lotes.find((l) => l.id === segundo.id)!.qty).toBe(15);
   });
 
   it('los lotes sin vencimiento van al final, y entre ellos manda el más antiguo', async () => {
@@ -200,17 +178,17 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
       user,
     );
 
-    expect(consumed[0]!.portions.map((p) => p.lot)).toEqual([
-      conVencimiento,
-      sinVencerViejo,
-      sinVencerNuevo,
+    expect(consumed[0]!.portions.map((p) => p.lot!.id)).toEqual([
+      conVencimiento.id,
+      sinVencerViejo.id,
+      sinVencerNuevo.id,
     ]);
   });
 
   it('no descuenta nada si la existencia consolidada no alcanza', async () => {
     build([lote({ qty: 100, expiresAt: '2026-10-01', unitCost: 3_000 })]);
-    // El $inc condicional no encuentra existencia suficiente.
-    itemTrasDescuento = null;
+    // El descuento condicional no encuentra existencia suficiente.
+    fakes.state.items[0]!.qty = 0;
 
     await expect(
       service.consumeLines(
@@ -220,7 +198,7 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
         user,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(movementModel.create).not.toHaveBeenCalled();
+    expect(fakes.state.movs).toHaveLength(0);
   });
 
   it('falla si los lotes no cubren la cantidad, aunque la existencia diga que sí', async () => {
@@ -249,7 +227,7 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
     );
 
     expect(consumed[0]!.portions).toEqual([{ qty: 7 }]);
-    expect(lotModel.find).not.toHaveBeenCalled();
+    expect(fakes.state.lotes).toHaveLength(0);
   });
 
   describe('kardex', () => {
@@ -269,14 +247,13 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
       expect(movs).toHaveLength(2);
       expect(movs.map((m) => m.delta)).toEqual([-10, -15]);
       expect(movs.map((m) => m.unitCost)).toEqual([3_000, 3_200]);
-      expect(movs.map((m) => m.lotId)).toEqual([primero._id, segundo._id]);
+      expect(movs.map((m) => m.lotId)).toEqual([primero.id, segundo.id]);
     });
 
     it('el saldo del kardex baja porción a porción hasta la existencia final', async () => {
       const primero = lote({ qty: 10, expiresAt: '2026-10-01', unitCost: 3_000 });
       const segundo = lote({ qty: 30, expiresAt: '2026-12-01', unitCost: 3_200 });
       build([primero, segundo]);
-      itemTrasDescuento = { qty: 75 }; // 100 antes, se sacan 25
 
       await service.consumeLines(
         'sale',
@@ -288,7 +265,7 @@ describe('StockService.consumeLines · FEFO y costo real', () => {
       const movs = kardex();
       // 100 → 90 → 75: el último saldo es el que quedó en existencias.
       expect(movs.map((m) => m.balanceAfter)).toEqual([90, 75]);
-      expect(movs[movs.length - 1].balanceAfter).toBe(itemTrasDescuento!.qty);
+      expect(movs[movs.length - 1].balanceAfter).toBe(fakes.state.items[0]!.qty);
     });
 
     it('registra el tipo de salida que corresponde: vender no es fabricar', async () => {

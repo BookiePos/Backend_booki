@@ -17,6 +17,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { StockService } from './stock.service';
+import { crearFakesInventario } from './stock.fakes';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -47,39 +48,28 @@ describe('StockService.reverseSale · devolución por anulación', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  let stockItemModel: any;
-  let lotModel: any;
-  let movementModel: any;
+  let fakes: ReturnType<typeof crearFakesInventario>;
   let service: StockService;
 
-  /** Existencia consolidada resultante del $inc de la devolución. */
-  function build(qtyTrasDevolucion: number) {
-    stockItemModel = {
-      findOneAndUpdate: vi.fn(() => ({
-        exec: () => Promise.resolve({ qty: qtyTrasDevolucion }),
-      })),
-    };
-    lotModel = { updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })) };
-    movementModel = { create: vi.fn((docs: unknown[]) => Promise.resolve(docs)) };
-
+  /** Parte sin existencias: la devolución las crea (upsert) y las va subiendo. */
+  function build() {
+    fakes = crearFakesInventario();
     service = new StockService(
-      stockItemModel as never,
-      lotModel as never,
-      movementModel as never,
-      { connectionFor: () => ({ transaction: (cb: any) => cb(undefined) }) } as never,
+      fakes.existencias,
+      fakes.lotes,
+      fakes.movimientos,
+      fakes.transaccion,
       {
-        getOrFail: vi.fn().mockResolvedValue({ _id: productId, name: 'Harina' }),
+        getOrFail: vi.fn(async (id: string) => ({ id, _id: id, name: 'Harina' })),
       } as never,
       { findOrFail: vi.fn().mockResolvedValue({ _id: sedeId }) } as never,
-      {} as never,
-      {} as never,
       {} as never,
     );
   }
 
-  /** Movimientos de kardex escritos, aplanados. */
+  /** Movimientos de kardex escritos. */
   function kardex(): any[] {
-    return movementModel.create.mock.calls.flatMap((c: any[]) => c[0]);
+    return fakes.state.movs as any[];
   }
 
   beforeEach(() => {
@@ -87,7 +77,8 @@ describe('StockService.reverseSale · devolución por anulación', () => {
   });
 
   it('devuelve cada porción a SU lote, no todo al primero', async () => {
-    build(25);
+    build();
+    const devolver = vi.spyOn(fakes.lotes, 'devolver');
 
     await service.reverseSale(
       sedeId.toString(),
@@ -104,16 +95,15 @@ describe('StockService.reverseSale · devolución por anulación', () => {
       user,
     );
 
-    expect(lotModel.updateOne).toHaveBeenCalledTimes(2);
-    const [primera, segunda] = lotModel.updateOne.mock.calls;
-    expect(primera[0]._id.toString()).toBe(loteA.toString());
-    expect(primera[1]).toEqual({ $inc: { qty: 10 } });
-    expect(segunda[0]._id.toString()).toBe(loteB.toString());
-    expect(segunda[1]).toEqual({ $inc: { qty: 15 } });
+    expect(devolver).toHaveBeenCalledTimes(2);
+    expect(devolver.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      [loteA.toString(), 10],
+      [loteB.toString(), 15],
+    ]);
   });
 
   it('repone la cantidad total en la existencia consolidada', async () => {
-    build(25);
+    build();
 
     await service.reverseSale(
       sedeId.toString(),
@@ -127,13 +117,12 @@ describe('StockService.reverseSale · devolución por anulación', () => {
       user,
     );
 
-    expect(stockItemModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $inc: { qty: 25 },
-    });
+    expect(fakes.state.items).toHaveLength(1);
+    expect(fakes.state.items[0]!.qty).toBe(25);
   });
 
   it('conserva el costo original de cada lote en el kardex', async () => {
-    build(25);
+    build();
 
     await service.reverseSale(
       sedeId.toString(),
@@ -157,7 +146,7 @@ describe('StockService.reverseSale · devolución por anulación', () => {
   });
 
   it('el saldo del kardex sube porción a porción hasta la existencia final', async () => {
-    build(25); // había 0, se devuelven 25
+    build(); // había 0, se devuelven 25
 
     await service.reverseSale(
       sedeId.toString(),
@@ -179,7 +168,8 @@ describe('StockService.reverseSale · devolución por anulación', () => {
   });
 
   it('un producto sin lotes se devuelve en una sola porción', async () => {
-    build(7);
+    build();
+    const devolver = vi.spyOn(fakes.lotes, 'devolver');
 
     await service.reverseSale(
       sedeId.toString(),
@@ -187,7 +177,7 @@ describe('StockService.reverseSale · devolución por anulación', () => {
       user,
     );
 
-    expect(lotModel.updateOne).not.toHaveBeenCalled();
+    expect(devolver).not.toHaveBeenCalled();
     const movs = kardex();
     expect(movs).toHaveLength(1);
     expect(movs[0].delta).toBe(7);
@@ -195,7 +185,7 @@ describe('StockService.reverseSale · devolución por anulación', () => {
   });
 
   it('devuelve todas las líneas de la venta, no solo la primera', async () => {
-    build(10);
+    build();
     const otroProducto = new Types.ObjectId();
 
     await service.reverseSale(
@@ -215,12 +205,12 @@ describe('StockService.reverseSale · devolución por anulación', () => {
       user,
     );
 
-    expect(stockItemModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(fakes.state.items).toHaveLength(2);
     expect(kardex()).toHaveLength(2);
   });
 
   it('crea la existencia si el producto ya no la tenía en esa sede', async () => {
-    build(5);
+    build();
 
     await service.reverseSale(
       sedeId.toString(),
@@ -230,8 +220,6 @@ describe('StockService.reverseSale · devolución por anulación', () => {
 
     // upsert: si la fila se borró entre la venta y la anulación, la devolución
     // no puede perderse en silencio.
-    expect(stockItemModel.findOneAndUpdate.mock.calls[0][2]).toMatchObject({
-      upsert: true,
-    });
+    expect(fakes.state.items).toEqual([expect.objectContaining({ productId: productId.toString(), qty: 5 })]);
   });
 });

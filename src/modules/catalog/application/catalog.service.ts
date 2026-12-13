@@ -9,7 +9,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
-import { ProductDocument } from '../../inventory/infrastructure/schemas/product.schema';
+import type { ProductoData } from '../../inventory/domain/producto';
 import {
   CatalogProduct,
   CatalogProductDocument,
@@ -673,8 +673,11 @@ export class CatalogService {
    * pisan —incluidos los que publica Producción—, y si ya existe uno manual
    * para este ítem, no se duplica.
    */
-  async syncFromInventory(product: ProductDocument): Promise<void> {
-    const productId = product._id as Types.ObjectId;
+  async syncFromInventory(product: ProductoData): Promise<void> {
+    const productId = new Types.ObjectId(product.id);
+    const categoryId = product.categoryId
+      ? new Types.ObjectId(product.categoryId)
+      : undefined;
     const price = product.salePrice ?? 0;
     const isParent = Boolean(
       product.variantAxes && product.variantAxes.length > 0,
@@ -707,7 +710,7 @@ export class CatalogService {
     if (existingAuto) {
       existingAuto.sku = sku;
       existingAuto.name = product.name;
-      existingAuto.categoryId = product.categoryId;
+      existingAuto.categoryId = categoryId;
       existingAuto.salePrice = price;
       existingAuto.sourceType = 'inventory';
       existingAuto.inventoryProductId = productId;
@@ -730,7 +733,7 @@ export class CatalogService {
     await this.model.create({
       sku,
       name: product.name,
-      categoryId: product.categoryId,
+      categoryId,
       salePrice: price,
       ivaRate: 19,
       ivaType: 'gravado',

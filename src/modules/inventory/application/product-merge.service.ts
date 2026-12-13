@@ -1,23 +1,30 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Connection, Model, Types } from 'mongoose';
-import { TenantModelRegistry } from '../../../shared/tenancy/tenant-model.registry';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import {
-  Product,
-  ProductDocument,
-} from '../infrastructure/schemas/product.schema';
+  EXISTENCIA_REPOSITORY,
+  type ExistenciaRepository,
+} from '../domain/repositories/existencia.repository';
 import {
-  StockItem,
-  StockItemDocument,
-} from '../infrastructure/schemas/stock-item.schema';
+  LOTE_REPOSITORY,
+  type LoteRepository,
+} from '../domain/repositories/lote.repository';
 import {
-  StockLot,
-  StockLotDocument,
-} from '../infrastructure/schemas/stock-lot.schema';
+  MOVIMIENTO_REPOSITORY,
+  type MovimientoRepository,
+} from '../domain/repositories/movimiento.repository';
 import {
-  StockMovement,
-  StockMovementDocument,
-} from '../infrastructure/schemas/stock-movement.schema';
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../domain/repositories/producto.repository';
+import {
+  FUSION_PRODUCTOS_REPOSITORY,
+  type FusionProductosRepository,
+} from '../domain/repositories/fusion-productos.repository';
+import {
+  TRANSACCION_INVENTARIO,
+  type TransaccionInventario,
+  type UnidadDeTrabajo,
+} from '../domain/repositories/unidad-de-trabajo';
+import type { ProductoData } from '../domain/producto';
 import { ProductsService } from './products.service';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { MovementType } from '../domain/inventory.constants';
@@ -38,10 +45,6 @@ export interface MergeProductsResult {
   aliases: number;
   scans: number;
 }
-
-/** Estados en que un documento todavía va a mover inventario. */
-const OPEN_PURCHASE_ORDERS = ['draft', 'sent', 'partial'];
-const OPEN_PRODUCTION_ORDERS = ['draft', 'in_progress'];
 
 /**
  * Fusiona productos duplicados en uno.
@@ -65,15 +68,18 @@ export class ProductMergeService {
   private readonly logger = new Logger(ProductMergeService.name);
 
   constructor(
-    @InjectModel(Product.name)
-    private readonly productModel: Model<ProductDocument>,
-    @InjectModel(StockItem.name)
-    private readonly stockItemModel: Model<StockItemDocument>,
-    @InjectModel(StockLot.name)
-    private readonly lotModel: Model<StockLotDocument>,
-    @InjectModel(StockMovement.name)
-    private readonly movementModel: Model<StockMovementDocument>,
-    private readonly tenant: TenantModelRegistry,
+    @Inject(PRODUCTO_REPOSITORY)
+    private readonly productos: ProductoRepository,
+    @Inject(EXISTENCIA_REPOSITORY)
+    private readonly existencias: ExistenciaRepository,
+    @Inject(LOTE_REPOSITORY)
+    private readonly lotes: LoteRepository,
+    @Inject(MOVIMIENTO_REPOSITORY)
+    private readonly movimientos: MovimientoRepository,
+    @Inject(FUSION_PRODUCTOS_REPOSITORY)
+    private readonly fusion: FusionProductosRepository,
+    @Inject(TRANSACCION_INVENTARIO)
+    private readonly transaccion: TransaccionInventario,
     private readonly products: ProductsService,
   ) {}
 
@@ -111,17 +117,16 @@ export class ProductMergeService {
       scans: 0,
     };
 
-    const connection = this.tenant.connectionFor();
-    await this.withTransaction(connection, async (session) => {
+    await this.transaccion.ejecutar(async (unidad) => {
       for (const source of sources) {
-        await this.absorb(connection, target, source, user, result, session);
+        await this.absorb(target, source, user, result, unidad);
       }
     });
 
     // El vendible automático del POS se rehace fuera de la transacción, como
     // en el resto del inventario: el catálogo no participa del arrastre.
     for (const source of sources) {
-      await this.products.syncCatalogRemoved(source._id as Types.ObjectId);
+      await this.products.syncCatalogRemoved(source.id);
     }
     await this.products.syncCatalogFor(await this.products.getOrFail(targetId));
 
@@ -133,59 +138,45 @@ export class ProductMergeService {
 
   /** Pasa todo lo vivo de `source` a `target` y deja `source` inactivo. */
   private async absorb(
-    connection: Connection,
-    target: ProductDocument,
-    source: ProductDocument,
+    target: ProductoData,
+    source: ProductoData,
     user: JwtUser,
     result: MergeProductsResult,
-    session?: ClientSession,
+    unidad?: UnidadDeTrabajo,
   ): Promise<void> {
-    const src = source._id as Types.ObjectId;
-    const dst = target._id as Types.ObjectId;
+    const src = source.id;
+    const dst = target.id;
     const note = `Fusión: ${source.name} (${source.sku}) → ${target.name} (${target.sku})`;
 
     // 1. Existencias, sede por sede. Se registran como movimientos y no como
     //    un cambio silencioso: en el kardex de cada producto tiene que verse
     //    por qué su saldo cambió.
-    const items = await this.stockItemModel
-      .find({ productId: src })
-      .session(session ?? null)
-      .exec();
+    const items = await this.existencias.listarDeProducto(src, unidad);
     for (const item of items) {
       const qty = item.qty;
       if (!qty) continue;
 
-      const merged = await this.stockItemModel
-        .findOneAndUpdate(
-          { productId: dst, sedeId: item.sedeId },
-          { $inc: { qty } },
-          { upsert: true, new: true, session },
-        )
-        .exec();
-      await this.stockItemModel
-        .updateOne({ _id: item._id }, { $set: { qty: 0 } }, { session })
-        .exec();
+      const merged = await this.existencias.sumar(dst, item.sedeId, qty, unidad);
+      await this.existencias.ponerEnCero(item.id, unidad);
 
       // Si el que se queda controla lotes y el fusionado no, sus existencias
       // entrarían sin lote y el consumo FEFO no las encontraría.
       if (target.trackLots && !source.trackLots && qty > 0) {
-        await this.lotModel.create(
-          [
-            {
-              productId: dst,
-              sedeId: item.sedeId,
-              lotCode: `FUSION-${source.sku}`,
-              qty,
-              initialQty: qty,
-              unitCost: source.cost ?? 0,
-              receivedAt: new Date(),
-            },
-          ],
-          { session },
+        await this.lotes.crear(
+          {
+            productId: dst,
+            sedeId: item.sedeId,
+            lotCode: `FUSION-${source.sku}`,
+            qty,
+            initialQty: qty,
+            unitCost: source.cost ?? 0,
+            receivedAt: new Date(),
+          },
+          unidad,
         );
       }
 
-      await this.movementModel.create(
+      await this.movimientos.registrar(
         [
           {
             type: 'merge_out' satisfies MovementType,
@@ -203,141 +194,42 @@ export class ProductMergeService {
             productId: dst,
             sedeId: item.sedeId,
             delta: qty,
-            balanceAfter: merged?.qty ?? qty,
+            balanceAfter: merged.qty ?? qty,
             unitCost: source.cost ?? 0,
             note,
             userId: user.userId,
             userEmail: user.email,
           },
         ],
-        { session, ordered: true },
+        { unidad, ordenado: true },
       );
       result.stockMoved += qty;
     }
 
     // 2. Lotes.
-    const lots = await this.lotModel
-      .updateMany({ productId: src }, { $set: { productId: dst } }, { session })
-      .exec();
-    result.lots += lots.modifiedCount;
+    result.lots += await this.lotes.reasignarProducto(src, dst, unidad);
 
-    const collection = (name: string) => connection.collection(name);
-    /** Cambia el producto dentro de un arreglo de renglones (receta, líneas…). */
-    const repoint = async (
-      name: string,
-      filter: Record<string, unknown>,
-      path: string,
-    ): Promise<number> => {
-      const updated = await collection(name).updateMany(
-        { ...filter, [`${path}.productId`]: src },
-        { $set: { [`${path}.$[line].productId`]: dst } },
-        { arrayFilters: [{ 'line.productId': src }], session },
-      );
-      return updated.modifiedCount;
-    };
-
-    // 3. Catálogo del POS: vendibles hechos a mano que se abastecían del
-    //    fusionado, y recetas y empaques que lo consumen. Sus vendibles
-    //    automáticos se retiran al final (`syncCatalogRemoved`).
-    const catalog = await collection('catalog_products').updateMany(
-      { inventoryProductId: src, autoFromInventory: { $ne: true } },
-      { $set: { inventoryProductId: dst } },
-      { session },
-    );
-    result.catalog += catalog.modifiedCount;
-    result.recipes += await repoint('catalog_products', {}, 'recipe');
-    result.recipes += await repoint('catalog_products', {}, 'packaging');
-
-    // 4. Recetas de lote: como insumo, y su propia receta si la tenía. Un
-    //    terminado solo puede tener una receta vigente; si el que se queda ya
-    //    tiene la suya, la del fusionado se desactiva en vez de pisarla.
-    result.recipes += await repoint('bom_recipes', {}, 'lines');
-    const ownBom = await collection('bom_recipes').findOne({ productId: src }, { session });
-    if (ownBom) {
-      const targetBom = await collection('bom_recipes').findOne(
-        { productId: dst },
-        { session },
-      );
-      await collection('bom_recipes').updateOne(
-        { _id: ownBom._id },
-        targetBom ? { $set: { active: false } } : { $set: { productId: dst } },
-        { session },
-      );
-      result.recipes += 1;
-    }
-
-    // 5. Documentos que todavía van a mover inventario.
-    result.purchaseOrders += await repoint(
-      'purchase_orders',
-      { status: { $in: OPEN_PURCHASE_ORDERS } },
-      'lines',
-    );
-    const productionOutputs = await collection('production_orders').updateMany(
-      { status: { $in: OPEN_PRODUCTION_ORDERS }, productId: src },
-      { $set: { productId: dst } },
-      { session },
-    );
-    result.productionOrders += productionOutputs.modifiedCount;
-    result.productionOrders += await repoint(
-      'production_orders',
-      { status: { $in: OPEN_PRODUCTION_ORDERS } },
-      'lines',
-    );
-    result.scans += await repoint(
-      'invoice_scans',
-      { status: { $nin: ['applied', 'discarded'] } },
-      'lineDecisions',
-    );
-
-    // 6. Cómo lo llaman los proveedores: la próxima factura se empareja sola
-    //    con el que se queda.
-    const aliases = await collection('supplier_item_aliases').updateMany(
-      { productId: src },
-      { $set: { productId: dst } },
-      { session },
-    );
-    result.aliases += aliases.modifiedCount;
+    // 3 a 6. Catálogo del POS, recetas, documentos abiertos y alias de
+    //    proveedor: viven en colecciones de otros módulos.
+    const refs = await this.fusion.repuntarReferencias(src, dst, unidad);
+    result.catalog += refs.catalog;
+    result.recipes += refs.recipes;
+    result.purchaseOrders += refs.purchaseOrders;
+    result.productionOrders += refs.productionOrders;
+    result.scans += refs.scans;
+    result.aliases += refs.aliases;
 
     // 7. Fichas. El que se queda hereda lo que no tenía; no pisa lo que ya
     //    tenía, que es lo que la persona eligió conservar.
-    await this.productModel
-      .updateOne(
-        { _id: src },
-        { $set: { active: false, mergedInto: dst, mergedAt: new Date() } },
-        { session },
-      )
-      .exec();
-    const inherited: Partial<Pick<Product, 'barcode' | 'cost' | 'salePrice'>> = {};
+    await this.productos.marcarFusionado(src, dst, unidad);
+    const inherited: { barcode?: string; cost?: number; salePrice?: number } = {};
     if (!target.barcode && source.barcode) inherited.barcode = source.barcode;
     if (!target.cost && source.cost) inherited.cost = source.cost;
     if (!target.salePrice && source.salePrice) inherited.salePrice = source.salePrice;
     if (Object.keys(inherited).length > 0) {
-      await this.productModel
-        .updateOne({ _id: dst }, { $set: inherited }, { session })
-        .exec();
+      await this.productos.fijarCampos(dst, inherited, unidad);
       // Para que un segundo fusionado no vuelva a heredar lo mismo.
       Object.assign(target, inherited);
-    }
-  }
-
-  /**
-   * Transacción sobre la base de la empresa. Sin replica set (desarrollo) se
-   * sigue sin sesión, igual que en `StockService`.
-   */
-  private async withTransaction(
-    connection: Connection,
-    fn: (session?: ClientSession) => Promise<void>,
-  ): Promise<void> {
-    try {
-      await connection.transaction((session) => fn(session));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/replica set|transaction numbers|retryable writes/i.test(message)) {
-        this.logger.warn('MongoDB sin soporte de transacciones; fusión sin sesión');
-        await fn(undefined);
-        return;
-      }
-      throw err;
     }
   }
 }

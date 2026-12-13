@@ -34,25 +34,21 @@ describe('StockService · alcance por sede', () => {
   } as unknown as JwtUser;
 
   function makeService() {
-    const products = { getOrFail: vi.fn() };
-    const stockItemModel = {
-      find: vi.fn().mockReturnValue({
-        populate: () => ({ populate: () => ({ sort: () => ({ exec: () => Promise.resolve([]) }) }) }),
-      }),
-    };
-    const lotModel = { aggregate: vi.fn().mockResolvedValue([]) };
+    const products = { getOrFail: vi.fn(), withCategory: vi.fn(async (x: unknown[]) => x) };
+    const existencias = { listar: vi.fn().mockResolvedValue([]) };
+    const lotes = { resumenPorProductoYSede: vi.fn().mockResolvedValue([]) };
+    const productos = { buscarPorIds: vi.fn().mockResolvedValue([]) };
+    const sedes = { findOrFail: vi.fn(), list: vi.fn().mockResolvedValue([]) };
     const service = new StockService(
-      stockItemModel as never,
-      lotModel as never,
+      existencias as never,
+      lotes as never,
       {} as never,
       {} as never,
       products as never,
-      { findOrFail: vi.fn() } as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      sedes as never,
+      productos as never,
     );
-    return { service, products, stockItemModel };
+    return { service, products, existencias };
   }
 
   it('entrada, ajuste y conteo en otra sede dan 403 antes de tocar nada', async () => {
@@ -86,13 +82,15 @@ describe('StockService · alcance por sede', () => {
   });
 
   it('las existencias sin sede pedida se limitan a las del usuario', async () => {
-    const { service, stockItemModel } = makeService();
+    const { service, existencias } = makeService();
     const controller = new InventoryController({} as never, service, {} as never);
     await controller.getStock(gerenteA);
-    const filtro = stockItemModel.find.mock.calls[0]![0] as {
-      sedeId: { $in: Types.ObjectId[] };
+    const filtro = existencias.listar.mock.calls[0]![0] as {
+      sedeId?: string;
+      restringirA: string[];
     };
-    expect(filtro.sedeId.$in.map(String)).toEqual([sedeA]);
+    expect(filtro.sedeId).toBeUndefined();
+    expect(filtro.restringirA).toEqual([sedeA]);
   });
 
   it('pedir las existencias de otra sede da 403', () => {

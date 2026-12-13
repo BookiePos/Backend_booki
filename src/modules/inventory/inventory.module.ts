@@ -26,8 +26,21 @@ import { StockService } from './application/stock.service';
 import { ProductMergeService } from './application/product-merge.service';
 import { InventoryController } from './infrastructure/inventory.controller';
 import { SedesModule } from '../sedes/sedes.module';
-import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
 import { StorageModule } from '../../shared/storage/storage.module';
+import { PRODUCTO_REPOSITORY } from './domain/repositories/producto.repository';
+import { CATEGORIA_PRODUCTO_REPOSITORY } from './domain/repositories/categoria-producto.repository';
+import { EXISTENCIA_REPOSITORY } from './domain/repositories/existencia.repository';
+import { LOTE_REPOSITORY } from './domain/repositories/lote.repository';
+import { MOVIMIENTO_REPOSITORY } from './domain/repositories/movimiento.repository';
+import { FUSION_PRODUCTOS_REPOSITORY } from './domain/repositories/fusion-productos.repository';
+import { TRANSACCION_INVENTARIO } from './domain/repositories/unidad-de-trabajo';
+import { ProductoMongoRepository } from './infrastructure/mongo/producto.mongo-repository';
+import { CategoriaProductoMongoRepository } from './infrastructure/mongo/categoria-producto.mongo-repository';
+import { ExistenciaMongoRepository } from './infrastructure/mongo/existencia.mongo-repository';
+import { LoteMongoRepository } from './infrastructure/mongo/lote.mongo-repository';
+import { MovimientoMongoRepository } from './infrastructure/mongo/movimiento.mongo-repository';
+import { FusionProductosMongoRepository } from './infrastructure/mongo/fusion-productos.mongo-repository';
+import { TransaccionInventarioMongo } from './infrastructure/mongo/transaccion-inventario.mongo';
 
 @Module({
   imports: [
@@ -38,22 +51,27 @@ import { StorageModule } from '../../shared/storage/storage.module';
     // ProductsService usa CatalogService para reflejar en el POS los ítems con
     // precio de venta.
     forwardRef(() => CatalogModule),
-    // Modelos referenciados por `populate`. Se registran aquí (mismo token que
-    // en su módulo de origen → misma instancia cacheada por empresa) para poder
-    // inyectarlos y pasarlos EXPLÍCITOS a populate: los modelos se compilan de
-    // forma perezosa sobre la base de cada empresa, y si el referenciado aún no
-    // lo estaba, mongoose lanzaba MissingSchemaError (500).
     TenantMongooseModule.forFeature([
       { name: Product.name, schema: ProductSchema },
       { name: ProductCategory.name, schema: ProductCategorySchema },
       { name: StockItem.name, schema: StockItemSchema },
       { name: StockLot.name, schema: StockLotSchema },
       { name: StockMovement.name, schema: StockMovementSchema },
-      { name: Sede.name, schema: SedeSchema },
     ]),
   ],
   controllers: [InventoryController],
-  providers: [ProductsService, StockService, ProductMergeService],
+  providers: [
+    ProductsService,
+    StockService,
+    ProductMergeService,
+    { provide: PRODUCTO_REPOSITORY, useClass: ProductoMongoRepository },
+    { provide: CATEGORIA_PRODUCTO_REPOSITORY, useClass: CategoriaProductoMongoRepository },
+    { provide: EXISTENCIA_REPOSITORY, useClass: ExistenciaMongoRepository },
+    { provide: LOTE_REPOSITORY, useClass: LoteMongoRepository },
+    { provide: MOVIMIENTO_REPOSITORY, useClass: MovimientoMongoRepository },
+    { provide: FUSION_PRODUCTOS_REPOSITORY, useClass: FusionProductosMongoRepository },
+    { provide: TRANSACCION_INVENTARIO, useClass: TransaccionInventarioMongo },
+  ],
   exports: [ProductsService, StockService],
 })
 export class InventoryModule {}

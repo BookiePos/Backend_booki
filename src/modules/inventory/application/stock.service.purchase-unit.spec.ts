@@ -18,6 +18,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { StockService } from './stock.service';
+import { crearFakesInventario } from './stock.fakes';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -44,17 +45,16 @@ describe('StockService.entry · presentación de compra', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  let stockItemModel: any;
-  let lotModel: any;
-  let movementModel: any;
-  let products: any;
+  let fakes: ReturnType<typeof crearFakesInventario>;
+  let productos: { actualizar: ReturnType<typeof vi.fn> };
   let service: StockService;
   let producto: any;
 
   /** Harina: se consume en gramos y se compra en bultos de 25 kg. */
   function build(overrides: Record<string, unknown> = {}) {
     producto = {
-      _id: harinaId,
+      id: harinaId.toString(),
+      _id: harinaId.toString(),
       name: 'Harina',
       unit: 'g',
       active: true,
@@ -63,48 +63,34 @@ describe('StockService.entry · presentación de compra', () => {
       cost: 3.8,
       purchaseUnit: 'bulto',
       purchaseFactor: 25_000,
-      save: vi.fn().mockResolvedValue(undefined),
       ...overrides,
     };
-    stockItemModel = {
-      findOneAndUpdate: vi.fn(() => ({
-        exec: () => Promise.resolve({ qty: 75_000 }),
-      })),
+    // Sin muestra sembrada ni stock previo: todo parte de cero.
+    fakes = crearFakesInventario();
+    // El último costo de compra se guarda por el repositorio de fichas.
+    productos = {
+      actualizar: vi.fn(async (_id: string, cambios: any) => Object.assign(producto, cambios)),
     };
-    lotModel = {
-      create: vi.fn((docs: any[]) =>
-        Promise.resolve(docs.map((d) => ({ ...d, _id: new Types.ObjectId() }))),
-      ),
-    };
-    movementModel = {
-      // Sin muestra sembrada: el resumen de la baja de ejemplo viene vacío.
-      aggregate: vi.fn(() => ({ session: () => ({ exec: () => Promise.resolve([]) }) })),
-      create: vi.fn((docs: unknown[]) => Promise.resolve(docs)),
-    };
-    products = { getOrFail: vi.fn().mockResolvedValue(producto) };
 
     service = new StockService(
-      stockItemModel as never,
-      lotModel as never,
-      movementModel as never,
-      // Sin replica set el servicio corre sin sesión; se imita ese camino.
-      { connectionFor: () => ({ transaction: (cb: any) => cb(undefined) }) } as never,
-      products as never,
+      fakes.existencias,
+      fakes.lotes,
+      fakes.movimientos,
+      fakes.transaccion,
+      { getOrFail: vi.fn().mockResolvedValue(producto) } as never,
       { findOrFail: vi.fn().mockResolvedValue({ _id: sedeId }) } as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      productos as never,
     );
   }
 
   /** El único lote creado por la entrada. */
   function lote(): any {
-    return lotModel.create.mock.calls[0][0][0];
+    return fakes.state.lotes[0];
   }
 
   /** El único movimiento de kardex escrito. */
   function movimiento(): any {
-    return movementModel.create.mock.calls[0][0][0];
+    return fakes.state.movs[0];
   }
 
   beforeEach(() => {
@@ -125,9 +111,7 @@ describe('StockService.entry · presentación de compra', () => {
       user,
     );
 
-    expect(stockItemModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $inc: { qty: 75_000 },
-    });
+    expect(fakes.state.items[0]!.qty).toBe(75_000);
     expect(lote().qty).toBe(75_000);
     expect(lote().initialQty).toBe(75_000);
     expect(lote().unitCost).toBe(3.8);
@@ -150,7 +134,7 @@ describe('StockService.entry · presentación de compra', () => {
     );
 
     expect(producto.cost).toBe(4); // 100.000 / 25.000
-    expect(producto.save).toHaveBeenCalled();
+    expect(productos.actualizar).toHaveBeenCalled();
   });
 
   it('sin la marca, la entrada sigue siendo en unidades de consumo', async () => {
@@ -187,7 +171,7 @@ describe('StockService.entry · presentación de compra', () => {
 
     expect(lote().qty).toBe(25_000);
     expect(lote().unitCost).toBe(3.8);
-    expect(producto.save).not.toHaveBeenCalled();
+    expect(productos.actualizar).not.toHaveBeenCalled();
   });
 
   it('pedir la conversión en un producto sin presentación es un 400, no un silencio', async () => {

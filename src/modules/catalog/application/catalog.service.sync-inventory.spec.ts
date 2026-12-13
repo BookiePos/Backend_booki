@@ -17,7 +17,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { CatalogService } from './catalog.service';
-import type { ProductDocument } from '../../inventory/infrastructure/schemas/product.schema';
+import type { ProductoData } from '../../inventory/domain/producto';
 
 /**
  * Qué ítem de inventario aparece solo en el POS.
@@ -43,9 +43,10 @@ describe('CatalogService.syncFromInventory · qué se vende solo', () => {
       salePrice?: number;
       variantAxes?: { name: string; values: string[] }[];
     }> = {},
-  ): ProductDocument {
+  ): ProductoData {
     return {
-      _id: productId,
+      id: productId.toString(),
+      _id: productId.toString(),
       sku: 'COCA400',
       name: 'Coca-Cola 400ml',
       itemType: 'ingredient',
@@ -53,7 +54,7 @@ describe('CatalogService.syncFromInventory · qué se vende solo', () => {
       salePrice: 3_000,
       categoryId: undefined,
       ...overrides,
-    } as unknown as ProductDocument;
+    } as unknown as ProductoData;
   }
 
   let model: any;
