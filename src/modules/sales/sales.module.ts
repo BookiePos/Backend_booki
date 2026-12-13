@@ -82,6 +82,32 @@ import { CoreParamsModule } from '../core-params/core-params.module';
 import { CoreTaxModule } from '../core-tax/core-tax.module';
 import { ControlModule } from '../control/control.module';
 import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
+import { CONTADOR_REPOSITORY } from './domain/repositories/contador.repository';
+import { CUENTA_REPOSITORY } from './domain/repositories/cuenta.repository';
+import { RESERVA_OFFLINE_REPOSITORY } from './domain/repositories/reserva-offline.repository';
+import { RECLAMO_OFFLINE_REPOSITORY } from './domain/repositories/reclamo-offline.repository';
+import { CONFLICTO_OFFLINE_REPOSITORY } from './domain/repositories/conflicto-offline.repository';
+import { LIQUIDACION_PLATAFORMA_REPOSITORY } from './domain/repositories/liquidacion-plataforma.repository';
+import {
+  SALDO_FAVOR_CLIENTE_REPOSITORY,
+  SALDO_FAVOR_MOVIMIENTO_REPOSITORY,
+} from './domain/repositories/saldo-favor.repository';
+import { NOTA_SIN_REFERENCIA_REPOSITORY } from './domain/repositories/nota-sin-referencia.repository';
+import { DEVOLUCION_REPOSITORY } from './domain/repositories/devolucion.repository';
+import { VENTA_REPOSITORY } from './domain/repositories/venta.repository';
+import { ContadorMongoRepository } from './infrastructure/mongo/contador.mongo-repository';
+import { CuentaMongoRepository } from './infrastructure/mongo/cuenta.mongo-repository';
+import { ReservaOfflineMongoRepository } from './infrastructure/mongo/reserva-offline.mongo-repository';
+import { ReclamoOfflineMongoRepository } from './infrastructure/mongo/reclamo-offline.mongo-repository';
+import { ConflictoOfflineMongoRepository } from './infrastructure/mongo/conflicto-offline.mongo-repository';
+import { LiquidacionPlataformaMongoRepository } from './infrastructure/mongo/liquidacion-plataforma.mongo-repository';
+import {
+  SaldoFavorClienteMongoRepository,
+  SaldoFavorMovimientoMongoRepository,
+} from './infrastructure/mongo/saldo-favor.mongo-repository';
+import { NotaSinReferenciaMongoRepository } from './infrastructure/mongo/nota-sin-referencia.mongo-repository';
+import { DevolucionMongoRepository } from './infrastructure/mongo/devolucion.mongo-repository';
+import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-repository';
 
 @Module({
   imports: [
@@ -146,6 +172,17 @@ import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
     NotasSinReferenciaService,
     SaldoFavorService,
     PlatformSettlementsService,
+    { provide: CONTADOR_REPOSITORY, useClass: ContadorMongoRepository },
+    { provide: CUENTA_REPOSITORY, useClass: CuentaMongoRepository },
+    { provide: RESERVA_OFFLINE_REPOSITORY, useClass: ReservaOfflineMongoRepository },
+    { provide: RECLAMO_OFFLINE_REPOSITORY, useClass: ReclamoOfflineMongoRepository },
+    { provide: CONFLICTO_OFFLINE_REPOSITORY, useClass: ConflictoOfflineMongoRepository },
+    { provide: LIQUIDACION_PLATAFORMA_REPOSITORY, useClass: LiquidacionPlataformaMongoRepository },
+    { provide: SALDO_FAVOR_CLIENTE_REPOSITORY, useClass: SaldoFavorClienteMongoRepository },
+    { provide: SALDO_FAVOR_MOVIMIENTO_REPOSITORY, useClass: SaldoFavorMovimientoMongoRepository },
+    { provide: NOTA_SIN_REFERENCIA_REPOSITORY, useClass: NotaSinReferenciaMongoRepository },
+    { provide: DEVOLUCION_REPOSITORY, useClass: DevolucionMongoRepository },
+    { provide: VENTA_REPOSITORY, useClass: VentaMongoRepository },
   ],
   exports: [SalesService, OrdersService, SaleReturnsService, DevolucionesVaradasBarrido],
 })

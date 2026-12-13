@@ -1,13 +1,13 @@
-import { BadRequestException, ConflictException, Injectable, Logger, Optional } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ClaveDuplicadaError } from '../domain/repositories/errores';
 import {
-  SaldoFavorCliente,
-  SaldoFavorClienteDocument,
-  SaldoFavorMovimiento,
-  SaldoFavorMovimientoDocument,
-  TipoMovimientoSaldoFavor,
-} from '../infrastructure/schemas/saldo-favor.schema';
+  SALDO_FAVOR_CLIENTE_REPOSITORY,
+  SALDO_FAVOR_MOVIMIENTO_REPOSITORY,
+  type SaldoFavorClienteRepository,
+  type SaldoFavorMovimientoRepository,
+} from '../domain/repositories/saldo-favor.repository';
+import type { SaldoFavorMovimientoData, TipoMovimientoSaldoFavor } from '../domain/saldo-favor-registros';
+import { esIdValido } from '../domain/id-valido';
 import { LedgerService } from '../../core-ledger/application/ledger.service';
 import { ACC } from '../../core-ledger/domain/ledger.constants';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
@@ -74,16 +74,16 @@ export class SaldoFavorService {
   static readonly PODA_MS = 24 * 60 * 60 * 1000;
 
   constructor(
-    @InjectModel(SaldoFavorCliente.name)
-    private readonly saldos: Model<SaldoFavorClienteDocument>,
-    @InjectModel(SaldoFavorMovimiento.name)
-    private readonly movimientos: Model<SaldoFavorMovimientoDocument>,
+    @Inject(SALDO_FAVOR_CLIENTE_REPOSITORY)
+    private readonly saldos: SaldoFavorClienteRepository,
+    @Inject(SALDO_FAVOR_MOVIMIENTO_REPOSITORY)
+    private readonly movimientos: SaldoFavorMovimientoRepository,
     @Optional() private readonly ledger?: LedgerService,
   ) {}
 
   async saldoDe(customerId: string): Promise<number> {
-    if (!Types.ObjectId.isValid(customerId)) return 0;
-    const fila = await this.saldos.findOne({ customerId: new Types.ObjectId(customerId) }).exec();
+    if (!esIdValido(customerId)) return 0;
+    const fila = await this.saldos.buscarPorCliente(customerId);
     return fila?.saldo ?? 0;
   }
 
@@ -94,7 +94,7 @@ export class SaldoFavorService {
    * saldo no se puede actualizar, el movimiento se retira y el error sube.
    */
   async abonar(o: {
-    customerId?: string | Types.ObjectId | null;
+    customerId?: string | { toString(): string } | null;
     customerName?: string;
     amount: number;
     sourceType: string;
@@ -104,7 +104,7 @@ export class SaldoFavorService {
   }): Promise<void> {
     const amount = cop(o.amount);
     if (amount <= 0) return;
-    const customerId = o.customerId ? new Types.ObjectId(String(o.customerId)) : null;
+    const customerId = o.customerId ? String(o.customerId) : null;
     const nuevo =
       (await this.reservar('abono', { ...o, amount, customerId })) ??
       (await this.pendiente('abono', o.sourceType, o.sourceId));
@@ -124,8 +124,8 @@ export class SaldoFavorService {
   async consumir(o: { customerId: string; amount: number; saleId: string; sedeId?: string; memo?: string }): Promise<void> {
     const amount = cop(o.amount);
     if (amount <= 0) return;
-    if (!Types.ObjectId.isValid(o.customerId)) throw new BadRequestException('Cliente inválido para el saldo a favor.');
-    const customerId = new Types.ObjectId(o.customerId);
+    if (!esIdValido(o.customerId)) throw new BadRequestException('Cliente inválido para el saldo a favor.');
+    const customerId = o.customerId;
     const nuevo =
       (await this.reservar('consumo', {
         customerId,
@@ -151,9 +151,9 @@ export class SaldoFavorService {
 
   /** Devuelve al cliente lo que gastó una venta que se anula. Idempotente; nunca lanza. */
   async revertirConsumo(saleId: string): Promise<void> {
-    let nuevo: SaldoFavorMovimientoDocument | null = null;
+    let nuevo: SaldoFavorMovimientoData | null = null;
     try {
-      const consumo = await this.movimientos.findOne({ sourceType: 'sale', sourceId: saleId, tipo: 'consumo' }).exec();
+      const consumo = await this.movimientos.buscarPorOrigen('sale', saleId, 'consumo');
       if (!consumo?.customerId) return;
       nuevo =
         (await this.reservar('reverso', {
@@ -161,7 +161,7 @@ export class SaldoFavorService {
           amount: consumo.amount,
           sourceType: 'sale',
           sourceId: saleId,
-          sedeId: consumo.sedeId?.toString(),
+          sedeId: consumo.sedeId,
           memo: 'Anulación de la venta',
         })) ?? (await this.pendiente('reverso', 'sale', saleId));
       if (!nuevo) return;
@@ -183,35 +183,21 @@ export class SaldoFavorService {
    * falla, lanza y no deja nada marcado; si lo que falla es la confirmación,
    * el saldo ya está bien y el barrido la repite.
    */
-  private async aplicar(m: SaldoFavorMovimientoDocument, customerName?: string): Promise<boolean> {
+  private async aplicar(m: SaldoFavorMovimientoData, customerName?: string): Promise<boolean> {
     if (!m.customerId) return true;
-    const sinMarca = { customerId: m.customerId, aplicados: { $ne: m._id } };
-    const marca = { $addToSet: { aplicados: m._id } };
     if (m.tipo === 'consumo') {
-      const hecho = await this.saldos
-        .findOneAndUpdate({ ...sinMarca, saldo: { $gte: m.amount } }, { $inc: { saldo: -m.amount }, ...marca }, { new: true })
-        .exec();
+      const hecho = await this.saldos.descontar(m.customerId, m.id, m.amount);
       // No entró: o no alcanza, o ya estaba aplicado (reintento tras un corte).
       if (!hecho && !(await this.marcado(m))) return false;
     } else {
       try {
-        await this.saldos
-          .findOneAndUpdate(
-            sinMarca,
-            { $inc: { saldo: m.amount }, ...marca, ...(customerName ? { $set: { customerName } } : {}) },
-            { upsert: true, new: true },
-          )
-          .exec();
+        await this.saldos.sumar(m.customerId, m.id, m.amount, customerName);
       } catch (err) {
         // La fila existe y ya tiene la marca: el upsert choca con el índice
         // único del cliente. Es un reintento de algo ya aplicado. También
         // chocan dos primeros abonos a la vez del mismo cliente: se repite.
-        if ((err as { code?: number })?.code !== 11000) throw err;
-        if (!(await this.marcado(m))) {
-          await this.saldos
-            .findOneAndUpdate(sinMarca, { $inc: { saldo: m.amount }, ...marca }, { upsert: true, new: true })
-            .exec();
-        }
+        if (!(err instanceof ClaveDuplicadaError)) throw err;
+        if (!(await this.marcado(m))) await this.saldos.sumar(m.customerId, m.id, m.amount);
       }
     }
     await this.confirmar(m);
@@ -227,27 +213,25 @@ export class SaldoFavorService {
     tipo: TipoMovimientoSaldoFavor,
     sourceType: string,
     sourceId: string,
-  ): Promise<SaldoFavorMovimientoDocument | null> {
-    const m = await this.movimientos.findOne({ sourceType, sourceId, tipo }).exec();
+  ): Promise<SaldoFavorMovimientoData | null> {
+    const m = await this.movimientos.buscarPorOrigen(sourceType, sourceId, tipo);
     return m && m.aplicado === false && m.customerId ? m : null;
   }
 
   /** Si el saldo del cliente ya lleva el efecto de este movimiento. */
-  private async marcado(m: SaldoFavorMovimientoDocument): Promise<boolean> {
-    const fila = await this.saldos.findOne({ customerId: m.customerId, aplicados: m._id }).exec();
-    return !!fila;
+  private async marcado(m: SaldoFavorMovimientoData): Promise<boolean> {
+    return m.customerId ? this.saldos.estaMarcado(m.customerId, m.id) : false;
   }
 
   /**
    * Señal para el barrido: el saldo ya lleva este movimiento. Nunca lanza: el
    * peso ya se movió, y si la confirmación no entra el barrido la repite.
    */
-  private async confirmar(m: SaldoFavorMovimientoDocument): Promise<void> {
+  private async confirmar(m: SaldoFavorMovimientoData): Promise<void> {
     await this.movimientos
-      .updateOne({ _id: m._id }, { $set: { aplicado: true } })
-      .exec()
+      .confirmar(m.id)
       .catch((err: unknown) =>
-        this.logger.warn(`Movimiento de saldo a favor ${String(m._id)} aplicado sin confirmar: ${(err as Error).message}`),
+        this.logger.warn(`Movimiento de saldo a favor ${m.id} aplicado sin confirmar: ${(err as Error).message}`),
       );
   }
 
@@ -260,22 +244,18 @@ export class SaldoFavorService {
    */
   async aplicarPendientes(): Promise<{ aplicados: number; fallidos: number }> {
     const limite = new Date(Date.now() - SaldoFavorService.VARADO_MS);
-    const pendientes = await this.movimientos
-      .find({ aplicado: false, customerId: { $ne: null }, createdAt: { $lt: limite } })
-      .sort({ createdAt: 1 })
-      .limit(200)
-      .exec();
+    const pendientes = await this.movimientos.listarSinAplicar(limite, 200);
     const r = { aplicados: 0, fallidos: 0 };
     for (const m of pendientes) {
       try {
         if (await this.aplicar(m)) r.aplicados += 1;
         else if (m.tipo === 'consumo') {
           r.fallidos += 1;
-          this.logger.error(`CONCILIAR: el consumo de saldo a favor ${String(m._id)} (venta ${m.sourceId}) ya no alcanza.`);
+          this.logger.error(`CONCILIAR: el consumo de saldo a favor ${m.id} (venta ${m.sourceId}) ya no alcanza.`);
         }
       } catch (err) {
         r.fallidos += 1;
-        this.logger.warn(`Movimiento de saldo a favor ${String(m._id)} sin aplicar: ${(err as Error).message}`);
+        this.logger.warn(`Movimiento de saldo a favor ${m.id} sin aplicar: ${(err as Error).message}`);
       }
     }
     await this.podarMarcas().catch((err: unknown) =>
@@ -291,17 +271,11 @@ export class SaldoFavorService {
    */
   private async podarMarcas(): Promise<void> {
     const limite = new Date(Date.now() - SaldoFavorService.PODA_MS);
-    const filas = await this.saldos
-      .find({ 'aplicados.0': { $exists: true } })
-      .limit(200)
-      .exec();
+    const filas = await this.saldos.listarConMarcas(200);
     for (const fila of filas) {
-      const viejos = await this.movimientos
-        .find({ _id: { $in: fila.aplicados ?? [] }, aplicado: true, createdAt: { $lt: limite } })
-        .select('_id')
-        .exec();
+      const viejos = await this.movimientos.listarConfirmadosAntesDe(fila.aplicados ?? [], limite);
       if (viejos.length === 0) continue;
-      await this.saldos.updateOne({ _id: fila._id }, { $pull: { aplicados: { $in: viejos.map((v) => v._id) } } }).exec();
+      await this.saldos.quitarMarcas(fila.id, viejos.map((v) => v.id));
     }
   }
 
@@ -317,20 +291,8 @@ export class SaldoFavorService {
     libro2805?: number;
     diferenciaLibro?: number;
   }> {
-    const [saldos, agregados] = await Promise.all([
-      this.saldos.find({}).sort({ saldo: -1 }).exec(),
-      this.movimientos
-        .aggregate<{ _id: Types.ObjectId | null; neto: number }>([
-          {
-            $group: {
-              _id: '$customerId',
-              neto: { $sum: { $cond: [{ $eq: ['$tipo', 'consumo'] }, { $multiply: ['$amount', -1] }, '$amount'] } },
-            },
-          },
-        ])
-        .exec(),
-    ]);
-    const neto = new Map(agregados.map((a) => [a._id ? String(a._id) : '', a.neto]));
+    const [saldos, agregados] = await Promise.all([this.saldos.listar(), this.movimientos.netoPorCliente()]);
+    const neto = new Map(agregados.map((a) => [a.customerId ?? '', a.neto]));
     const ids = new Set([...saldos.map((s) => String(s.customerId)), ...[...neto.keys()].filter(Boolean)]);
     const porId = new Map(saldos.map((s) => [String(s.customerId), s]));
     const filas: FilaSaldoFavor[] = [...ids].map((id) => {
@@ -361,31 +323,26 @@ export class SaldoFavorService {
   private async reservar(
     tipo: TipoMovimientoSaldoFavor,
     o: {
-      customerId: Types.ObjectId | null;
+      customerId: string | null;
       amount: number;
       sourceType: string;
       sourceId: string;
       sedeId?: string;
       memo?: string;
     },
-  ): Promise<SaldoFavorMovimientoDocument | null> {
-    try {
-      return await this.movimientos.create({
-        customerId: o.customerId,
-        tipo,
-        amount: o.amount,
-        sourceType: o.sourceType,
-        sourceId: o.sourceId,
-        sedeId: o.sedeId ? new Types.ObjectId(o.sedeId) : undefined,
-        fecha: fechaColombia(),
-        memo: o.memo,
-        // Sin tercero no hay saldo que mover: nace aplicado.
-        aplicado: !o.customerId,
-      });
-    } catch (err) {
-      if ((err as { code?: number })?.code === 11000) return null;
-      throw err;
-    }
+  ): Promise<SaldoFavorMovimientoData | null> {
+    return this.movimientos.reservar({
+      customerId: o.customerId,
+      tipo,
+      amount: o.amount,
+      sourceType: o.sourceType,
+      sourceId: o.sourceId,
+      sedeId: o.sedeId,
+      fecha: fechaColombia(),
+      memo: o.memo,
+      // Sin tercero no hay saldo que mover: nace aplicado.
+      aplicado: !o.customerId,
+    });
   }
 
   /**
@@ -394,20 +351,14 @@ export class SaldoFavorService {
    * deshace en una sola escritura condicionada a la marca. Si no se puede
    * comprobar, el movimiento NO se retira: queda para el barrido y a la vista.
    */
-  private async soltar(m: SaldoFavorMovimientoDocument): Promise<void> {
+  private async soltar(m: SaldoFavorMovimientoData): Promise<void> {
     try {
       if (m.customerId) {
-        await this.saldos
-          .findOneAndUpdate(
-            { customerId: m.customerId, aplicados: m._id },
-            { $inc: { saldo: m.tipo === 'consumo' ? m.amount : -m.amount }, $pull: { aplicados: m._id } },
-            { new: true },
-          )
-          .exec();
+        await this.saldos.deshacer(m.customerId, m.id, m.tipo === 'consumo' ? m.amount : -m.amount);
       }
-      await this.movimientos.deleteOne({ _id: m._id }).exec();
+      await this.movimientos.eliminar(m.id);
     } catch (err) {
-      this.logger.error(`CONCILIAR: no se pudo retirar el movimiento ${String(m._id)}: ${(err as Error).message}`);
+      this.logger.error(`CONCILIAR: no se pudo retirar el movimiento ${m.id}: ${(err as Error).message}`);
     }
   }
 }
