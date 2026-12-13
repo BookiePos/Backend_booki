@@ -301,3 +301,6 @@ export function prorateLots(
     }))
     .filter((cl) => cl.qty > 0);
 }
+
+/** Estados en los que la devolución todavía tiene pasos por hacer. */
+export const ESTADOS_ABIERTOS: ('en_curso' | 'pendiente_caja')[] = ['en_curso', 'pendiente_caja'];

@@ -46,6 +46,7 @@ import { assertSedeAccess, resolveSedeScope } from '../../core-auth/domain/sede-
 import {
   buildReturnPlan,
   cogsForReturn,
+  ESTADOS_ABIERTOS,
   propinaDeDevolucion,
   prorateLots,
   ReturnPlan,
@@ -1375,9 +1376,6 @@ function usuarioDelRegistro(r: SaleReturnDocument): JwtUser {
  * - `sin_caja`: el barrido; no la toca.
  */
 type ModoCaja = 'caja' | 'caja_estricta' | 'sin_caja';
-
-/** Estados en los que la devolución todavía tiene pasos por hacer. */
-const ESTADOS_ABIERTOS: ('en_curso' | 'pendiente_caja')[] = ['en_curso', 'pendiente_caja'];
 
 const estaAbierta = (r: { estado?: string }) =>
   (ESTADOS_ABIERTOS as string[]).includes(r.estado ?? '');
