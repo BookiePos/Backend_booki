@@ -1,0 +1,78 @@
+name: Postgres — migraciones y seguridad (RLS)
+
+# Migración Mongo -> Supabase. Levanta un Postgres 15 real, simula los roles de
+# Supabase (anon, authenticated), aplica las migraciones y verifica que el schema
+# `app` cumple las reglas de seguridad antes de correr las pruebas.
+# NO despliega.
+
+on:
+  pull_request:
+    branches: [feat/migracion-supabase, main]
+  push:
+    branches: [feat/migracion-supabase, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres:
+    name: Migraciones + verificación de seguridad
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: booki
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Credenciales del servicio efímero del job; no son secretos.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/booki
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Supabase trae estos roles de fábrica; en un Postgres pelado hay que crearlos
+      # para que la verificación compruebe también que no reciben privilegios.
+      - name: Crear roles de Supabase (simulación)
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          SQL
+
+      - name: Migraciones
+        run: pnpm db:migrate
+
+      # Node 24 ejecuta .ts quitando los tipos, sin dependencias extra.
+      - name: Verificación de seguridad del schema app
+        run: node scripts/db/verificar-seguridad.ts
+
+      - name: Pruebas
+        run: pnpm test
