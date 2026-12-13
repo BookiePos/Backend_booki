@@ -31,6 +31,9 @@ import {
   CajaMovement,
   CajaMovementSchema,
 } from '../modules/caja/infrastructure/schemas/caja-movement.schema';
+import { SesionCajaMongoRepository } from '../modules/caja/infrastructure/mongo/sesion-caja.mongo-repository';
+import { MovimientoCajaMongoRepository } from '../modules/caja/infrastructure/mongo/movimiento-caja.mongo-repository';
+import { VentasDelTurnoMongoRepository } from '../modules/caja/infrastructure/mongo/ventas-del-turno.mongo-repository';
 import type { JwtUser } from '../modules/core-auth/infrastructure/jwt.strategy';
 import type { SyncOfflineSaleDto } from '../modules/sales/application/dto/offline-sale.dto';
 
@@ -184,12 +187,11 @@ describe('ventas offline · reserva y sincronización', () => {
       env.posting,
     );
     caja = new CajaService(
-      sesiones as never,
-      movimientos as never,
-      saleModel as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      new SesionCajaMongoRepository(sesiones as never),
+      new MovimientoCajaMongoRepository(movimientos as never),
+      new VentasDelTurnoMongoRepository(saleModel as never, {} as never),
+      {} as never, // sedes: el escenario no consulta nombres de sede
+      {} as never, // params: tampoco cierra con tolerancia
     );
   });
   afterAll(async () => {

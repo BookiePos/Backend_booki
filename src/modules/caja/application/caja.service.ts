@@ -2,26 +2,29 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { cop, sumBy } from '../../finance/domain/money.util';
 import { PERMISSIONS } from '../../core-auth/domain/permissions';
 import { ParamsService } from '../../core-params/application/params.service';
+import { CajaYaAbiertaError, type MovimientoCaja, type SesionCaja } from '../domain/caja';
 import {
-  CajaSession,
-  CajaSessionDocument,
-} from '../infrastructure/schemas/caja-session.schema';
+  SESION_CAJA_REPOSITORY,
+  type SesionCajaRepository,
+} from '../domain/repositories/sesion-caja.repository';
 import {
-  CajaMovement,
-  CajaMovementDocument,
-} from '../infrastructure/schemas/caja-movement.schema';
-import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
+  MOVIMIENTO_CAJA_REPOSITORY,
+  type MovimientoCajaRepository,
+} from '../domain/repositories/movimiento-caja.repository';
+import {
+  VENTAS_DEL_TURNO_REPOSITORY,
+  type VentasDelTurnoRepository,
+} from '../domain/repositories/ventas-del-turno.repository';
 import { cashAmountOf } from '../../sales/domain/sale-payments';
-import { Order, OrderDocument } from '../../sales/infrastructure/schemas/order.schema';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+import { SedesService } from '../../sedes/application/sedes.service';
+import type { SedeData } from '../../sedes/domain/sede';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { allowedSedeIds, assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { OpenCajaDto } from './dto/open-caja.dto';
@@ -137,16 +140,13 @@ export interface CajaOverview {
 @Injectable()
 export class CajaService {
   constructor(
-    @InjectModel(CajaSession.name)
-    private readonly sessions: Model<CajaSessionDocument>,
-    @InjectModel(CajaMovement.name)
-    private readonly movements: Model<CajaMovementDocument>,
-    @InjectModel(Sale.name)
-    private readonly sales: Model<SaleDocument>,
-    @InjectModel(Order.name)
-    private readonly orders: Model<OrderDocument>,
-    @InjectModel(Sede.name)
-    private readonly sedes: Model<SedeDocument>,
+    @Inject(SESION_CAJA_REPOSITORY)
+    private readonly sessions: SesionCajaRepository,
+    @Inject(MOVIMIENTO_CAJA_REPOSITORY)
+    private readonly movements: MovimientoCajaRepository,
+    @Inject(VENTAS_DEL_TURNO_REPOSITORY)
+    private readonly ventas: VentasDelTurnoRepository,
+    private readonly sedes: SedesService,
     private readonly params: ParamsService,
   ) {}
 
@@ -163,33 +163,20 @@ export class CajaService {
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
     const isToday = dateStr === todayStr;
 
-    // Sedes visibles para el usuario (según su alcance).
+    // Sedes visibles para el usuario (según su alcance): activas, por nombre.
     const allowed = allowedSedeIds(user);
-    const sedeFilter: Record<string, unknown> = { active: true };
-    if (allowed) {
-      sedeFilter._id = { $in: allowed.map((id) => new Types.ObjectId(id)) };
-    }
-    const sedes = await this.sedes
-      .find(sedeFilter)
-      .sort({ name: 1 })
-      .select('name')
-      .exec();
-    const sedeIds = sedes.map((s) => s._id);
+    const sedes = (await this.sedes.list(allowed))
+      .filter((s) => s.active === true)
+      .sort(porNombre);
+    const sedeIds = sedes.map((s) => s.id);
 
     // Sesiones del día (abiertas hoy) + cualquiera abierta ahora (turno nocturno).
-    const or: Record<string, unknown>[] = [
-      { openedAt: { $gte: start, $lt: end } },
-    ];
-    if (isToday) or.push({ status: 'open' });
-    const sessions = await this.sessions
-      .find({ sedeId: { $in: sedeIds }, $or: or })
-      .sort({ openedAt: -1 })
-      .exec();
+    const sessions = await this.sessions.listarDelDia(sedeIds, { desde: start, hasta: end }, isToday);
 
     // Sesión representativa por sede: la abierta; si no, la más reciente del día.
-    const bySede = new Map<string, CajaSessionDocument>();
+    const bySede = new Map<string, SesionCaja>();
     for (const s of sessions) {
-      const key = s.sedeId.toString();
+      const key = s.sedeId;
       const prev = bySede.get(key);
       if (!prev) {
         bySede.set(key, s);
@@ -200,10 +187,10 @@ export class CajaService {
 
     const rows: CajaOverviewRow[] = [];
     for (const sede of sedes) {
-      const session = bySede.get(sede._id.toString());
+      const session = bySede.get(sede.id);
       if (!session) {
         rows.push({
-          sedeId: sede._id.toString(),
+          sedeId: sede.id,
           sedeName: sede.name,
           status: 'none',
           salesCount: 0,
@@ -231,10 +218,10 @@ export class CajaService {
       }
 
       rows.push({
-        sedeId: sede._id.toString(),
+        sedeId: sede.id,
         sedeName: sede.name,
         status: session.status,
-        sessionId: session._id.toString(),
+        sessionId: session.id,
         openingAmount: session.openingAmount,
         openedAt: session.openedAt,
         openedByEmail: session.openedByEmail,
@@ -289,36 +276,26 @@ export class CajaService {
    */
   async liveCash(user: JwtUser, sedeId?: string): Promise<CajaLiveCash> {
     const allowed = allowedSedeIds(user);
-    const filter: Record<string, unknown> = { status: 'open' };
+    let alcance: readonly string[] | null = null;
     if (sedeId) {
       assertSedeAccess(user, sedeId);
-      filter.sedeId = new Types.ObjectId(sedeId);
+      alcance = [sedeId];
     } else if (allowed) {
-      filter.sedeId = { $in: allowed.map((id) => new Types.ObjectId(id)) };
+      alcance = allowed;
     }
-    const sessions = await this.sessions
-      .find(filter)
-      .sort({ openedAt: 1 })
-      .exec();
+    const sessions = await this.sessions.listarAbiertas(alcance);
     if (sessions.length === 0) return { rows: [], total: 0 };
 
-    const sedeObjIds = [
-      ...new Set(sessions.map((s) => s.sedeId.toString())),
-    ].map((id) => new Types.ObjectId(id));
-    const sedeDocs = await this.sedes
-      .find({ _id: { $in: sedeObjIds } })
-      .select('name')
-      .exec();
-    const nameOf = new Map(sedeDocs.map((s) => [s._id.toString(), s.name]));
+    const nameOf = await this.nombresDeSedes(sessions);
 
     const rows: CajaLiveCashRow[] = [];
     let total = 0;
     for (const s of sessions) {
       const { totals } = await this.summarize(s);
       rows.push({
-        sedeId: s.sedeId.toString(),
-        sedeName: nameOf.get(s.sedeId.toString()) ?? '—',
-        sessionId: s._id.toString(),
+        sedeId: s.sedeId,
+        sedeName: nameOf.get(s.sedeId) ?? '—',
+        sessionId: s.id,
         openingAmount: s.openingAmount,
         openedAt: s.openedAt,
         expectedCash: totals.expectedCash,
@@ -348,32 +325,17 @@ export class CajaService {
     const start = new Date(`${from}T00:00:00`);
     const end = new Date(`${to}T23:59:59.999`);
 
-    const allowed = allowedSedeIds(user);
-    const filter: Record<string, unknown> = {
-      status: 'closed',
-      closedAt: { $gte: start, $lte: end },
-    };
-    if (allowed) {
-      filter.sedeId = { $in: allowed.map((id) => new Types.ObjectId(id)) };
-    }
-    const sessions = await this.sessions
-      .find(filter)
-      .sort({ closedAt: -1 })
-      .exec();
+    const sessions = await this.sessions.listarCerradas(
+      { desde: start, hasta: end },
+      allowedSedeIds(user),
+    );
 
-    const sedeObjIds = [
-      ...new Set(sessions.map((s) => s.sedeId.toString())),
-    ].map((id) => new Types.ObjectId(id));
-    const sedeDocs = await this.sedes
-      .find({ _id: { $in: sedeObjIds } })
-      .select('name')
-      .exec();
-    const nameOf = new Map(sedeDocs.map((s) => [s._id.toString(), s.name]));
+    const nameOf = await this.nombresDeSedes(sessions);
 
     const rows: CajaClosingRow[] = sessions.map((s) => ({
-      sessionId: s._id.toString(),
-      sedeId: s.sedeId.toString(),
-      sedeName: nameOf.get(s.sedeId.toString()) ?? '—',
+      sessionId: s.id,
+      sedeId: s.sedeId,
+      sedeName: nameOf.get(s.sedeId) ?? '—',
       openedAt: s.openedAt,
       closedAt: s.closedAt,
       closedByEmail: s.closedByEmail,
@@ -413,10 +375,16 @@ export class CajaService {
     return { from, to, rows, totals };
   }
 
-  private findOpen(sedeId: string): Promise<CajaSessionDocument | null> {
-    return this.sessions
-      .findOne({ sedeId: new Types.ObjectId(sedeId), status: 'open' })
-      .exec();
+  private findOpen(sedeId: string): Promise<SesionCaja | null> {
+    return this.sessions.buscarAbierta(sedeId);
+  }
+
+  /** Nombre de cada sede de estos turnos, por id. */
+  private async nombresDeSedes(sessions: readonly SesionCaja[]): Promise<Map<string, string>> {
+    const ids = [...new Set(sessions.map((s) => s.sedeId))];
+    if (ids.length === 0) return new Map();
+    const sedes = await this.sedes.list(ids);
+    return new Map(sedes.map((s) => [s.id, s.name]));
   }
 
   /** Estado actual de la caja de una sede (abierta o no) con sus totales. */
@@ -428,15 +396,14 @@ export class CajaService {
     return { session, totals, movements };
   }
 
-  async open(dto: OpenCajaDto, user: JwtUser): Promise<CajaSessionDocument> {
+  async open(dto: OpenCajaDto, user: JwtUser): Promise<SesionCaja> {
     assertSedeAccess(user, dto.sedeId);
     if (await this.findOpen(dto.sedeId)) {
       throw new ConflictException('Ya hay una caja abierta en esta sede');
     }
     try {
-      return await this.sessions.create({
-        sedeId: new Types.ObjectId(dto.sedeId),
-        status: 'open',
+      return await this.sessions.abrir({
+        sedeId: dto.sedeId,
         openingAmount: dto.openingAmount,
         openingBills: dto.openingBills,
         openingCoins: dto.openingCoins,
@@ -446,25 +413,22 @@ export class CajaService {
         openedAt: new Date(),
         note: dto.note,
       });
-    } catch {
-      // Índice único parcial: dos aperturas concurrentes en la misma sede.
-      throw new ConflictException('Ya hay una caja abierta en esta sede');
+    } catch (err) {
+      if (err instanceof CajaYaAbiertaError) {
+        throw new ConflictException('Ya hay una caja abierta en esta sede');
+      }
+      throw err;
     }
   }
 
-  async close(dto: CloseCajaDto, user: JwtUser): Promise<CajaSessionDocument> {
+  async close(dto: CloseCajaDto, user: JwtUser): Promise<SesionCaja> {
     assertSedeAccess(user, dto.sedeId);
     const session = await this.findOpen(dto.sedeId);
     if (!session) {
       throw new NotFoundException('No hay una caja abierta en esta sede');
     }
     // No se cierra el turno con cuentas abiertas sin liquidar (contabilidad).
-    const openOrders = await this.orders
-      .countDocuments({
-        sedeId: new Types.ObjectId(dto.sedeId),
-        status: 'open',
-      })
-      .exec();
+    const openOrders = await this.ventas.contarCuentasAbiertas(dto.sedeId);
     if (openOrders > 0) {
       throw new ConflictException(
         `Hay ${contar(openOrders, 'cuenta abierta', 'cuentas abiertas')} en esta sede. Cóbralas o ciérralas antes de cerrar la caja.`,
@@ -490,32 +454,31 @@ export class CajaService {
       );
     }
 
-    session.status = 'closed';
-    session.closedAt = new Date();
-    session.closedById = user.userId;
-    session.closedByEmail = user.email;
-    session.closedByName = nombreVisible(user);
-    session.countedAmount = dto.countedAmount;
-    session.countedBills = dto.countedBills;
-    session.countedCoins = dto.countedCoins;
-    session.expectedCash = totals.expectedCash;
-    session.difference = difference;
-    session.toleranceApplied = tolerance;
-    session.withinTolerance = withinTolerance;
-    session.salesCount = totals.salesCount;
-    session.salesTotal = totals.salesTotal;
-    session.cashSalesTotal = totals.cashSalesTotal;
-    session.movementsIn = totals.movementsIn;
-    session.movementsOut = totals.movementsOut;
-    session.closeNote = dto.note;
-    await session.save();
-    return session;
+    return this.sessions.cerrar(session.id, {
+      closedAt: new Date(),
+      closedById: user.userId,
+      closedByEmail: user.email,
+      closedByName: nombreVisible(user),
+      countedAmount: dto.countedAmount,
+      countedBills: dto.countedBills,
+      countedCoins: dto.countedCoins,
+      expectedCash: totals.expectedCash,
+      difference,
+      toleranceApplied: tolerance,
+      withinTolerance,
+      salesCount: totals.salesCount,
+      salesTotal: totals.salesTotal,
+      cashSalesTotal: totals.cashSalesTotal,
+      movementsIn: totals.movementsIn,
+      movementsOut: totals.movementsOut,
+      closeNote: dto.note,
+    });
   }
 
   async movement(
     dto: CajaMovementDto,
     user: JwtUser,
-  ): Promise<CajaMovementDocument> {
+  ): Promise<MovimientoCaja> {
     assertSedeAccess(user, dto.sedeId);
     if (
       dto.type === 'sangria' &&
@@ -527,9 +490,9 @@ export class CajaService {
     if (!session) {
       throw new NotFoundException('No hay una caja abierta en esta sede');
     }
-    return this.movements.create({
-      sessionId: session._id,
-      sedeId: new Types.ObjectId(dto.sedeId),
+    return this.movements.registrar({
+      sessionId: session.id,
+      sedeId: dto.sedeId,
       type: dto.type,
       amount: dto.amount,
       reason: dto.reason,
@@ -543,33 +506,19 @@ export class CajaService {
   /** Historial de turnos de la sede (abiertos y cerrados), paginado. */
   async history(sedeId: string, user: JwtUser, page = 1, limit = 20) {
     assertSedeAccess(user, sedeId);
-    const filter = { sedeId: new Types.ObjectId(sedeId) };
     const capped = Math.min(Math.max(limit, 1), 100);
     const current = Math.max(page, 1);
-    const [total, rows] = await Promise.all([
-      this.sessions.countDocuments(filter).exec(),
-      this.sessions
-        .find(filter)
-        .sort({ openedAt: -1 })
-        .skip((current - 1) * capped)
-        .limit(capped)
-        .exec(),
-    ]);
+    const { total, rows } = await this.sessions.historial(sedeId, current, capped);
     return { total, page: current, limit: capped, rows };
   }
 
   /** Calcula ventas y movimientos del turno para el arqueo. */
   private async summarize(
-    session: CajaSessionDocument,
-  ): Promise<{ totals: CajaTotals; movements: CajaMovementDocument[] }> {
+    session: SesionCaja,
+  ): Promise<{ totals: CajaTotals; movements: MovimientoCaja[] }> {
     const [sales, movements] = await Promise.all([
-      this.sales
-        .find({ cajaSessionId: session._id, status: 'completed' })
-        .exec(),
-      this.movements
-        .find({ sessionId: session._id })
-        .sort({ createdAt: -1 })
-        .exec(),
+      this.ventas.completadas(session.id),
+      this.movements.listarDeSesion(session.id),
     ]);
     const salesTotal = sales.reduce((a, s) => a + s.total, 0);
     // El efectivo del cajón incluye lo cobrado encima del total: la propina
@@ -597,4 +546,9 @@ export class CajaService {
       movements,
     };
   }
+}
+
+/** Por nombre, como el `sort({ name: 1 })` de Mongo (orden de código, sin locale). */
+function porNombre(a: SedeData, b: SedeData): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }

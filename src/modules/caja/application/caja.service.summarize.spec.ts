@@ -1,88 +1,50 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Types } from 'mongoose';
-
-// SWC emite `Object` como metadata de tipo para los @Prop() con uniones de
-// literales, y @nestjs/mongoose lanza al no poder inferir el tipo cuando se
-// importan los esquemas. Estos tests no usan los esquemas reales (modelos
-// mockeados): neutralizamos decoradores/SchemaFactory para importar el servicio.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
+import { describe, it, expect, beforeEach } from 'vitest';
 
 import { CajaService } from './caja.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import {
+  movimientosEnMemoria,
+  nuevoIdDePrueba,
+  sesionDePrueba,
+  sesionesEnMemoria,
+  ventasEnMemoria,
+} from '../testing/caja-en-memoria.test';
 
 /**
  * Aritmética del arqueo de caja: CajaService.summarize.
  *
  * `summarize` es privado; se ejercita a través del método público `current`,
- * que llama a `findOpen` (sessions.findOne...exec) y luego a `summarize`
- * (sales.find...exec + movements.find...sort...exec). Inyectamos los totales
- * mockeando el resultado de esas consultas y validamos la fórmula:
+ * que busca el turno abierto y luego suma las ventas y los movimientos del
+ * turno. Se siembran esos resultados y se valida la fórmula:
  *   expectedCash = openingAmount + cashSalesTotal + movementsIn − movementsOut
  *
- * Constructor (orden): (sessions, movements, sales, orders, sedes, params)
+ * Constructor (orden): (sessions, movements, ventas, sedes, params)
  */
 describe('CajaService.summarize (aritmética del arqueo)', () => {
-  const sedeId = new Types.ObjectId();
-  const sessionObjId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
 
   const user: JwtUser = {
     userId: 'u1',
     email: 'cajero@erp.local',
     name: 'Cajero',
     role: 'cashier',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   const openingAmount = 100_000;
 
-  // Sesión abierta devuelta por findOpen (findOne...exec).
-  function openSession() {
-    return {
-      _id: sessionObjId,
-      sedeId,
-      status: 'open',
-      openingAmount,
-    };
-  }
-
-  let sessions: any;
-  let movements: any;
-  let sales: any;
   let service: CajaService;
 
-  // Configura los resultados de sales.find(...).exec() y movements.find(...).sort(...).exec()
+  // Siembra las ventas completadas y los movimientos del turno abierto.
   function wire(saleDocs: any[], movementDocs: any[]) {
-    sales = {
-      find: vi.fn().mockReturnValue({ exec: () => Promise.resolve(saleDocs) }),
-    };
-    movements = {
-      find: vi.fn().mockReturnValue({
-        sort: () => ({ exec: () => Promise.resolve(movementDocs) }),
-      }),
-    };
-    sessions = {
-      findOne: vi
-        .fn()
-        .mockReturnValue({ exec: () => Promise.resolve(openSession()) }),
-    };
+    const abierta = sesionDePrueba({ sedeId, openingAmount });
     service = new CajaService(
-      sessions, // sessions
-      movements, // movements
-      sales, // sales
-      {} as any, // orders
-      {} as any, // sedes
-      {} as any, // params
+      sesionesEnMemoria(() => [abierta]) as never, // sessions
+      movimientosEnMemoria(() => movementDocs) as never, // movements
+      ventasEnMemoria(() => saleDocs) as never, // ventas
+      {} as never, // sedes
+      {} as never, // params
     );
   }
 
@@ -101,7 +63,7 @@ describe('CajaService.summarize (aritmética del arqueo)', () => {
     ];
     wire(saleDocs, movementDocs);
 
-    const { totals } = await service.current(sedeId.toString(), user);
+    const { totals } = await service.current(sedeId, user);
 
     // cashSalesTotal = 50k + 30k = 80k
     expect(totals!.cashSalesTotal).toBe(80_000);
@@ -123,7 +85,7 @@ describe('CajaService.summarize (aritmética del arqueo)', () => {
     ];
     wire(saleDocs, []);
 
-    const { totals } = await service.current(sedeId.toString(), user);
+    const { totals } = await service.current(sedeId, user);
 
     // Solo la venta 'cash' entra al efectivo.
     expect(totals!.cashSalesTotal).toBe(40_000);
@@ -142,7 +104,7 @@ describe('CajaService.summarize (aritmética del arqueo)', () => {
     ];
     wire(saleDocs, []);
 
-    const { totals } = await service.current(sedeId.toString(), user);
+    const { totals } = await service.current(sedeId, user);
 
     // cashSalesTotal = (50k + 5k propina) = 55k; la tarjeta no aporta.
     expect(totals!.cashSalesTotal).toBe(55_000);
@@ -162,7 +124,7 @@ describe('CajaService.summarize (aritmética del arqueo)', () => {
     ];
     wire(saleDocs, movementDocs);
 
-    const { totals } = await service.current(sedeId.toString(), user);
+    const { totals } = await service.current(sedeId, user);
 
     expect(totals!.movementsIn).toBe(8_000);
     // 3k (out) + 2k (sangria) = 5k de salidas.
@@ -174,7 +136,7 @@ describe('CajaService.summarize (aritmética del arqueo)', () => {
   it('sin ventas ni movimientos el efectivo esperado es solo la base de apertura', async () => {
     wire([], []);
 
-    const { totals } = await service.current(sedeId.toString(), user);
+    const { totals } = await service.current(sedeId, user);
 
     expect(totals!.cashSalesTotal).toBe(0);
     expect(totals!.movementsIn).toBe(0);

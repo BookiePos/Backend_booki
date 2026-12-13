@@ -5,23 +5,21 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Types } from 'mongoose';
-
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
 
 import { CajaService } from './caja.service';
 import { CajaController } from '../infrastructure/caja.controller';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import type { SesionCaja } from '../domain/caja';
+import {
+  CajaYaAbiertaError,
+  movimientosEnMemoria,
+  nuevoIdDePrueba,
+  sedeDePrueba,
+  sedesParaCaja,
+  sesionDePrueba,
+  sesionesEnMemoria,
+  ventasEnMemoria,
+} from '../testing/caja-en-memoria.test';
 
 /**
  * Ítem 5.2: el turno de caja de punta a punta. Apertura, movimientos, arqueo
@@ -30,8 +28,7 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * error aquí es un faltante que se le cobra a una persona.
  */
 describe('CajaService · ciclo del turno', () => {
-  const sedeId = new Types.ObjectId();
-  const SEDE = sedeId.toString();
+  const SEDE = nuevoIdDePrueba();
   const cajero = {
     userId: 'u1',
     email: 'caja@x.co',
@@ -41,28 +38,17 @@ describe('CajaService · ciclo del turno', () => {
   } as unknown as JwtUser;
   const gerente = { ...cajero, permissions: [...cajero.permissions, 'caja.sangria'] } as JwtUser;
 
-  const q = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
-
-  let abierta: Record<string, any> | null;
+  let abierta: SesionCaja | null;
   let ventas: Record<string, any>[];
   let movimientos: Record<string, any>[];
   let cuentasAbiertas: number;
   let tolerancia: number;
-  let sessions: any;
-  let movementsModel: any;
-  let sedes: any;
+  let sessions: ReturnType<typeof sesionesEnMemoria>;
+  let movementsRepo: ReturnType<typeof movimientosEnMemoria>;
   let service: CajaService;
 
-  function sesion(over: Record<string, unknown> = {}) {
-    return {
-      _id: new Types.ObjectId(),
-      sedeId,
-      status: 'open',
-      openingAmount: 100_000,
-      openedAt: new Date(),
-      save: vi.fn().mockResolvedValue(undefined),
-      ...over,
-    };
+  function sesion(over: Partial<SesionCaja> = {}): SesionCaja {
+    return sesionDePrueba({ sedeId: SEDE, ...over });
   }
 
   beforeEach(() => {
@@ -71,36 +57,14 @@ describe('CajaService · ciclo del turno', () => {
     movimientos = [];
     cuentasAbiertas = 0;
     tolerancia = 2000;
-    sessions = {
-      findOne: vi.fn(() => q(abierta)),
-      create: vi.fn(async (doc: unknown) => doc),
-      find: vi.fn(() => ({
-        sort: () => ({
-          exec: () => Promise.resolve(abierta ? [abierta] : []),
-          skip: () => ({ limit: () => q(abierta ? [abierta] : []) }),
-        }),
-      })),
-      countDocuments: vi.fn(() => q(abierta ? 1 : 0)),
-    };
-    movementsModel = {
-      create: vi.fn(async (doc: unknown) => doc),
-      find: vi.fn(() => ({ sort: () => q(movimientos) })),
-    };
-    const sales = { find: vi.fn(() => q(ventas)) };
-    const orders = { countDocuments: vi.fn(() => q(cuentasAbiertas)) };
-    sedes = {
-      find: vi.fn(() => ({
-        sort: () => ({ select: () => q([{ _id: sedeId, name: 'Centro' }]) }),
-        select: () => q([{ _id: sedeId, name: 'Centro' }]),
-      })),
-    };
+    sessions = sesionesEnMemoria(() => (abierta ? [abierta] : []));
+    movementsRepo = movimientosEnMemoria(() => movimientos);
     const params = { number: vi.fn(async () => tolerancia) };
     service = new CajaService(
-      sessions,
-      movementsModel,
-      sales as never,
-      orders as never,
-      sedes,
+      sessions as never,
+      movementsRepo as never,
+      ventasEnMemoria(() => ventas, () => cuentasAbiertas) as never,
+      sedesParaCaja([sedeDePrueba({ id: SEDE, name: 'Centro' })]) as never,
       params as never,
     );
   });
@@ -122,7 +86,7 @@ describe('CajaService · ciclo del turno', () => {
     });
 
     it('dos aperturas simultáneas: la que choca con el índice único da 409', async () => {
-      sessions.create.mockRejectedValue(Object.assign(new Error('E11000'), { code: 11000 }));
+      sessions.abrir.mockRejectedValue(new CajaYaAbiertaError());
       await expect(
         service.open({ sedeId: SEDE, openingAmount: 0 } as never, cajero),
       ).rejects.toBeInstanceOf(ConflictException);
@@ -142,7 +106,7 @@ describe('CajaService · ciclo del turno', () => {
         { sedeId: SEDE, type: 'out', amount: 5000, reason: 'hielo' } as never,
         cajero,
       )) as unknown as Record<string, unknown>;
-      expect(m).toMatchObject({ sessionId: abierta._id, type: 'out', amount: 5000 });
+      expect(m).toMatchObject({ sessionId: abierta.id, type: 'out', amount: 5000 });
     });
 
     it('la sangría exige su propio permiso', async () => {
@@ -201,7 +165,8 @@ describe('CajaService · ciclo del turno', () => {
         salesTotal: 130_000,
         closedByEmail: 'caja@x.co',
       });
-      expect(abierta!.save).toHaveBeenCalledOnce();
+      expect(sessions.cerrar).toHaveBeenCalledOnce();
+      expect(sessions.cerrar.mock.calls[0]![0]).toBe(abierta!.id);
     });
 
     it('un descuadre dentro de la tolerancia cierra sin nota', async () => {
