@@ -19,6 +19,12 @@ updates:
         update-types: ["version-update:semver-minor"]
       - dependency-name: "xml-crypto"
         update-types: ["version-update:semver-minor"]
+      # pdfkit 0.21 trae fontkit 3 (solo ESM) y lo carga con require(): en
+      # Vercel la función muere al arrancar (ERR_REQUIRE_ESM) y la API entera
+      # da 500. Tumbó producción el 2026-12-13. Fijado en 0.20.2 hasta que
+      # pdfkit lo resuelva; subirlo exige probar el arranque en un preview.
+      - dependency-name: "pdfkit"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
