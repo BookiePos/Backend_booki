@@ -12,6 +12,7 @@ import {
   type ElectronicDocumentDocument,
 } from '../modules/einvoicing/infrastructure/schemas/electronic-document.schema';
 import { Counter, type CounterDocument } from '../modules/sales/infrastructure/schemas/counter.schema';
+import { SedeMongoRepository } from '../modules/sedes/infrastructure/mongo/sede.mongo-repository';
 import { SedesService } from '../modules/sedes/application/sedes.service';
 import { EinvoicingService } from '../modules/einvoicing/application/einvoicing.service';
 import { ClaveTecnicaSinLlaveError } from '../modules/sedes/application/clave-tecnica';
@@ -61,7 +62,7 @@ describe('clave técnica de las resoluciones · cifrada y fuera de las respuesta
     sedes = env.modelo(Sede.name, SedeSchema);
     const docs = env.modelo<Model<ElectronicDocumentDocument>>(ElectronicDocument.name, ElectronicDocumentSchema);
     const counters = env.modelo<Model<CounterDocument>>(Counter.name, null);
-    svc = new SedesService(sedes);
+    svc = new SedesService(new SedeMongoRepository(sedes));
     audit = { record: vi.fn(async () => undefined) };
     fe = new EinvoicingService(docs, counters, {} as never, svc, {} as never, {} as never, audit as never);
   });
@@ -177,13 +178,13 @@ describe('clave técnica de las resoluciones · cifrada y fuera de las respuesta
   it('la clave cifrada copiada a otra sede o a otro tipo deja de descifrar', async () => {
     await env.enEmpresa(EMPRESA, async () => {
       const origen = await svc.findOrFailConClaves((await sedes.findOne({ code: 'A1' }).exec())!.id as string);
-      const copia = origen.toObject().resolucionFe!.claveTecnicaCifrada;
+      const copia = origen.resolucionFe!.claveTecnicaCifrada;
       const otra = await svc.create({ code: 'A2', name: 'Norte' } as never);
       await env
         .baseDe(EMPRESA)
         .collection('sedes')
         .updateOne(
-          { _id: otra._id },
+          { _id: new Types.ObjectId(otra.id) },
           { $set: { resolucionFe: { numero: '9', claveTecnicaCifrada: copia }, resolucionesFe: [] } },
         );
       await expect(svc.leerClaveTecnica(otra.id as string, 'invoice')).rejects.toBeInstanceOf(SecretoIlegibleError);
@@ -192,7 +193,7 @@ describe('clave técnica de las resoluciones · cifrada y fuera de las respuesta
         .baseDe(EMPRESA)
         .collection('sedes')
         .updateOne(
-          { _id: origen._id },
+          { _id: new Types.ObjectId(origen.id) },
           { $push: { resolucionesFe: { tipoDocumento: 'debit_note', prefijo: 'ND', claveTecnicaCifrada: copia } } as never },
         );
       await expect(svc.leerClaveTecnica(origen.id as string, 'debit_note')).rejects.toBeInstanceOf(SecretoIlegibleError);

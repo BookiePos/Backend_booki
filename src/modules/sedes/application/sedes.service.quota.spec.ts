@@ -1,22 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ConflictException } from '@nestjs/common';
 
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { SedesService } from './sedes.service';
+import { sedesEnMemoria } from '../testing/repositorios-en-memoria.test';
+import { SedeCodigoDuplicadoError } from '../domain/sede';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { PlanUpgradeRequiredException } from '../../control/domain/plan-upgrade.exception';
 import { PLAN_QUOTAS } from '../../control/domain/plans';
@@ -33,21 +20,19 @@ import { PLAN_QUOTAS } from '../../control/domain/plans';
  * control-plane caído— el tope NO se aplica: se prefiere dejar operar antes que
  * bloquear por una consulta que falló.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado.
+ * El servicio se instancia DIRECTAMENTE con el repositorio en memoria.
  */
 describe('SedesService.create · tope por plan', () => {
   const BUSINESS_ID = '68b0f3c2a1d4e5f6a7b8c9d0';
 
-  let sedeModel: any;
+  let repo: ReturnType<typeof sedesEnMemoria>;
   let service: SedesService;
 
   /** @param existentes sedes que ya tiene la empresa */
   function build(existentes: number) {
-    sedeModel = {
-      countDocuments: vi.fn(() => ({ exec: () => Promise.resolve(existentes) })),
-      create: vi.fn((doc: unknown) => Promise.resolve(doc)),
-    };
-    service = new SedesService(sedeModel as never);
+    repo = sedesEnMemoria();
+    repo.contar.mockResolvedValue(existentes);
+    service = new SedesService(repo);
   }
 
   /** Corre `fn` con el plan y complementos indicados en el contexto. */
@@ -78,7 +63,7 @@ describe('SedesService.create · tope por plan', () => {
 
     await conPlan('punto', undefined, () => service.create(nueva as never));
 
-    expect(sedeModel.create).toHaveBeenCalledOnce();
+    expect(repo.crear).toHaveBeenCalledOnce();
   });
 
   it('bloquea al llegar al tope y pide mejorar el plan', async () => {
@@ -87,7 +72,7 @@ describe('SedesService.create · tope por plan', () => {
     await expect(
       conPlan('punto', undefined, () => service.create(nueva as never)),
     ).rejects.toBeInstanceOf(PlanUpgradeRequiredException);
-    expect(sedeModel.create).not.toHaveBeenCalled();
+    expect(repo.crear).not.toHaveBeenCalled();
   });
 
   it('el complemento de sedes adicionales levanta el tope', async () => {
@@ -97,7 +82,7 @@ describe('SedesService.create · tope por plan', () => {
       service.create(nueva as never),
     );
 
-    expect(sedeModel.create).toHaveBeenCalledOnce();
+    expect(repo.crear).toHaveBeenCalledOnce();
   });
 
   it('el complemento no vuelve el tope infinito', async () => {
@@ -113,7 +98,7 @@ describe('SedesService.create · tope por plan', () => {
 
     await conPlan('cadena', undefined, () => service.create(nueva as never));
 
-    expect(sedeModel.create).toHaveBeenCalledOnce();
+    expect(repo.crear).toHaveBeenCalledOnce();
   });
 
   it('sin plan en contexto no se bloquea: mejor operar que frenar el negocio', async () => {
@@ -122,13 +107,13 @@ describe('SedesService.create · tope por plan', () => {
 
     await conPlan(undefined, undefined, () => service.create(nueva as never));
 
-    expect(sedeModel.create).toHaveBeenCalledOnce();
-    expect(sedeModel.countDocuments).not.toHaveBeenCalled();
+    expect(repo.crear).toHaveBeenCalledOnce();
+    expect(repo.contar).not.toHaveBeenCalled();
   });
 
   it('un código de sede repetido da un error claro, no un fallo de base', async () => {
     build(0);
-    sedeModel.create.mockRejectedValue({ code: 11000 });
+    repo.crear.mockRejectedValue(new SedeCodigoDuplicadoError('NORTE'));
 
     await expect(
       conPlan('cadena', undefined, () => service.create(nueva as never)),
@@ -137,7 +122,7 @@ describe('SedesService.create · tope por plan', () => {
 
   it('un fallo distinto de duplicado se propaga tal cual', async () => {
     build(0);
-    sedeModel.create.mockRejectedValue(new Error('sin conexión a la base'));
+    repo.crear.mockRejectedValue(new Error('sin conexión a la base'));
 
     await expect(
       conPlan('cadena', undefined, () => service.create(nueva as never)),

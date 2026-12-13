@@ -2,13 +2,19 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Inject,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { validateUploadedFile } from '../../../shared/storage/file-signature';
-import { CobroDigital, Sede, SedeDocument } from '../infrastructure/schemas/sede.schema';
+import {
+  SedeCodigoDuplicadoError,
+  type CambiosSede,
+  type CobroDigitalData,
+  type ResolucionFeData,
+  type SedeData,
+} from '../domain/sede';
+import { SEDE_REPOSITORY, type SedeRepository } from '../domain/repositories/sede.repository';
 import { CreateSedeDto } from './dto/create-sede.dto';
 import { UpdateSedeDto } from './dto/update-sede.dto';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
@@ -19,12 +25,12 @@ import { resolucionDeTipo, type TipoResolucion } from '../../einvoicing/domain/r
 import type { ResolucionFeDto } from './dto/resolucion-fe.dto';
 import { normalizarNit } from '../../einvoicing/domain/consecutivo-unico';
 import { EmisorDeSedeService } from './emisor-de-sede.service';
-import {
-  camposClaveAlGuardar,
-  leerClaveTecnicaDe,
-  SELECT_CLAVES_TECNICAS,
-  type ResolucionConClave,
-} from './clave-tecnica';
+import { camposClaveAlGuardar, leerClaveTecnicaDe, type ResolucionConClave } from './clave-tecnica';
+
+/** Fecha ISO del DTO → `Date` (antes la convertía Mongoose al guardar). */
+function aFecha(iso: string | undefined): Date | undefined {
+  return iso ? new Date(iso) : undefined;
+}
 
 /**
  * Resolución de factura tal como se guarda desde la ficha de la sede: los datos
@@ -36,15 +42,15 @@ function resolucionFeParaGuardar(
   sedeId: string,
   dto: ResolucionFeDto,
   previa: ResolucionConClave | null | undefined,
-) {
+): ResolucionFeData {
   return {
     numero: dto.numero,
-    fechaResolucion: dto.fechaResolucion,
+    fechaResolucion: aFecha(dto.fechaResolucion),
     prefijo: dto.prefijo,
     rangoDesde: dto.rangoDesde,
     rangoHasta: dto.rangoHasta,
-    vigenciaDesde: dto.vigenciaDesde,
-    vigenciaHasta: dto.vigenciaHasta,
+    vigenciaDesde: aFecha(dto.vigenciaDesde),
+    vigenciaHasta: aFecha(dto.vigenciaHasta),
     ...camposClaveAlGuardar(sedeId, 'invoice', dto.claveTecnica, previa),
   };
 }
@@ -66,7 +72,7 @@ export const CAMPOS_RUT_COPIABLES = [
   'granContribuyente',
   'regimenRenta',
   'ciiu',
-] as const satisfies readonly (keyof Sede)[];
+] as const satisfies readonly (keyof SedeData)[];
 
 export interface ResultadoCopiaFiscal {
   sedeId: string;
@@ -75,17 +81,6 @@ export interface ResultadoCopiaFiscal {
   /** `true` si quedó enlazada al mismo emisor que la sede de origen. */
   ok: boolean;
   mensaje: string;
-}
-
-/** Error de índice único de Mongo (documento duplicado). */
-const MONGO_DUPLICATE_KEY = 11000;
-
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === MONGO_DUPLICATE_KEY
-  );
 }
 
 /** Tope de la imagen del QR ya decodificada (cabe en el cuerpo JSON de 100 KB). */
@@ -112,7 +107,7 @@ function validarImagenQr(dataUrl: string): string {
 @Injectable()
 export class SedesService {
   constructor(
-    @InjectModel(Sede.name) private readonly sedeModel: Model<SedeDocument>,
+    @Inject(SEDE_REPOSITORY) private readonly sedes: SedeRepository,
     // Opcional solo para los tests que arman el servicio a mano; el módulo siempre lo provee.
     @Optional() private readonly emisorDeSede?: EmisorDeSedeService,
   ) {}
@@ -121,24 +116,19 @@ export class SedesService {
    * Lista sedes. Si `scope` es un arreglo, limita a esas sedes (aislamiento
    * por usuario); si es `null`/`undefined`, devuelve todas.
    */
-  list(scope?: string[] | null): Promise<SedeDocument[]> {
-    const filter = scope ? { _id: { $in: scope } } : {};
+  list(scope?: string[] | null): Promise<SedeData[]> {
     // La imagen del QR pesa ~95 KB por sede y casi todas las pantallas piden el
     // listado: se pide aparte con `cobroDigital()` al cobrar.
-    return this.sedeModel
-      .find(filter)
-      .select('-cobroDigital.qrImagen')
-      .sort({ code: 1 })
-      .exec();
+    return this.sedes.listar(scope);
   }
 
   /** QR / llave Bre-B de la sede, con la imagen (solo al cobrar por QR). */
-  async cobroDigital(id: string): Promise<CobroDigital | null> {
+  async cobroDigital(id: string): Promise<CobroDigitalData | null> {
     const sede = await this.findOrFail(id);
     return sede.cobroDigital ?? null;
   }
 
-  async create(dto: CreateSedeDto): Promise<SedeDocument> {
+  async create(dto: CreateSedeDto): Promise<SedeData> {
     const ctx = TenantContext.current();
     if (ctx?.plan) {
       const { quotas } = effectiveEntitlements(ctx.plan, ctx.addOns);
@@ -152,23 +142,22 @@ export class SedesService {
     }
     try {
       // El id se fija antes de crear: la clave técnica se cifra atada a él.
-      const _id = new Types.ObjectId();
-      return await this.sedeModel.create({
-        ...dto,
-        _id,
-        ...(dto.resolucionFe
-          ? { resolucionFe: resolucionFeParaGuardar(_id.toString(), dto.resolucionFe, null) }
-          : {}),
+      const id = this.sedes.nuevoId();
+      const { resolucionFe, ...resto } = dto;
+      return await this.sedes.crear(id, {
+        ...resto,
+        id,
+        ...(resolucionFe ? { resolucionFe: resolucionFeParaGuardar(id, resolucionFe, null) } : {}),
       });
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
+      if (err instanceof SedeCodigoDuplicadoError) {
         throw new ConflictException(`Ya existe una sede con el código ${dto.code}`);
       }
       throw err;
     }
   }
 
-  async update(id: string, dto: UpdateSedeDto): Promise<SedeDocument> {
+  async update(id: string, dto: UpdateSedeDto): Promise<SedeData> {
     // Con resolución en el DTO se reescribe el subdocumento entero: hay que
     // traer la clave guardada para conservarla.
     const sede =
@@ -176,44 +165,41 @@ export class SedesService {
         ? await this.findOrFailConClaves(id)
         : await this.findOrFail(id);
     const nitNormAntes = normalizarNit(sede.nit);
+    const cambios: CambiosSede = {};
 
-    if (dto.code !== undefined) sede.code = dto.code;
-    if (dto.name !== undefined) sede.name = dto.name;
+    if (dto.code !== undefined) cambios.code = dto.code;
+    if (dto.name !== undefined) cambios.name = dto.name;
     if (dto.businessName !== undefined)
-      sede.businessName = dto.businessName || undefined;
-    if (dto.address !== undefined) sede.address = dto.address || undefined;
-    if (dto.nit !== undefined) sede.nit = dto.nit || undefined;
-    if (dto.phone !== undefined) sede.phone = dto.phone || undefined;
+      cambios.businessName = dto.businessName || undefined;
+    if (dto.address !== undefined) cambios.address = dto.address || undefined;
+    if (dto.nit !== undefined) cambios.nit = dto.nit || undefined;
+    if (dto.phone !== undefined) cambios.phone = dto.phone || undefined;
     if (dto.legalNote !== undefined)
-      sede.legalNote = dto.legalNote || undefined;
+      cambios.legalNote = dto.legalNote || undefined;
 
     // Perfil fiscal (factura electrónica)
-    if (dto.nitDv !== undefined) sede.nitDv = dto.nitDv || undefined;
-    if (dto.tipoPersona !== undefined) sede.tipoPersona = dto.tipoPersona;
+    if (dto.nitDv !== undefined) cambios.nitDv = dto.nitDv || undefined;
+    if (dto.tipoPersona !== undefined) cambios.tipoPersona = dto.tipoPersona;
     if (dto.responsabilidadFiscal !== undefined)
-      sede.responsabilidadFiscal = dto.responsabilidadFiscal;
+      cambios.responsabilidadFiscal = dto.responsabilidadFiscal;
     // Responsabilidades del RUT (ítem 1.17). El DTO las aceptaba pero no se
     // guardaban al editar: solo al crear la sede.
-    if (dto.responsableIva !== undefined) sede.responsableIva = dto.responsableIva;
-    if (dto.responsableInc !== undefined) sede.responsableInc = dto.responsableInc;
-    if (dto.franquicia !== undefined) sede.franquicia = dto.franquicia;
-    if (dto.regimenRenta !== undefined) sede.regimenRenta = dto.regimenRenta;
+    if (dto.responsableIva !== undefined) cambios.responsableIva = dto.responsableIva;
+    if (dto.responsableInc !== undefined) cambios.responsableInc = dto.responsableInc;
+    if (dto.franquicia !== undefined) cambios.franquicia = dto.franquicia;
+    if (dto.regimenRenta !== undefined) cambios.regimenRenta = dto.regimenRenta;
     if (dto.granContribuyente !== undefined)
-      sede.granContribuyente = dto.granContribuyente;
-    if (dto.ciiu !== undefined) sede.ciiu = dto.ciiu || undefined;
+      cambios.granContribuyente = dto.granContribuyente;
+    if (dto.ciiu !== undefined) cambios.ciiu = dto.ciiu || undefined;
     if (dto.departamento !== undefined)
-      sede.departamento = dto.departamento || undefined;
-    if (dto.ciudad !== undefined) sede.ciudad = dto.ciudad || undefined;
+      cambios.departamento = dto.departamento || undefined;
+    if (dto.ciudad !== undefined) cambios.ciudad = dto.ciudad || undefined;
     if (dto.emailFacturacion !== undefined)
-      sede.emailFacturacion = dto.emailFacturacion || undefined;
+      cambios.emailFacturacion = dto.emailFacturacion || undefined;
     if (dto.resolucionFe !== undefined) {
-      // Mongoose castea las fechas ISO string del DTO a Date al guardar.
-      sede.set(
-        'resolucionFe',
-        dto.resolucionFe
-          ? resolucionFeParaGuardar(String(sede._id), dto.resolucionFe, sede.resolucionFe)
-          : dto.resolucionFe,
-      );
+      cambios.resolucionFe = dto.resolucionFe
+        ? resolucionFeParaGuardar(sede.id, dto.resolucionFe, sede.resolucionFe)
+        : null;
     }
 
     if (dto.cobroDigital !== undefined) {
@@ -224,30 +210,34 @@ export class SedesService {
         qrTitular: c.qrTitular?.trim() || undefined,
         conImagen: !!c.qrImagen,
       };
-      sede.set('cobroDigital', next.qrLlave || next.qrImagen || next.qrTitular ? next : undefined);
+      cambios.cobroDigital = next.qrLlave || next.qrImagen || next.qrTitular ? next : undefined;
     }
 
     if (dto.puntosVenta !== undefined) {
       // La placa identifica la caja en el XML del POS: sin placa no es caja.
-      sede.set(
-        'puntosVenta',
-        dto.puntosVenta
-          .map((p) => ({
-            placa: p.placa?.trim().toUpperCase(),
-            ubicacion: p.ubicacion?.trim() || undefined,
-            tipo: p.tipo?.trim() || undefined,
-          }))
-          .filter((p) => p.placa),
-      );
+      cambios.puntosVenta = dto.puntosVenta
+        .map((p) => ({
+          placa: p.placa?.trim().toUpperCase(),
+          ubicacion: p.ubicacion?.trim() || undefined,
+          tipo: p.tipo?.trim() || undefined,
+        }))
+        .filter((p): p is { placa: string; ubicacion: string | undefined; tipo: string | undefined } => !!p.placa);
     }
 
-    if (dto.active !== undefined) sede.active = dto.active;
+    if (dto.active !== undefined) cambios.active = dto.active;
 
-    await this.guardarConEmisor(sede, nitNormAntes, this.emisorDeSede?.tocaDatosFiscales(dto) === true);
+    const guardada = await this.guardarConEmisor(
+      sede,
+      cambios,
+      nitNormAntes,
+      this.emisorDeSede?.tocaDatosFiscales(dto) === true,
+    );
     // La respuesta no devuelve la imagen del QR (~95 KB; se lee con
-    // `cobroDigital()`). Ya se guardó: esto solo afecta al documento devuelto.
-    if (sede.cobroDigital?.qrImagen) sede.cobroDigital.qrImagen = undefined;
-    return sede;
+    // `cobroDigital()`). Ya se guardó: esto solo afecta a lo devuelto.
+    if (guardada.cobroDigital?.qrImagen) {
+      return { ...guardada, cobroDigital: { ...guardada.cobroDigital, qrImagen: undefined } };
+    }
+    return guardada;
   }
 
   /**
@@ -256,21 +246,28 @@ export class SedesService {
    * vuelve a intentar: se compara contra el emisor, no contra la sede vieja).
    */
   private async guardarConEmisor(
-    sede: SedeDocument,
+    sede: SedeData,
+    cambios: CambiosSede,
     nitNormAntes: string | undefined,
     tocaFiscal: boolean,
-  ): Promise<void> {
-    const sincronizarEmisor =
-      tocaFiscal && this.emisorDeSede ? await this.emisorDeSede.preparar(sede, nitNormAntes) : null;
+  ): Promise<SedeData> {
+    // La sede como quedaría: el emisor se valida contra ella antes de guardar.
+    const propuesta = { ...sede, ...cambios } as SedeData;
+    const preparado =
+      tocaFiscal && this.emisorDeSede ? await this.emisorDeSede.preparar(propuesta, nitNormAntes) : null;
+    const aGuardar = preparado?.emisorId ? { ...cambios, emisorId: preparado.emisorId } : cambios;
+    let guardada: SedeData | null;
     try {
-      await sede.save();
+      guardada = await this.sedes.guardar(sede.id, aGuardar);
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
-        throw new ConflictException(`Ya existe una sede con el código ${sede.code}`);
+      if (err instanceof SedeCodigoDuplicadoError) {
+        throw new ConflictException(`Ya existe una sede con el código ${propuesta.code}`);
       }
       throw err;
     }
-    if (sincronizarEmisor) await sincronizarEmisor();
+    if (!guardada) throw new NotFoundException('Sede no encontrada');
+    if (preparado?.sincronizar) await preparado.sincronizar();
+    return guardada;
   }
 
   /**
@@ -286,7 +283,7 @@ export class SedesService {
    * frena a los demás: el resultado dice qué pasó con cada uno.
    */
   async copiarDatosFiscales(origenId: string, destinos: string[]): Promise<ResultadoCopiaFiscal[]> {
-    const origen = await this.findOrFail(origenId);
+    let origen = await this.findOrFail(origenId);
     if (!normalizarNit(origen.nit)) {
       throw new BadRequestException('Esta sede no tiene NIT: llena sus datos fiscales antes de copiarlos.');
     }
@@ -295,16 +292,17 @@ export class SedesService {
     // La razón social del emisor es `businessName` o, sin él, el nombre de la
     // sede: sin copiarla explícita, cada destino quedaría con su propio nombre.
     valores.businessName = origen.businessName || origen.name;
+    const cambiosRut = Object.fromEntries(
+      Object.entries(valores).map(([c, v]) => [c, v === '' ? undefined : v]),
+    ) as CambiosSede;
     // En el orden pedido: la sede copiada o el resultado de su fallo.
-    const pasos: ({ id: string; sede: SedeDocument } | ResultadoCopiaFiscal)[] = [];
-    for (const id of [...new Set(destinos)].filter((d) => d !== String(origen._id))) {
+    const pasos: ({ id: string; sede: SedeData } | ResultadoCopiaFiscal)[] = [];
+    for (const id of [...new Set(destinos)].filter((d) => d !== origen.id)) {
       try {
         const sede = await this.findOrFail(id);
         const nitNormAntes = normalizarNit(sede.nit);
-        const s = sede as unknown as Record<string, unknown>;
-        for (const [c, v] of Object.entries(valores)) s[c] = v === '' ? undefined : v;
-        await this.guardarConEmisor(sede, nitNormAntes, true);
-        pasos.push({ id, sede });
+        const guardada = await this.guardarConEmisor(sede, cambiosRut, nitNormAntes, true);
+        pasos.push({ id, sede: guardada });
       } catch (err) {
         pasos.push({
           sedeId: id,
@@ -319,7 +317,7 @@ export class SedesService {
     // tienen emisor (ninguna gana). Al igualarlas, el último destino lo crea,
     // pero el origen no se guardó: se enlaza ahora para que quede con ellas.
     if (!origen.emisorId && pasos.some((p) => 'sede' in p)) {
-      await this.guardarConEmisor(origen, normalizarNit(origen.nit), true);
+      origen = await this.guardarConEmisor(origen, {}, normalizarNit(origen.nit), true);
     }
     const emisorOrigen = origen.emisorId ? String(origen.emisorId) : null;
 
@@ -346,30 +344,23 @@ export class SedesService {
   async chequeoFiscal(
     scope?: string[] | null,
   ): Promise<{ sedeId: string; name: string; advertencias: string[] }[]> {
-    const filter = scope ? { _id: { $in: scope } } : {};
     const [sedes, activas] = await Promise.all([
-      this.sedeModel
-        .find(filter)
-        .select('name responsableInc franquicia tipoPersona')
-        .sort({ code: 1 })
-        .exec(),
-      this.sedeModel.countDocuments({ active: { $ne: false } }).exec(),
+      this.sedes.listarParaChequeoFiscal(scope),
+      this.sedes.contarActivas(),
     ]);
     return sedes.map((s) => ({
-      sedeId: String(s._id),
+      sedeId: s.id,
       name: s.name,
       advertencias: advertenciasNoResponsableInc(s, activas),
     }));
   }
 
   count(): Promise<number> {
-    return this.sedeModel.countDocuments().exec();
+    return this.sedes.contar();
   }
 
-  async findOrFail(id: string): Promise<SedeDocument> {
-    const sede = Types.ObjectId.isValid(id)
-      ? await this.sedeModel.findById(id).exec()
-      : null;
+  async findOrFail(id: string): Promise<SedeData> {
+    const sede = await this.sedes.buscarPorId(id);
     if (!sede) throw new NotFoundException('Sede no encontrada');
     return sede;
   }
@@ -377,12 +368,10 @@ export class SedesService {
   /**
    * La sede CON la clave técnica de sus resoluciones (cifrada y, si aún no se
    * migró, en claro). Solo para quien reescribe una resolución o calcula el
-   * CUFE: no devuelvas `toObject()` de este documento ni lo loguees.
+   * CUFE: no devuelvas este objeto en una respuesta ni lo loguees.
    */
-  async findOrFailConClaves(id: string): Promise<SedeDocument> {
-    const sede = Types.ObjectId.isValid(id)
-      ? await this.sedeModel.findById(id).select(SELECT_CLAVES_TECNICAS).exec()
-      : null;
+  async findOrFailConClaves(id: string): Promise<SedeData> {
+    const sede = await this.sedes.buscarPorId(id, { conClaves: true });
     if (!sede) throw new NotFoundException('Sede no encontrada');
     return sede;
   }
@@ -391,13 +380,13 @@ export class SedesService {
    * Como `list`, con la clave técnica cargada: sirve para saber si existe
    * aunque la resolución sea anterior al cifrado. Mismo cuidado que arriba.
    */
-  listConClaves(scope?: string[] | null): Promise<SedeDocument[]> {
-    const filter = scope ? { _id: { $in: scope } } : {};
-    return this.sedeModel
-      .find(filter)
-      .select('-cobroDigital.qrImagen ' + SELECT_CLAVES_TECNICAS)
-      .sort({ code: 1 })
-      .exec();
+  listConClaves(scope?: string[] | null): Promise<SedeData[]> {
+    return this.sedes.listar(scope, { conClaves: true });
+  }
+
+  /** Guarda la resolución de ese tipo (la de factura, o la de su tipo entre las demás). */
+  guardarResolucion(id: string, tipo: TipoResolucion, resolucion: ResolucionFeData): Promise<void> {
+    return this.sedes.guardarResolucion(id, tipo, resolucion);
   }
 
   /**
@@ -406,6 +395,6 @@ export class SedesService {
    */
   async leerClaveTecnica(id: string, tipo: TipoResolucion): Promise<string | undefined> {
     const sede = await this.findOrFailConClaves(id);
-    return leerClaveTecnicaDe(String(sede._id), resolucionDeTipo(sede, tipo));
+    return leerClaveTecnicaDe(sede.id, resolucionDeTipo(sede, tipo));
   }
 }
