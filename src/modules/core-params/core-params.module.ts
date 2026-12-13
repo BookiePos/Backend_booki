@@ -7,6 +7,8 @@ import {
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { ParamsService } from './application/params.service';
 import { ParamsController } from './infrastructure/params.controller';
+import { PARAMETRO_REPOSITORY } from './domain/repositories/parametro.repository';
+import { ParametroMongoRepository } from './infrastructure/mongo/parametro.mongo-repository';
 
 @Module({
   imports: [
@@ -16,7 +18,10 @@ import { ParamsController } from './infrastructure/params.controller';
     ]),
   ],
   controllers: [ParamsController],
-  providers: [ParamsService],
+  providers: [
+    ParamsService,
+    { provide: PARAMETRO_REPOSITORY, useClass: ParametroMongoRepository },
+  ],
   exports: [ParamsService],
 })
 export class CoreParamsModule {}

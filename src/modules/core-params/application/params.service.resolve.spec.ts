@@ -1,21 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { ParamsService } from './params.service';
 
 /**
@@ -30,7 +15,7 @@ import { ParamsService } from './params.service';
  *   global. Si la herencia fallara, la sede caería en el valor por defecto del
  *   código y nadie notaría que dejó de respetar la configuración de la empresa.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado.
+ * El servicio se instancia DIRECTAMENTE con el repositorio simulado.
  */
 describe('ParamsService · resolución por fecha y sede', () => {
   const SEDE = '68b0f3c2a1d4e5f6a7b8c9d0';
@@ -49,25 +34,15 @@ describe('ParamsService · resolución por fecha y sede', () => {
 
   beforeEach(() => {
     params = {
-      distinct: vi.fn().mockResolvedValue(VERSIONES.map((v) => v.key)),
-      insertMany: vi.fn(),
-      collection: { indexes: vi.fn().mockResolvedValue([]) },
-      findOne: vi.fn((filter: any) => ({
-        sort: () => ({
-          exec: () => {
-            const hasta = filter.effectiveFrom.$lte as string;
-            // `$or` sobre sedeId es como el servicio pide el ámbito global.
-            const global = filter.$or !== undefined;
-            const candidatos = VERSIONES.filter(
-              (v) =>
-                v.key === filter.key &&
-                v.effectiveFrom <= hasta &&
-                (global ? v.sedeId === null : v.sedeId === filter.sedeId),
-            ).sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-            return Promise.resolve(candidatos[0] ?? null);
-          },
-        }),
-      })),
+      descartarIndiceLegado: vi.fn().mockResolvedValue(undefined),
+      clavesDeSistema: vi.fn().mockResolvedValue(VERSIONES.map((v) => v.key)),
+      insertarSemillas: vi.fn(),
+      buscarVigente: vi.fn(async (key: string, hasta: string, sedeId: string | null) => {
+        const candidatos = VERSIONES.filter(
+          (v) => v.key === key && v.effectiveFrom <= hasta && v.sedeId === sedeId,
+        ).sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
+        return candidatos[0] ?? null;
+      }),
     };
     service = new ParamsService(params as never);
   });

@@ -1,14 +1,14 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import type { ParametroVersion } from '../domain/parameter';
 import {
-  Parameter,
-  ParameterDocument,
-} from '../infrastructure/schemas/parameter.schema';
+  PARAMETRO_REPOSITORY,
+  type ParametroRepository,
+} from '../domain/repositories/parametro.repository';
 import { SEED_PARAMS } from '../domain/params.constants';
 import {
   CreateParameterDto,
@@ -48,8 +48,8 @@ export interface ParameterView {
 @Injectable()
 export class ParamsService {
   constructor(
-    @InjectModel(Parameter.name)
-    private readonly params: Model<ParameterDocument>,
+    @Inject(PARAMETRO_REPOSITORY)
+    private readonly params: ParametroRepository,
   ) {}
 
   /**
@@ -71,14 +71,7 @@ export class ParamsService {
   private async ensureSchema(): Promise<void> {
     if (this.schemaEnsured) return;
     this.schemaEnsured = true;
-    try {
-      const indexes = await this.params.collection.indexes();
-      if (indexes.some((i) => i.name === 'key_1_effectiveFrom_1')) {
-        await this.params.collection.dropIndex('key_1_effectiveFrom_1');
-      }
-    } catch {
-      // Colección aún sin crear o índice ausente: nada que migrar.
-    }
+    await this.params.descartarIndiceLegado();
   }
 
   /**
@@ -89,12 +82,10 @@ export class ParamsService {
    */
   private async seed(): Promise<void> {
     await this.ensureSchema();
-    const existingKeys = new Set(
-      (await this.params.distinct('key', { system: true })) as string[],
-    );
+    const existingKeys = new Set(await this.params.clavesDeSistema());
     const missing = SEED_PARAMS.filter((p) => !existingKeys.has(p.key));
     if (missing.length === 0) return;
-    await this.params.insertMany(
+    await this.params.insertarSemillas(
       missing.map((p) => ({
         key: p.key,
         label: p.label,
@@ -117,12 +108,9 @@ export class ParamsService {
    */
   async list(): Promise<ParameterView[]> {
     await this.seed();
-    const docs = await this.params
-      .find({ $or: [{ sedeId: null }, { sedeId: { $exists: false } }] })
-      .sort({ key: 1, effectiveFrom: -1 })
-      .exec();
+    const docs = await this.params.listarGlobales();
     const today = this.today();
-    const byKey = new Map<string, ParameterDocument[]>();
+    const byKey = new Map<string, ParametroVersion[]>();
     for (const d of docs) {
       const arr = byKey.get(d.key) ?? [];
       arr.push(d);
@@ -190,16 +178,7 @@ export class ParamsService {
       ? [opts.sedeId, null]
       : [null];
     for (const scope of scopes) {
-      const version = await this.params
-        .findOne({
-          key,
-          effectiveFrom: { $lte: at },
-          ...(scope === null
-            ? { $or: [{ sedeId: null }, { sedeId: { $exists: false } }] }
-            : { sedeId: scope }),
-        })
-        .sort({ effectiveFrom: -1 })
-        .exec();
+      const version = await this.params.buscarVigente(key, at, scope);
       if (version) {
         return {
           key,
@@ -252,11 +231,10 @@ export class ParamsService {
     userEmail?: string,
   ): Promise<ParameterView> {
     await this.seed();
-    const exists = await this.params.exists({ key: dto.key }).exec();
-    if (exists) {
+    if (await this.params.existeClave(dto.key)) {
       throw new BadRequestException(`La clave '${dto.key}' ya existe`);
     }
-    await this.params.create({
+    await this.params.crear({
       key: dto.key,
       label: dto.label,
       group: dto.group,
@@ -274,7 +252,7 @@ export class ParamsService {
   /** Abre una vigencia nueva de una clave existente (no edita el histórico). */
   /** ¿Ya hay una vigencia de `key` que arranca exactamente en `fecha`? */
   async tieneVigenciaEn(key: string, fecha: string): Promise<boolean> {
-    return (await this.params.exists({ key, effectiveFrom: fecha }).exec()) !== null;
+    return this.params.existeVigencia(key, fecha);
   }
 
   async setVersion(
@@ -283,20 +261,14 @@ export class ParamsService {
     userEmail?: string,
   ): Promise<ParameterView> {
     await this.seed();
-    const head = await this.params
-      .findOne({ key })
-      .sort({ effectiveFrom: -1 })
-      .exec();
+    const head = await this.params.ultimaVersion(key);
     if (!head) throw new NotFoundException(`No existe el parámetro '${key}'`);
-    const clash = await this.params
-      .exists({ key, effectiveFrom: dto.effectiveFrom })
-      .exec();
-    if (clash) {
+    if (await this.params.existeVigencia(key, dto.effectiveFrom)) {
       throw new BadRequestException(
         `Ya hay una vigencia de '${key}' que arranca el ${dto.effectiveFrom}`,
       );
     }
-    await this.params.create({
+    await this.params.crear({
       key,
       label: head.label,
       group: head.group,
