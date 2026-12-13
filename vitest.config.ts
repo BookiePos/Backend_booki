@@ -10,7 +10,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.spec.ts'],
+    include: ['src/**/*.spec.ts', 'scripts/db/**/*.spec.ts'],
     setupFiles: ['reflect-metadata'],
     // Ítem 5.1: `pnpm test:cobertura` y el gate de vitest la miden. Solo el
     // código de producción: specs, ayudantes de test (*.test.ts), semillas y
