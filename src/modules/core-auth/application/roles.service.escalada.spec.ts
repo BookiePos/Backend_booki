@@ -19,6 +19,8 @@ import { ForbiddenException, BadRequestException } from '@nestjs/common';
 import { RolesService } from './roles.service';
 import { ROLES, SYSTEM_ROLES } from '../domain/roles';
 import { ALL_PERMISSIONS, PERMISSIONS } from '../domain/permissions';
+import type { RoleRecord } from '../domain/auth-records';
+import { rolBase, rolesEnMemoria, usuariosEnMemoria } from './repos-en-memoria.test';
 
 /**
  * Ítem 3.1 visto desde la pantalla de roles.
@@ -49,22 +51,16 @@ const dueno = {
 };
 
 describe('RolesService · nadie se sube de rango desde la pantalla de roles', () => {
-  let filas: Record<string, any>;
-  let roleModel: any;
+  let filas: Record<string, RoleRecord>;
+  let roleRepo: ReturnType<typeof rolesEnMemoria>;
   let service: RolesService;
 
-  function fila(key: string, permissions: string[]) {
-    return {
-      id: `id-${key}`,
+  function fila(key: string, permissions: string[]): RoleRecord {
+    return rolBase({
       key,
-      name: key,
-      description: '',
       permissions: [...permissions],
       isSystem: key !== 'a-medida',
-      permissionsCustomized: false,
-      save: vi.fn(() => Promise.resolve()),
-      deleteOne: vi.fn(() => Promise.resolve()),
-    };
+    });
   }
 
   beforeEach(() => {
@@ -73,17 +69,11 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
       'id-admin': fila(ROLES.ADMIN, adminPerms),
       'id-manager': fila(ROLES.MANAGER, [PERMISSIONS.POS_SELL]),
     };
-    roleModel = {
-      findById: vi.fn((id: string) => ({
-        exec: () => Promise.resolve(filas[id] ?? null),
-      })),
-      exists: vi.fn(() => Promise.resolve(null)),
-      create: vi.fn(async (doc: any) => ({ ...doc, id: 'nuevo' })),
-    };
-    const userModel = {
-      countDocuments: vi.fn(() => ({ exec: () => Promise.resolve(0) })),
-    };
-    service = new RolesService(roleModel as never, userModel as never);
+    roleRepo = rolesEnMemoria(filas);
+    service = new RolesService(
+      roleRepo as never,
+      usuariosEnMemoria({}) as never,
+    );
   });
 
   // ---- Nadie concede a un rol lo que no tiene ----
@@ -96,7 +86,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
         admin,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(filas['id-manager'].save).not.toHaveBeenCalled();
+    expect(roleRepo.update).not.toHaveBeenCalled();
   });
 
   it('sí añade los que tiene', async () => {
@@ -105,7 +95,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
       { permissions: [PERMISSIONS.POS_SELL, PERMISSIONS.REPORTS_VIEW] },
       admin,
     );
-    expect(filas['id-manager'].permissions).toContain(PERMISSIONS.REPORTS_VIEW);
+    expect(filas['id-manager']!.permissions).toContain(PERMISSIONS.REPORTS_VIEW);
   });
 
   it('un Administrador no crea un rol con permisos que él no tiene', async () => {
@@ -115,7 +105,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
         admin,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(roleModel.create).not.toHaveBeenCalled();
+    expect(roleRepo.create).not.toHaveBeenCalled();
   });
 
   // ---- Nadie edita los permisos de su propio rol (salvo el Dueño) ----
@@ -128,7 +118,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
         admin,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(filas['id-admin'].permissions).not.toContain(
+    expect(filas['id-admin']!.permissions).not.toContain(
       PERMISSIONS.SEDE_VIEW_ALL,
     );
   });
@@ -153,7 +143,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
       { name: 'Admin de sede', permissions: [...adminPerms].reverse() },
       admin,
     );
-    expect(filas['id-admin'].name).toBe('Admin de sede');
+    expect(filas['id-admin']!.name).toBe('Admin de sede');
   });
 
   // ---- El rol Dueño ----
@@ -166,7 +156,7 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
         admin,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(filas['id-owner'].permissions).toEqual([...ALL_PERMISSIONS]);
+    expect(filas['id-owner']!.permissions).toEqual([...ALL_PERMISSIONS]);
   });
 
   it('ni le cambia el nombre', async () => {
@@ -187,20 +177,20 @@ describe('RolesService · nadie se sube de rango desde la pantalla de roles', ()
   });
 
   it('el Dueño puede devolverle al rol Dueño un permiso que se le recortó', async () => {
-    filas['id-owner'].permissions = ALL_PERMISSIONS.filter(
+    filas['id-owner']!.permissions = ALL_PERMISSIONS.filter(
       (p) => p !== PERMISSIONS.PRODUCTION_MANAGE,
     );
-    filas['id-owner'].permissionsCustomized = true;
+    filas['id-owner']!.permissionsCustomized = true;
     const recortado = {
       ...dueno,
-      permissions: filas['id-owner'].permissions,
+      permissions: filas['id-owner']!.permissions,
     };
     await service.update(
       'id-owner',
       { permissions: [...ALL_PERMISSIONS] },
       recortado,
     );
-    expect(filas['id-owner'].permissions).toContain(
+    expect(filas['id-owner']!.permissions).toContain(
       PERMISSIONS.PRODUCTION_MANAGE,
     );
   });

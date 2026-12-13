@@ -55,7 +55,7 @@ async function main(): Promise<void> {
       process.env.SEED_DEMO_EMAIL ?? 'demo@sistemapos.local',
     );
     const owner: JwtUser = {
-      userId: demo ? String((demo as { _id: unknown })._id) : 'seed',
+      userId: demo ? demo.id : 'seed',
       email: demo?.email ?? 'seed@sistemapos.local',
       name: demo?.name ?? 'Seed',
       role: ROLES.OWNER,

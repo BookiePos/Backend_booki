@@ -18,6 +18,14 @@ import {
   RefreshToken,
   RefreshTokenSchema,
 } from './infrastructure/schemas/refresh-token.schema';
+import { USER_REPOSITORY } from './domain/repositories/user.repository';
+import { ROLE_REPOSITORY } from './domain/repositories/role.repository';
+import { INVITATION_REPOSITORY } from './domain/repositories/invitation.repository';
+import { REFRESH_TOKEN_REPOSITORY } from './domain/repositories/refresh-token.repository';
+import { UserMongoRepository } from './infrastructure/mongo/user.mongo-repository';
+import { RoleMongoRepository } from './infrastructure/mongo/role.mongo-repository';
+import { InvitationMongoRepository } from './infrastructure/mongo/invitation.mongo-repository';
+import { RefreshTokenMongoRepository } from './infrastructure/mongo/refresh-token.mongo-repository';
 import { ControlModule } from '../control/control.module';
 import { SedesModule } from '../sedes/sedes.module';
 import { UsersService } from './application/users.service';
@@ -71,6 +79,10 @@ import { FeatureGuard } from './infrastructure/guards/feature.guard';
     InvitationsController,
   ],
   providers: [
+    { provide: USER_REPOSITORY, useClass: UserMongoRepository },
+    { provide: ROLE_REPOSITORY, useClass: RoleMongoRepository },
+    { provide: INVITATION_REPOSITORY, useClass: InvitationMongoRepository },
+    { provide: REFRESH_TOKEN_REPOSITORY, useClass: RefreshTokenMongoRepository },
     UsersService,
     RolesService,
     AuthService,

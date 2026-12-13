@@ -37,17 +37,18 @@ const DTO = {
   password: 'ClaveFicticia#2026',
 } as unknown as RegisterDto;
 
-const exec = <T>(v: T) => ({ exec: vi.fn().mockResolvedValue(v) });
-
 function makeDeps() {
   const pendientes = {
-    find: vi.fn().mockReturnValue(exec([])),
-    findOne: vi.fn().mockReturnValue(exec({ _id: 'p1', passwordHash: HASH })),
-    findOneAndUpdate: vi.fn().mockReturnValue(exec(null)),
-    updateOne: vi.fn().mockReturnValue(exec(undefined)),
-    deleteOne: vi.fn().mockReturnValue(exec(undefined)),
-    deleteMany: vi.fn().mockReturnValue(exec(undefined)),
-    create: vi.fn().mockResolvedValue({}),
+    findByEmail: vi.fn().mockResolvedValue([]),
+    findConfirmacionVigente: vi.fn().mockResolvedValue(null),
+    findConfirmacionPorToken: vi.fn().mockResolvedValue({ id: 'p1', passwordHash: HASH }),
+    upsertAviso: vi.fn().mockResolvedValue(undefined),
+    reemplazarConfirmacion: vi.fn().mockResolvedValue(true),
+    rotarToken: vi.fn().mockResolvedValue(false),
+    registrarIntentoFallido: vi.fn().mockResolvedValue(null),
+    eliminar: vi.fn().mockResolvedValue(undefined),
+    reclamar: vi.fn().mockResolvedValue(null),
+    soltar: vi.fn().mockResolvedValue(undefined),
   };
   const directory = {
     exists: vi.fn().mockResolvedValue(false),
@@ -107,9 +108,8 @@ describe('RegistrationService · sin oráculo de correos (ítem 4.11)', () => {
     await expect(service.solicitar(DTO)).resolves.toBeUndefined();
 
     expect(d.businesses.create).not.toHaveBeenCalled();
-    const [filtro, update] = d.pendientes.findOneAndUpdate.mock.calls[0]!;
-    expect(filtro).toEqual({ email: 'duena@ejemplo.com', tipo: 'confirmacion' });
-    const doc = update.$set;
+    const [email, doc] = d.pendientes.reemplazarConfirmacion.mock.calls[0]!;
+    expect(email).toBe('duena@ejemplo.com');
     expect(JSON.stringify(doc)).not.toContain(DTO.password);
     expect(doc.passwordHash).toMatch(/^\$2[aby]\$/);
 
@@ -144,29 +144,28 @@ describe('RegistrationService · sin oráculo de correos (ítem 4.11)', () => {
   });
 
   it('antiflood: dentro del enfriamiento no manda otro correo', async () => {
-    d.pendientes.find.mockReturnValue(
-      exec([{ email: 'duena@ejemplo.com', ultimoEnvioAt: new Date() }]),
-    );
+    d.pendientes.findByEmail.mockResolvedValue([
+      { email: 'duena@ejemplo.com', ultimoEnvioAt: new Date() },
+    ]);
     await expect(service.solicitar(DTO)).resolves.toBeUndefined();
     expect(d.mail.sendConfirmacionRegistro).not.toHaveBeenCalled();
     expect(d.mail.sendAvisoCuentaExistente).not.toHaveBeenCalled();
   });
 
   it('confirmar: consume el enlace una sola vez y crea la empresa con el hash guardado', async () => {
-    d.pendientes.findOneAndUpdate.mockReturnValue(
-      exec({
-        _id: 'p1',
-        email: 'duena@ejemplo.com',
-        passwordHash: HASH,
-        datos: { ...DTO, ownerEmail: 'duena@ejemplo.com', password: undefined },
-      }),
-    );
+    d.pendientes.reclamar.mockResolvedValue({
+      id: 'p1',
+      email: 'duena@ejemplo.com',
+      passwordHash: HASH,
+      datos: { ...DTO, ownerEmail: 'duena@ejemplo.com', password: undefined },
+    });
     const out = await service.confirmar('tok', CLAVE);
 
-    const filtro = d.pendientes.findOneAndUpdate.mock.calls[0]![0];
-    expect(filtro.tokenHash).toBe(createHash('sha256').update('tok').digest('hex'));
-    expect(filtro.tipo).toBe('confirmacion');
-    expect(filtro.expiresAt.$gt).toBeInstanceOf(Date);
+    const [tokenHash, ahora, venceAntesDe] = d.pendientes.reclamar.mock.calls[0]!;
+    expect(tokenHash).toBe(createHash('sha256').update('tok').digest('hex'));
+    expect(ahora).toBeInstanceOf(Date);
+    // La marca de consumo de hace más de 5 min ya no bloquea.
+    expect(ahora.getTime() - venceAntesDe.getTime()).toBe(5 * 60_000);
     expect(d.users.create).toHaveBeenCalledWith(
       expect.objectContaining({ email: 'duena@ejemplo.com', role: 'owner' }),
       undefined,
@@ -181,9 +180,12 @@ describe('RegistrationService · sin oráculo de correos (ítem 4.11)', () => {
   });
 
   it('confirmar: si el correo se ocupó mientras tanto, se le dice al dueño del buzón', async () => {
-    d.pendientes.findOneAndUpdate.mockReturnValue(
-      exec({ _id: 'p1', email: 'duena@ejemplo.com', passwordHash: 'h', datos: { ...DTO } }),
-    );
+    d.pendientes.reclamar.mockResolvedValue({
+      id: 'p1',
+      email: 'duena@ejemplo.com',
+      passwordHash: 'h',
+      datos: { ...DTO },
+    });
     d.directory.exists.mockResolvedValue(true);
     await expect(service.confirmar('tok', CLAVE)).rejects.toBeInstanceOf(ConflictException);
     expect(d.businesses.create).not.toHaveBeenCalled();

@@ -1,16 +1,14 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { randomUUID } from 'crypto';
 import * as bcrypt from 'bcryptjs';
 import { UsersService } from './users.service';
-import { UserDocument } from '../infrastructure/schemas/user.schema';
+import { esIdValido, type UserRecord } from '../domain/auth-records';
 import {
-  RefreshToken,
-  RefreshTokenDocument,
-} from '../infrastructure/schemas/refresh-token.schema';
+  REFRESH_TOKEN_REPOSITORY,
+  type RefreshTokenRepository,
+} from '../domain/repositories/refresh-token.repository';
 import {
   TenantContext,
   dbNameForBusiness,
@@ -112,8 +110,8 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly directory: DirectoryService,
     private readonly businesses: BusinessService,
-    @InjectModel(RefreshToken.name)
-    private readonly refreshModel: Model<RefreshTokenDocument>,
+    @Inject(REFRESH_TOKEN_REPOSITORY)
+    private readonly refreshTokens: RefreshTokenRepository,
     private readonly intentos: IntentosLoginService,
   ) {}
 
@@ -171,23 +169,16 @@ export class AuthService {
       { businessId: payload.biz, dbName: dbNameForBusiness(payload.biz) },
       async () => {
         const now = new Date();
-        const userId = new Types.ObjectId(payload.sub);
         // Ítem 4.9: rotación atómica. Antes era `findOne` + `save`: dos
         // refresh simultáneos con el mismo token leían los dos `revoked:
         // false` y los dos emitían sesión. Ahora solo uno reclama la fila.
-        const claimed = await this.refreshModel
-          .findOneAndUpdate(
-            {
-              jti: payload.jti,
-              userId,
-              revoked: false,
-              expiresAt: { $gt: now },
-            },
-            { $set: { revoked: true, rotatedAt: now } },
-          )
-          .exec();
+        const claimed = await this.refreshTokens.claimForRotation(
+          payload.jti,
+          payload.sub,
+          now,
+        );
         if (!claimed) {
-          await this.detectarReutilizacion(payload, userId, now);
+          await this.detectarReutilizacion(payload, now);
           throw new UnauthorizedException('Refresh token expirado o revocado');
         }
         // Ítem 3.2: el login ya rechazaba al inactivo, pero aquí no se miraba y
@@ -217,12 +208,9 @@ export class AuthService {
    */
   private async detectarReutilizacion(
     payload: RefreshPayload,
-    userId: Types.ObjectId,
     now: Date,
   ): Promise<void> {
-    const fila = await this.refreshModel
-      .findOne({ jti: payload.jti, userId })
-      .exec();
+    const fila = await this.refreshTokens.findByJti(payload.jti, payload.sub);
     const rotadoHace = fila?.rotatedAt
       ? now.getTime() - fila.rotatedAt.getTime()
       : undefined;
@@ -259,21 +247,18 @@ export class AuthService {
     }
     await TenantContext.run(
       { businessId: payload.biz, dbName: dbNameForBusiness(payload.biz) },
-      () =>
-        this.refreshModel
-          .updateOne({ jti: payload.jti }, { revoked: true })
-          .exec(),
+      () => this.refreshTokens.revokeByJti(payload.jti),
     );
   }
 
-  me(user: UserDocument): Promise<AuthUserView> {
+  me(user: UserRecord): Promise<AuthUserView> {
     return this.toView(user);
   }
 
   /** Emite una sesión (tokens + vista) para un usuario ya resuelto.
    *  Lo usa el flujo de aceptación de invitaciones para auto-loguear. */
   async issueSession(
-    user: UserDocument,
+    user: UserRecord,
   ): Promise<{ tokens: AuthTokens; user: AuthUserView }> {
     const tokens = await this.issueTokens(user);
     return { tokens, user: await this.toView(user) };
@@ -291,9 +276,9 @@ export class AuthService {
     return this.users.revokeAllSessions(userId);
   }
 
-  private async issueTokens(user: UserDocument): Promise<AuthTokens> {
+  private async issueTokens(user: UserRecord): Promise<AuthTokens> {
     const permissions = await this.users.effectivePermissions(user);
-    const sedeIds = user.sedeIds.map((s) => s.toString());
+    const sedeIds = user.sedeIds;
     // La empresa activa viene del contexto (login/registro/refresh la abren).
     const businessId = TenantContext.currentOrThrow().businessId;
     const tipoNegocio = await this.currentTipoNegocio();
@@ -326,11 +311,10 @@ export class AuthService {
         expiresIn: refreshExpires,
       } as JwtSignOptions,
     );
-    await this.refreshModel.create({
+    await this.refreshTokens.create({
       jti,
-      userId: new Types.ObjectId(user.id),
+      userId: user.id,
       expiresAt: this.expiryDate(refreshExpires),
-      revoked: false,
     });
 
     return { accessToken, refreshToken };
@@ -370,16 +354,13 @@ export class AuthService {
     if (payload.typ !== undefined && payload.typ !== 'refresh') return null;
     if (typeof payload.jti !== 'string' || payload.jti === '') return null;
     if (typeof payload.biz !== 'string' || payload.biz === '') return null;
-    if (
-      typeof payload.sub !== 'string' ||
-      !Types.ObjectId.isValid(payload.sub)
-    ) {
+    if (!esIdValido(payload.sub)) {
       return null;
     }
     return payload as RefreshPayload;
   }
 
-  private async toView(user: UserDocument): Promise<AuthUserView> {
+  private async toView(user: UserRecord): Promise<AuthUserView> {
     const ctx = TenantContext.current();
     const business = ctx ? await this.businesses.findById(ctx.businessId) : null;
     const entitlements = business
@@ -394,7 +375,7 @@ export class AuthService {
       name: user.name,
       role: user.role,
       permissions: await this.users.effectivePermissions(user),
-      sedeIds: user.sedeIds.map((s) => s.toString()),
+      sedeIds: user.sedeIds,
       tipoNegocio: business?.tipoNegocio ?? ctx?.tipoNegocio,
       plan: entitlements?.plan,
       entitlements,

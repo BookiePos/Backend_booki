@@ -34,7 +34,7 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
  * contraseña, que sí guardaba `businessId` para esto—.
  *
  * El servicio se instancia DIRECTAMENTE con dependencias mockeadas:
- * (invitationModel, userModel, users, roles, mail, auth, config).
+ * (invitationRepo, users, roles, mail, auth, config, businesses, directory).
  */
 describe('InvitationsService · contexto de empresa al aceptar', () => {
   const BUSINESS_ID = '68b0f3c2a1d4e5f6a7b8c9d0';
@@ -43,7 +43,7 @@ describe('InvitationsService · contexto de empresa al aceptar', () => {
 
   /** Empresa vista por el modelo en el momento de la consulta. */
   let seenBusinessId: string | undefined;
-  let invitationModel: any;
+  let invitationRepo: any;
   let users: any;
   let roles: any;
   let auth: any;
@@ -55,25 +55,24 @@ describe('InvitationsService · contexto de empresa al aceptar', () => {
     const invitation = {
       email: 'nuevo@negocio.com',
       role: 'cashier',
+      id: 'inv1',
+      tokenHash: hash(RAW),
       status: 'pending',
       expiresAt: new Date(Date.now() + 86_400_000),
-      save: vi.fn().mockResolvedValue(undefined),
+      createdAt: new Date(),
     };
 
-    invitationModel = {
-      findOne: vi.fn((filter: { tokenHash: string }) => ({
-        exec: () => {
-          // Lo que se está comprobando: que haya contexto y que sea el correcto.
-          seenBusinessId = TenantContext.current()?.businessId;
-          // Cada empresa tiene su propia base: la invitación solo existe en la
-          // suya. Sin esto el doble mentiría, encontrando el token en
-          // cualquier empresa que se pidiera.
-          const enSuEmpresa = seenBusinessId === BUSINESS_ID;
-          return Promise.resolve(
-            enSuEmpresa && filter.tokenHash === hash(RAW) ? invitation : null,
-          );
-        },
-      })),
+    invitationRepo = {
+      findByTokenHash: vi.fn(async (tokenHash: string) => {
+        // Lo que se está comprobando: que haya contexto y que sea el correcto.
+        seenBusinessId = TenantContext.current()?.businessId;
+        // Cada empresa tiene su propia base: la invitación solo existe en la
+        // suya. Sin esto el doble mentiría, encontrando el token en
+        // cualquier empresa que se pidiera.
+        const enSuEmpresa = seenBusinessId === BUSINESS_ID;
+        return enSuEmpresa && tokenHash === hash(RAW) ? invitation : null;
+      }),
+      update: vi.fn(async () => null),
     };
     users = {
       findByEmail: vi.fn().mockResolvedValue(null),
@@ -88,9 +87,7 @@ describe('InvitationsService · contexto de empresa al aceptar', () => {
     directory = { exists: vi.fn().mockResolvedValue(false) };
 
     service = new InvitationsService(
-      invitationModel as never,
-      // Modelo de usuarios: aquí solo lo usa `list()` al poblar `invitedBy`.
-      {} as never,
+      invitationRepo as never,
       users as never,
       roles as never,
       {} as never,

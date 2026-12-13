@@ -1,17 +1,21 @@
-import { GoneException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  GoneException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { UsersService } from './users.service';
 import { AuthService } from './auth.service';
 import { MailService } from './mail.service';
 import { DirectoryService } from '../../control/application/directory.service';
-import { CONTROL_CONNECTION } from '../../control/domain/control.constants';
+import type { PasswordResetRecord } from '../../control/domain/business';
 import {
-  PasswordReset,
-  PasswordResetDocument,
-} from '../../control/infrastructure/schemas/password-reset.schema';
+  PASSWORD_RESET_REPOSITORY,
+  type PasswordResetRepository,
+} from '../../control/domain/repositories/password-reset.repository';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 
 /** Minutos de validez del enlace si no se configura otra cosa. */
@@ -38,8 +42,8 @@ export class PasswordResetService {
   private readonly logger = new Logger('PasswordResetService');
 
   constructor(
-    @InjectModel(PasswordReset.name, CONTROL_CONNECTION)
-    private readonly resets: Model<PasswordResetDocument>,
+    @Inject(PASSWORD_RESET_REPOSITORY)
+    private readonly resets: PasswordResetRepository,
     private readonly directory: DirectoryService,
     private readonly users: UsersService,
     private readonly auth: AuthService,
@@ -84,12 +88,8 @@ export class PasswordResetService {
         // Antifloods: si acabamos de mandar uno, no mandamos otro. El límite por
         // IP del controlador no cubre el caso de pedirlo desde muchas IPs para
         // llenarle el buzón a alguien.
-        const recent = await this.resets
-          .findOne({ userId: user.id, usedAt: { $exists: false } })
-          .sort({ createdAt: -1 })
-          .exec();
-        const createdAt = (recent as unknown as { createdAt?: Date } | null)
-          ?.createdAt;
+        const recent = await this.resets.findLatestUnused(user.id);
+        const createdAt = recent?.createdAt;
         if (
           recent &&
           recent.expiresAt.getTime() > Date.now() &&
@@ -100,9 +100,7 @@ export class PasswordResetService {
         }
 
         // Un solo enlace vivo por usuario: pedir otro invalida el anterior.
-        await this.resets
-          .deleteMany({ userId: user.id, usedAt: { $exists: false } })
-          .exec();
+        await this.resets.deleteUnused(user.id);
 
         const rawToken = randomBytes(32).toString('hex');
         await this.resets.create({
@@ -145,18 +143,15 @@ export class PasswordResetService {
       },
     );
 
-    reset.usedAt = new Date();
-    await reset.save();
+    await this.resets.markUsed(reset.id, new Date());
   }
 
   // ---- helpers ----
 
   private async requireValidToken(
     rawToken: string,
-  ): Promise<PasswordResetDocument> {
-    const reset = await this.resets
-      .findOne({ tokenHash: hashToken(rawToken) })
-      .exec();
+  ): Promise<PasswordResetRecord> {
+    const reset = await this.resets.findByTokenHash(hashToken(rawToken));
     if (!reset) {
       throw new NotFoundException('El enlace de recuperación no es válido');
     }

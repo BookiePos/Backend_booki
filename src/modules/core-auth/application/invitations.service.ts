@@ -2,21 +2,23 @@ import {
   BadRequestException,
   ConflictException,
   GoneException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { BusinessService } from '../../control/application/business.service';
 import { DirectoryService } from '../../control/application/directory.service';
 import { createHash, randomBytes } from 'crypto';
 import {
-  Invitation,
-  InvitationDocument,
-  InvitationStatus,
-} from '../infrastructure/schemas/invitation.schema';
-import { User } from '../infrastructure/schemas/user.schema';
+  esIdValido,
+  type InvitationRecord,
+  type InvitationStatus,
+} from '../domain/auth-records';
+import {
+  INVITATION_REPOSITORY,
+  type InvitationRepository,
+} from '../domain/repositories/invitation.repository';
 import { GestorDeUsuarios, UsersService } from './users.service';
 import { RolesService } from './roles.service';
 import { MailService } from './mail.service';
@@ -79,17 +81,8 @@ export interface CreatedInvitationView extends InvitationView {
 @Injectable()
 export class InvitationsService {
   constructor(
-    @InjectModel(Invitation.name)
-    private readonly invitationModel: Model<InvitationDocument>,
-    /**
-     * Modelo referenciado por `invitedBy`. Se pasa EXPLÍCITO a `populate` para
-     * no depender de que "User" ya esté compilado en la conexión del tenant
-     * activo: los modelos se compilan de forma perezosa por empresa, así que
-     * quien llegara primero a `GET /invitations` reventaba con
-     * MissingSchemaError (500). Mismo arreglo que en `CatalogService`.
-     */
-    @InjectModel(User.name)
-    private readonly userModel: Model<unknown>,
+    @Inject(INVITATION_REPOSITORY)
+    private readonly invitations: InvitationRepository,
     private readonly users: UsersService,
     private readonly roles: RolesService,
     private readonly mail: MailService,
@@ -128,30 +121,20 @@ export class InvitationsService {
     // Revocarlas es tocarlas: no vale re-invitar como Cajero el correo al que
     // el Dueño invitó como Dueño y anularle así la invitación en silencio.
     if (inviter) {
-      const previas = await this.invitationModel
-        .find({ email, status: 'pending' })
-        .exec();
+      const previas = await this.invitations.findPendingByEmail(email);
       for (const previa of previas) {
         await this.users.assertPuedeAsignarRol(inviter, previa.role);
       }
     }
-    await this.invitationModel
-      .updateMany(
-        { email, status: 'pending' },
-        { $set: { status: 'revoked' } },
-      )
-      .exec();
+    await this.invitations.revokePendingByEmail(email);
 
     const rawToken = randomBytes(32).toString('hex');
-    const invitation = await this.invitationModel.create({
+    const invitation = await this.invitations.create({
       email,
       role: role.key,
       tokenHash: hashToken(rawToken),
-      status: 'pending',
       expiresAt: this.expiryDate(),
-      invitedBy: inviterUserId
-        ? new Types.ObjectId(inviterUserId)
-        : undefined,
+      invitedBy: inviterUserId,
     });
 
     const inviteUrl = this.buildInviteUrl(rawToken);
@@ -172,21 +155,12 @@ export class InvitationsService {
 
   /** Lista invitaciones (más recientes primero). */
   async list(): Promise<InvitationView[]> {
-    const invitations = await this.invitationModel
-      .find()
-      .sort({ createdAt: -1 })
-      .populate({ path: 'invitedBy', select: 'name', model: this.userModel })
-      .exec();
+    const invitations = await this.invitations.listRecent();
 
     const roleNames = await this.roleNameMap();
-    return invitations.map((inv) => {
-      const inviter = inv.invitedBy as unknown as { name?: string } | undefined;
-      return this.toView(
-        inv,
-        roleNames.get(inv.role) ?? inv.role,
-        inviter?.name,
-      );
-    });
+    return invitations.map((inv) =>
+      this.toView(inv, roleNames.get(inv.role) ?? inv.role, inv.invitedByName),
+    );
   }
 
   /**
@@ -200,7 +174,7 @@ export class InvitationsService {
     id: string,
     actor?: GestorDeUsuarios,
   ): Promise<CreatedInvitationView> {
-    const invitation = await this.invitationModel.findById(id).exec();
+    const invitation = await this.invitations.findById(id);
     if (!invitation) {
       throw new NotFoundException('Invitación no encontrada');
     }
@@ -216,24 +190,26 @@ export class InvitationsService {
     }
 
     const rawToken = randomBytes(32).toString('hex');
-    invitation.tokenHash = hashToken(rawToken);
-    invitation.status = 'pending';
-    invitation.expiresAt = this.expiryDate();
-    await invitation.save();
+    const renovada = await this.invitations.update(id, {
+      tokenHash: hashToken(rawToken),
+      status: 'pending',
+      expiresAt: this.expiryDate(),
+    });
+    if (!renovada) {
+      throw new NotFoundException('Invitación no encontrada');
+    }
 
     const inviteUrl = this.buildInviteUrl(rawToken);
-    const inviterName = await this.inviterName(
-      invitation.invitedBy?.toString(),
-    );
+    const inviterName = await this.inviterName(renovada.invitedBy);
     const result = await this.mail.sendInvitation({
-      to: invitation.email,
+      to: renovada.email,
       inviteUrl,
       roleName: role.name,
       inviterName,
     });
 
     return {
-      ...this.toView(invitation, role.name),
+      ...this.toView(renovada, role.name),
       ...(result.sent ? {} : { inviteUrl }),
       emailSent: result.sent,
     };
@@ -244,7 +220,7 @@ export class InvitationsService {
    * solo quien podría haberla hecho la anula.
    */
   async revoke(id: string, actor?: GestorDeUsuarios): Promise<void> {
-    const invitation = await this.invitationModel.findById(id).exec();
+    const invitation = await this.invitations.findById(id);
     if (!invitation) {
       throw new NotFoundException('Invitación no encontrada');
     }
@@ -254,8 +230,7 @@ export class InvitationsService {
     if (actor) {
       await this.users.assertPuedeAsignarRol(actor, invitation.role);
     }
-    invitation.status = 'revoked';
-    await invitation.save();
+    await this.invitations.update(id, { status: 'revoked' });
   }
 
   /** Valida un token (público) y devuelve datos para la pantalla de aceptación. */
@@ -291,9 +266,10 @@ export class InvitationsService {
 
     const existingUser = await this.users.findByEmail(invitation.email);
     if (existingUser) {
-      invitation.status = 'accepted';
-      invitation.acceptedAt = new Date();
-      await invitation.save();
+      await this.invitations.update(invitation.id, {
+        status: 'accepted',
+        acceptedAt: new Date(),
+      });
       throw new ConflictException({
         code: INVITATION_ERRORS.EMAIL_TAKEN,
         message: 'Ya existe una cuenta con ese correo.',
@@ -321,9 +297,10 @@ export class InvitationsService {
       role: invitation.role,
     });
 
-    invitation.status = 'accepted';
-    invitation.acceptedAt = new Date();
-    await invitation.save();
+    await this.invitations.update(invitation.id, {
+      status: 'accepted',
+      acceptedAt: new Date(),
+    });
 
     return this.auth.issueSession(user);
   }
@@ -362,7 +339,7 @@ export class InvitationsService {
         code: INVITATION_ERRORS.NOT_FOUND,
         message: 'Este enlace de invitación no existe.',
       });
-    if (!Types.ObjectId.isValid(businessId)) throw noExiste();
+    if (!esIdValido(businessId)) throw noExiste();
 
     let business: Awaited<ReturnType<BusinessService['findById']>> | undefined;
     try {
@@ -386,10 +363,10 @@ export class InvitationsService {
 
   private async requireValidToken(
     rawToken: string,
-  ): Promise<InvitationDocument> {
-    const invitation = await this.invitationModel
-      .findOne({ tokenHash: hashToken(rawToken) })
-      .exec();
+  ): Promise<InvitationRecord> {
+    const invitation = await this.invitations.findByTokenHash(
+      hashToken(rawToken),
+    );
     if (!invitation) {
       throw new NotFoundException({
         code: INVITATION_ERRORS.NOT_FOUND,
@@ -462,7 +439,7 @@ export class InvitationsService {
   }
 
   private toView(
-    inv: InvitationDocument,
+    inv: InvitationRecord,
     roleName: string,
     invitedByName?: string,
   ): InvitationView {
@@ -475,7 +452,7 @@ export class InvitationsService {
       roleName,
       status: expired ? 'expired' : inv.status,
       expiresAt: inv.expiresAt,
-      createdAt: (inv as unknown as { createdAt: Date }).createdAt,
+      createdAt: inv.createdAt,
       invitedByName,
     };
   }

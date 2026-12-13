@@ -21,6 +21,12 @@ import { InvitationsService } from './invitations.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { ALL_PERMISSIONS, PERMISSIONS } from '../domain/permissions';
 import { SYSTEM_ROLES } from '../domain/roles';
+import type { InvitationRecord, UserRecord } from '../domain/auth-records';
+import {
+  invitacionesEnMemoria,
+  usuarioBase,
+  usuariosEnMemoria,
+} from './repos-en-memoria.test';
 
 /**
  * Ítem 3.1 del checklist: nadie toma la cuenta del Dueño.
@@ -63,17 +69,8 @@ const admin = {
   sedeIds: [SEDE_A],
 };
 
-function usuario(id: string, role: string, extra: string[] = []) {
-  return {
-    id,
-    role,
-    name: 'X',
-    active: true,
-    extraPermissions: extra,
-    sedeIds: [] as { toString(): string }[],
-    passwordHash: 'h',
-    save: vi.fn().mockResolvedValue(undefined),
-  };
+function usuario(id: string, role: string, extra: string[] = []): UserRecord {
+  return usuarioBase({ id, role, extraPermissions: extra });
 }
 
 function rolesDoble() {
@@ -104,8 +101,9 @@ function sedesDoble() {
 }
 
 describe('UsersService · nadie toma la cuenta del Dueño', () => {
-  let usuarios: Record<string, ReturnType<typeof usuario>>;
-  let refreshModel: { updateMany: ReturnType<typeof vi.fn> };
+  let usuarios: Record<string, UserRecord>;
+  let userRepo: ReturnType<typeof usuariosEnMemoria>;
+  let refreshRepo: { revokeAllForUser: ReturnType<typeof vi.fn> };
   let service: UsersService;
 
   beforeEach(() => {
@@ -117,40 +115,19 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
     // Desde la revisión 2 del 4.11 quien gestiona sedes ajenas solo toca a
     // usuarios que estén en alguna sede suya: el cajero base está en la A.
     usuarios[CASHIER_ID]!.sedeIds = [SEDE_A] as never;
-    const userModel: any = {
-      findById: vi.fn((id: string) => ({
-        exec: () => Promise.resolve(usuarios[id] ?? null),
-      })),
-      create: vi.fn(async (doc: unknown) => doc),
-      // Con filtro cuenta de verdad (lo usa la regla del último Dueño); sin
-      // filtro es la cuota de usuarios del plan.
-      countDocuments: vi.fn((filter?: { role?: string; active?: boolean }) => ({
-        exec: () =>
-          Promise.resolve(
-            filter
-              ? Object.values(usuarios).filter(
-                  (u) =>
-                    (filter.role === undefined || u.role === filter.role) &&
-                    (filter.active === undefined || u.active === filter.active),
-                ).length
-              : 1,
-          ),
-      })),
-    };
+    userRepo = usuariosEnMemoria(usuarios);
     const directory = {
       exists: vi.fn().mockResolvedValue(false),
       usernameExists: vi.fn().mockResolvedValue(false),
       link: vi.fn().mockResolvedValue(undefined),
     };
-    refreshModel = {
-      updateMany: vi.fn(() => ({ exec: () => Promise.resolve() })),
-    };
+    refreshRepo = { revokeAllForUser: vi.fn(async () => undefined) };
     service = new UsersService(
-      userModel as never,
+      userRepo as never,
       rolesDoble() as never,
       directory as never,
       sedesDoble() as never,
-      refreshModel as never,
+      refreshRepo as never,
     );
   });
 
@@ -207,7 +184,7 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
     await expect(
       service.update(OWNER_ID, { password: 'otra123' }, admin),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(usuarios[OWNER_ID]!.save).not.toHaveBeenCalled();
+    expect(userRepo.update).not.toHaveBeenCalled();
   });
 
   it('un Administrador no desactiva al Dueño', async () => {
@@ -342,7 +319,7 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
 
   it('sí asigna sus propias sedes', async () => {
     const u = await service.update(CASHIER_ID, { sedeIds: [SEDE_A] }, admin);
-    expect(u.sedeIds.map(String)).toEqual([SEDE_A]);
+    expect(u.sedeIds).toEqual([SEDE_A]);
   });
 
   it('4.11: un Administrador de la sede A no toma la cuenta de un cajero de la B', async () => {
@@ -356,7 +333,7 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
         service.update(CASHIER_ID, dto, admin),
       ).rejects.toBeInstanceOf(ForbiddenException);
     }
-    expect(usuarios[CASHIER_ID]!.save).not.toHaveBeenCalled();
+    expect(userRepo.update).not.toHaveBeenCalled();
   });
 
   it('4.11 rev. 2: un cajero sin ninguna sede no es de quien gestiona sedes ajenas', async () => {
@@ -364,7 +341,7 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
     await expect(
       service.update(CASHIER_ID, { name: 'Renombrado' }, admin),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(usuarios[CASHIER_ID]!.save).not.toHaveBeenCalled();
+    expect(userRepo.update).not.toHaveBeenCalled();
     // El Dueño sí puede, porque ve todas las sedes.
     await expect(
       service.update(CASHIER_ID, { name: 'Renombrado' }, dueno),
@@ -437,9 +414,9 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
     ['cambiarle las sedes', { sedeIds: [] }],
   ])('%s le revoca las sesiones', async (_, dto) => {
     await service.update(CASHIER_ID, dto as never, admin);
-    expect(refreshModel.updateMany).toHaveBeenCalledTimes(1);
-    const [filtro] = refreshModel.updateMany.mock.calls[0]!;
-    expect(String(filtro.userId)).toBe(CASHIER_ID);
+    expect(refreshRepo.revokeAllForUser).toHaveBeenCalledTimes(1);
+    const [userId] = refreshRepo.revokeAllForUser.mock.calls[0]!;
+    expect(userId).toBe(CASHIER_ID);
   });
 
   it('cambiarse el nombre (con el formulario entero) no cierra la sesión', async () => {
@@ -448,7 +425,7 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
       { name: 'Ana', role: 'admin', extraPermissions: [], sedeIds: [], active: true },
       admin,
     );
-    expect(refreshModel.updateMany).not.toHaveBeenCalled();
+    expect(refreshRepo.revokeAllForUser).not.toHaveBeenCalled();
   });
 
   // ---- extraPermissions contra el catálogo ----
@@ -472,14 +449,17 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
     usuarios[OWNER2_ID] = b;
     const a = usuarios[OWNER_ID]!;
     // Cuando A guarda, la otra petición (B desactivándose) ya se confirmó.
-    a.save.mockImplementationOnce(async () => {
+    userRepo.update.mockImplementationOnce(async (id: string, patch: any) => {
+      Object.assign(usuarios[id]!, patch);
       b.active = false;
+      return { ...usuarios[id]! };
     });
     await expect(
       service.update(OWNER_ID, { active: false }, dueno),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(a.active).toBe(true);
-    expect(a.save).toHaveBeenCalledTimes(2);
+    // Guardó el cambio y luego lo deshizo al ver que no quedaba ningún Dueño.
+    expect(userRepo.update).toHaveBeenCalledTimes(2);
   });
 
   it('L1: no se baja de rango a quien tiene permisos que el actor no tiene', async () => {
@@ -518,8 +498,10 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
       { password: 'otra123' },
       { ...admin, sid: 'jti-actual' },
     );
-    const filtro = refreshModel.updateMany.mock.calls[0]![0];
-    expect(filtro.jti).toEqual({ $ne: 'jti-actual' });
+    expect(refreshRepo.revokeAllForUser).toHaveBeenCalledWith(
+      ADMIN_ID,
+      'jti-actual',
+    );
   });
 
   it('L2: si otro cambia la contraseña, se cierran todas', async () => {
@@ -528,17 +510,20 @@ describe('UsersService · nadie toma la cuenta del Dueño', () => {
       { password: 'otra123' },
       { ...admin, sid: 'jti-actual' },
     );
-    expect(refreshModel.updateMany.mock.calls[0]![0].jti).toBeUndefined();
+    expect(refreshRepo.revokeAllForUser).toHaveBeenCalledWith(
+      CASHIER_ID,
+      undefined,
+    );
   });
 });
 
 describe('InvitationsService · invitar como Dueño', () => {
-  let invitationModel: any;
-  let pendientes: any[];
+  let invitationRepo: ReturnType<typeof invitacionesEnMemoria>;
+  let pendientes: InvitationRecord[];
   let service: InvitationsService;
 
   /** Invitación pendiente de rol Dueño, hecha por el Dueño. */
-  function invitacionDeDueno() {
+  function invitacionDeDueno(): InvitationRecord {
     return {
       id: 'inv-owner',
       email: 'socio@y.com',
@@ -547,7 +532,6 @@ describe('InvitationsService · invitar como Dueño', () => {
       tokenHash: 'viejo',
       expiresAt: new Date(Date.now() + 86_400_000),
       createdAt: new Date(),
-      save: vi.fn().mockResolvedValue(undefined),
     };
   }
 
@@ -559,29 +543,17 @@ describe('InvitationsService · invitar como Dueño', () => {
 
   beforeEach(() => {
     pendientes = [];
-    invitationModel = {
-      find: vi.fn(() => ({ exec: () => Promise.resolve(pendientes) })),
-      findById: vi.fn((id: string) => ({
-        exec: () => Promise.resolve(pendientes.find((p) => p.id === id) ?? null),
-      })),
-      updateMany: vi.fn(() => ({ exec: () => Promise.resolve() })),
-      create: vi.fn(async (doc: any) => ({
-        ...doc,
-        id: 'inv1',
-        createdAt: new Date(),
-      })),
-    };
+    invitationRepo = invitacionesEnMemoria(pendientes);
     const roles = rolesDoble();
     const users = new UsersService(
-      { findOne: vi.fn(() => ({ exec: () => Promise.resolve(null) })) } as never,
+      { findByEmail: vi.fn(async () => null) } as never,
       roles as never,
       {} as never,
       {} as never,
       {} as never,
     );
     service = new InvitationsService(
-      invitationModel as never,
-      { findById: vi.fn(() => ({ select: () => ({ exec: () => Promise.resolve(null) }) })) } as never,
+      invitationRepo as never,
       users as never,
       roles as never,
       { sendInvitation: vi.fn().mockResolvedValue({ sent: true }) } as never,
@@ -597,7 +569,7 @@ describe('InvitationsService · invitar como Dueño', () => {
     await expect(
       service.create({ email: 'x@y.com', role: 'owner' }, admin),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(invitationModel.create).not.toHaveBeenCalled();
+    expect(invitationRepo.create).not.toHaveBeenCalled();
   });
 
   it('el Dueño sí puede invitar a otro Dueño', async () => {
@@ -625,7 +597,7 @@ describe('InvitationsService · invitar como Dueño', () => {
     await expect(
       enEmpresa(() => service.resend('inv-owner', admin)),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(inv.save).not.toHaveBeenCalled();
+    expect(invitationRepo.update).not.toHaveBeenCalled();
     expect(inv.tokenHash).toBe('viejo');
   });
 
@@ -653,7 +625,7 @@ describe('InvitationsService · invitar como Dueño', () => {
         service.create({ email: 'socio@y.com', role: 'cashier' }, admin),
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(invitationModel.updateMany).not.toHaveBeenCalled();
-    expect(invitationModel.create).not.toHaveBeenCalled();
+    expect(invitationRepo.revokePendingByEmail).not.toHaveBeenCalled();
+    expect(invitationRepo.create).not.toHaveBeenCalled();
   });
 });

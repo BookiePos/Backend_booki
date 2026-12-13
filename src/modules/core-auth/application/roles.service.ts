@@ -2,14 +2,20 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import { Role, RoleDocument } from '../infrastructure/schemas/role.schema';
-import { User, UserDocument } from '../infrastructure/schemas/user.schema';
+import type { RolePatch, RoleRecord } from '../domain/auth-records';
+import {
+  ROLE_REPOSITORY,
+  type RoleRepository,
+} from '../domain/repositories/role.repository';
+import {
+  USER_REPOSITORY,
+  type UserRepository,
+} from '../domain/repositories/user.repository';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { ALL_PERMISSIONS, PERMISSIONS, Permission } from '../domain/permissions';
@@ -98,8 +104,8 @@ export class RolesService {
   private readonly logger = new Logger('RolesService');
 
   constructor(
-    @InjectModel(Role.name) private readonly roleModel: Model<RoleDocument>,
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @Inject(ROLE_REPOSITORY) private readonly roleRepo: RoleRepository,
+    @Inject(USER_REPOSITORY) private readonly userRepo: UserRepository,
   ) {}
 
   // Nota (multi-empresa): antes se sincronizaban los roles al arrancar
@@ -111,32 +117,30 @@ export class RolesService {
   /** Lista todos los roles con el número de usuarios que los tienen. */
   async list(): Promise<RoleView[]> {
     for (const key of ROLES_DE_SISTEMA_TARDIOS) await this.asegurarRolTardio(key);
-    const roles = await this.roleModel.find().sort({ isSystem: -1, name: 1 }).exec();
+    const roles = await this.roleRepo.listOrdered();
     const views: RoleView[] = [];
     for (const role of roles) {
-      const userCount = await this.userModel
-        .countDocuments({ role: role.key })
-        .exec();
+      const userCount = await this.userRepo.countByRole(role.key);
       views.push(this.toView(role, userCount));
     }
     return views;
   }
 
-  async findByKey(key: string): Promise<RoleDocument | null> {
+  async findByKey(key: string): Promise<RoleRecord | null> {
     const normalized = key.toLowerCase();
-    const existente = await this.roleModel.findOne({ key: normalized }).exec();
+    const existente = await this.roleRepo.findByKey(normalized);
     if (existente || !ROLES_DE_SISTEMA_TARDIOS.includes(normalized)) {
       return existente;
     }
     await this.asegurarRolTardio(normalized);
-    return this.roleModel.findOne({ key: normalized }).exec();
+    return this.roleRepo.findByKey(normalized);
   }
 
   /** Crea la fila de un rol de sistema tardío si falta; nunca pisa una existente. */
   private async asegurarRolTardio(key: string): Promise<void> {
     const def = SYSTEM_ROLE_BY_KEY.get(key);
     if (!def) return;
-    const previo = await this.roleModel.findOne({ key }).exec();
+    const previo = await this.roleRepo.findByKey(key);
     if (previo) {
       if (!previo.isSystem) {
         this.logger.warn(
@@ -145,25 +149,14 @@ export class RolesService {
       }
       return;
     }
-    try {
-      await this.roleModel
-        .updateOne(
-          { key },
-          {
-            $setOnInsert: {
-              name: def.name,
-              description: def.description,
-              permissions: def.permissions,
-              isSystem: true,
-            },
-          },
-          { upsert: true },
-        )
-        .exec();
-    } catch (err) {
-      // Dos pedidos a la vez: el segundo choca con la clave única y la fila ya está.
-      if ((err as { code?: number }).code !== 11000) throw err;
-    }
+    // El repositorio tolera la carrera de dos pedidos a la vez (clave única).
+    await this.roleRepo.insertSystemRoleIfMissing({
+      key,
+      name: def.name,
+      description: def.description,
+      permissions: def.permissions,
+      isSystem: true,
+    });
   }
 
   /**
@@ -190,7 +183,7 @@ export class RolesService {
     this.assertValidPermissions(dto.permissions);
     if (editor) this.assertPuedeConceder(editor, dto.permissions);
     const key = await this.uniqueSlug(dto.name);
-    const created = await this.roleModel.create({
+    const created = await this.roleRepo.create({
       key,
       name: dto.name.trim(),
       description: dto.description ?? '',
@@ -210,18 +203,19 @@ export class RolesService {
     dto: UpdateRoleDto,
     editor?: EditorDeRoles,
   ): Promise<RoleView> {
-    const role = await this.roleModel.findById(id).exec();
+    const role = await this.roleRepo.findById(id);
     if (!role) {
       throw new NotFoundException('Rol no encontrado');
     }
     if (editor) {
       this.assertPuedeEditarRol(role, dto, editor);
     }
+    const patch: RolePatch = {};
     if (dto.name !== undefined) {
-      role.name = dto.name.trim();
+      patch.name = dto.name.trim();
     }
     if (dto.description !== undefined) {
-      role.description = dto.description;
+      patch.description = dto.description;
     }
     if (dto.permissions !== undefined) {
       this.assertValidPermissions(dto.permissions);
@@ -235,17 +229,18 @@ export class RolesService {
       const cambia =
         vigentes.size !== nuevos.size || [...nuevos].some((p) => !vigentes.has(p));
       if (cambia) {
-        role.permissions = dto.permissions;
+        patch.permissions = dto.permissions;
         // A partir de aquí manda esta fila y no el código: es lo que evita que el
         // despliegue siguiente le deshaga el recorte en silencio.
-        role.permissionsCustomized = true;
+        patch.permissionsCustomized = true;
       }
     }
-    await role.save();
-    const userCount = await this.userModel
-      .countDocuments({ role: role.key })
-      .exec();
-    return this.toView(role, userCount);
+    const saved = await this.roleRepo.update(id, patch);
+    if (!saved) {
+      throw new NotFoundException('Rol no encontrado');
+    }
+    const userCount = await this.userRepo.countByRole(saved.key);
+    return this.toView(saved, userCount);
   }
 
   /**
@@ -254,20 +249,18 @@ export class RolesService {
    * no puede borrarlo porque ese rol tiene, al menos, un usuario: él.
    */
   async remove(id: string): Promise<void> {
-    const role = await this.roleModel.findById(id).exec();
+    const role = await this.roleRepo.findById(id);
     if (!role) {
       throw new NotFoundException('Rol no encontrado');
     }
     if (role.isSystem) {
       throw new ForbiddenException('No se puede eliminar un rol de sistema');
     }
-    const userCount = await this.userModel
-      .countDocuments({ role: role.key })
-      .exec();
+    const userCount = await this.userRepo.countByRole(role.key);
     if (userCount > 0) {
       throw new ConflictException('Hay usuarios con este rol');
     }
-    await role.deleteOne();
+    await this.roleRepo.deleteById(id);
   }
 
   /**
@@ -280,7 +273,7 @@ export class RolesService {
    */
   async ensureSystemRoles(): Promise<void> {
     for (const def of SYSTEM_ROLES) {
-      const existente = await this.roleModel.findOne({ key: def.key }).exec();
+      const existente = await this.roleRepo.findByKey(def.key);
 
       // Rol a medida con la clave de un rol de sistema posterior: no es nuestro.
       if (existente && !existente.isSystem && ROLES_DE_SISTEMA_TARDIOS.includes(def.key)) {
@@ -294,30 +287,22 @@ export class RolesService {
       // sistema, que es lo que impide borrarlo.
       if (existente?.permissionsCustomized) {
         if (!existente.isSystem) {
-          existente.isSystem = true;
-          await existente.save();
+          await this.roleRepo.update(existente.id, { isSystem: true });
         }
         continue;
       }
 
-      // El filtro va solo por `key` —la clave única— para que el upsert
-      // encuentre siempre la fila que existe. Filtrar además por
-      // `permissionsCustomized` dejaría el upsert sin coincidencia sobre un rol
-      // ya editado e intentaría INSERTARLO otra vez, con choque de clave.
-      await this.roleModel
-        .updateOne(
-          { key: def.key },
-          {
-            $set: {
-              name: def.name,
-              description: def.description,
-              permissions: def.permissions,
-              isSystem: true,
-            },
-          },
-          { upsert: true },
-        )
-        .exec();
+      // El upsert va solo por `key` —la clave única— para que encuentre siempre
+      // la fila que existe. Filtrar además por `permissionsCustomized` dejaría
+      // el upsert sin coincidencia sobre un rol ya editado e intentaría
+      // INSERTARLO otra vez, con choque de clave.
+      await this.roleRepo.upsertSystemRole({
+        key: def.key,
+        name: def.name,
+        description: def.description,
+        permissions: def.permissions,
+        isSystem: true,
+      });
     }
   }
 
@@ -371,7 +356,7 @@ export class RolesService {
    *    Dueño, no hay nadie por encima que pueda devolverle lo recortado.
    */
   private assertPuedeEditarRol(
-    role: RoleDocument,
+    role: RoleRecord,
     dto: UpdateRoleDto,
     editor: EditorDeRoles,
   ): void {
@@ -449,14 +434,14 @@ export class RolesService {
         .replace(/^-+|-+$/g, '') || 'rol';
     let candidate = base;
     let n = 2;
-    while (await this.roleModel.exists({ key: candidate })) {
+    while (await this.roleRepo.keyExists(candidate)) {
       candidate = `${base}-${n}`;
       n += 1;
     }
     return candidate;
   }
 
-  private toView(role: RoleDocument, userCount: number): RoleView {
+  private toView(role: RoleRecord, userCount: number): RoleView {
     return {
       id: role.id,
       key: role.key,
@@ -469,7 +454,7 @@ export class RolesService {
       isSystem: role.isSystem,
       // Para que la pantalla pueda avisar de lo que cambia al editarlo: un rol
       // sin tocar sigue recibiendo solo las funciones nuevas; uno tocado, no.
-      permissionsCustomized: role.permissionsCustomized ?? false,
+      permissionsCustomized: role.permissionsCustomized,
       userCount,
     };
   }

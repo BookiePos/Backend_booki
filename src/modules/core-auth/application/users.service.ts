@@ -2,17 +2,24 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import { User, UserDocument } from '../infrastructure/schemas/user.schema';
+import type {
+  UserPatch,
+  UserPublicRecord,
+  UserRecord,
+} from '../domain/auth-records';
 import {
-  RefreshToken,
-  RefreshTokenDocument,
-} from '../infrastructure/schemas/refresh-token.schema';
+  REFRESH_TOKEN_REPOSITORY,
+  type RefreshTokenRepository,
+} from '../domain/repositories/refresh-token.repository';
+import {
+  USER_REPOSITORY,
+  type UserRepository,
+} from '../domain/repositories/user.repository';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { RolesService } from './roles.service';
@@ -55,12 +62,12 @@ function mismoConjunto(a: string[], b: string[]): boolean {
 @Injectable()
 export class UsersService {
   constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     private readonly roles: RolesService,
     private readonly directory: DirectoryService,
     private readonly sedes: SedesService,
-    @InjectModel(RefreshToken.name)
-    private readonly refreshModel: Model<RefreshTokenDocument>,
+    @Inject(REFRESH_TOKEN_REPOSITORY)
+    private readonly refreshTokens: RefreshTokenRepository,
   ) {}
 
   async create(
@@ -72,7 +79,7 @@ export class UsersService {
      * parte mientras espera el correo.
      */
     opciones?: { passwordHash?: string },
-  ): Promise<UserDocument> {
+  ): Promise<UserRecord> {
     const ctx = TenantContext.currentOrThrow();
     const { businessId, dbName } = ctx;
     if (ctx.plan) {
@@ -120,14 +127,14 @@ export class UsersService {
     }
     const passwordHash =
       opciones?.passwordHash ?? (await bcrypt.hash(dto.password, BCRYPT_ROUNDS));
-    const created = await this.userModel.create({
+    const created = await this.users.create({
       email,
       username,
       passwordHash,
       name: dto.name,
       role: role.key,
       extraPermissions: dto.extraPermissions ?? [],
-      sedeIds: (dto.sedeIds ?? []).map((id) => new Types.ObjectId(id)),
+      sedeIds: dto.sedeIds ?? [],
     });
     // Registra el vínculo email/username → empresa para enrutar el login.
     await this.directory.link(email, businessId, dbName, username);
@@ -138,8 +145,8 @@ export class UsersService {
     id: string,
     dto: UpdateUserDto,
     actor?: GestorDeUsuarios,
-  ): Promise<UserDocument> {
-    const user = await this.userModel.findById(id).exec();
+  ): Promise<UserRecord> {
+    const user = await this.users.findById(id);
     if (!user) {
       throw new NotFoundException('Usuario no encontrado');
     }
@@ -152,7 +159,7 @@ export class UsersService {
     }
     // Como con los permisos extra, solo cuenta lo que se AÑADE: quitar sedes o
     // conservar las que ya tenía no reparte acceso nuevo.
-    const sedesActuales = user.sedeIds.map((s) => s.toString());
+    const sedesActuales = user.sedeIds;
     const sedesNuevas =
       dto.sedeIds === undefined
         ? []
@@ -166,40 +173,40 @@ export class UsersService {
     const antes = { role: user.role, active: user.active };
     // Se calcula ANTES de tocar el documento: compara contra lo guardado.
     const cierraSesiones = this.cambiaLoQueViajaEnElToken(user, dto);
+    const patch: UserPatch = {};
     if (dto.name !== undefined) {
-      user.name = dto.name;
+      patch.name = dto.name;
     }
     if (dto.role !== undefined) {
       const role = await this.roles.findByKey(dto.role);
       if (!role) {
         throw new BadRequestException('Rol no válido');
       }
-      user.role = role.key;
+      patch.role = role.key;
     }
     if (dto.active !== undefined) {
-      user.active = dto.active;
+      patch.active = dto.active;
     }
     if (dto.extraPermissions !== undefined) {
-      user.extraPermissions = dto.extraPermissions;
+      patch.extraPermissions = dto.extraPermissions;
     }
     if (dto.sedeIds !== undefined) {
-      user.sedeIds = dto.sedeIds.map((sid) => new Types.ObjectId(sid));
+      patch.sedeIds = dto.sedeIds;
     }
     if (dto.password !== undefined) {
-      user.passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+      patch.passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
     }
-    await user.save();
+    const saved = await this.users.update(id, patch);
+    if (!saved) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
     if (quitaDueno) {
       // Dos Dueños que se degradan o desactivan a la vez pasan ambos el conteo
       // de arriba: se vuelve a contar ya guardado y, si no quedó ninguno, se
       // deshace este cambio.
-      const quedan = await this.userModel
-        .countDocuments({ role: ROLES.OWNER, active: true })
-        .exec();
+      const quedan = await this.users.countActiveByRole(ROLES.OWNER);
       if (quedan < 1) {
-        user.role = antes.role;
-        user.active = antes.active;
-        await user.save();
+        await this.users.update(id, { role: antes.role, active: antes.active });
         throw new BadRequestException(DUENO_UNICO_MSG);
       }
     }
@@ -210,7 +217,7 @@ export class UsersService {
         actor?.userId === user.id && dto.active !== false ? actor.sid : undefined;
       await this.revokeAllSessions(user.id, conservar);
     }
-    return user;
+    return saved;
   }
 
   /**
@@ -223,7 +230,7 @@ export class UsersService {
    * entero, y cambiarse el nombre no debe echarle a uno de su propia sesión.
    */
   private cambiaLoQueViajaEnElToken(
-    user: UserDocument,
+    user: UserRecord,
     dto: UpdateUserDto,
   ): boolean {
     return (
@@ -233,10 +240,7 @@ export class UsersService {
       (dto.extraPermissions !== undefined &&
         !mismoConjunto(dto.extraPermissions, user.extraPermissions)) ||
       (dto.sedeIds !== undefined &&
-        !mismoConjunto(
-          dto.sedeIds,
-          user.sedeIds.map((s) => s.toString()),
-        ))
+        !mismoConjunto(dto.sedeIds, user.sedeIds))
     );
   }
 
@@ -248,16 +252,7 @@ export class UsersService {
    * este. Debe llamarse dentro del `TenantContext` de la empresa del usuario.
    */
   async revokeAllSessions(userId: string, exceptJti?: string): Promise<void> {
-    await this.refreshModel
-      .updateMany(
-        {
-          userId: new Types.ObjectId(userId),
-          revoked: false,
-          ...(exceptJti ? { jti: { $ne: exceptJti } } : {}),
-        },
-        { $set: { revoked: true } },
-      )
-      .exec();
+    await this.refreshTokens.revokeAllForUser(userId, exceptJti);
   }
 
   /**
@@ -265,7 +260,7 @@ export class UsersService {
    * nombrar Dueños ni tocar el rol Dueño. Degradar o desactivar al último es un
    * 400, lo pida quien lo pida (también el propio Dueño).
    */
-  private quitaUnDuenoActivo(user: UserDocument, dto: UpdateUserDto): boolean {
+  private quitaUnDuenoActivo(user: UserRecord, dto: UpdateUserDto): boolean {
     if (user.role !== ROLES.OWNER || !user.active) return false;
     const loDesactiva = dto.active === false;
     const loDegrada =
@@ -274,9 +269,7 @@ export class UsersService {
   }
 
   private async assertQuedaOtroDueno(): Promise<void> {
-    const duenosActivos = await this.userModel
-      .countDocuments({ role: ROLES.OWNER, active: true })
-      .exec();
+    const duenosActivos = await this.users.countActiveByRole(ROLES.OWNER);
     if (duenosActivos <= 1) {
       throw new BadRequestException(DUENO_UNICO_MSG);
     }
@@ -298,7 +291,7 @@ export class UsersService {
    */
   private async assertPuedeEditar(
     actor: GestorDeUsuarios,
-    user: UserDocument,
+    user: UserRecord,
     dto: UpdateUserDto,
     sedesNuevas: string[],
   ): Promise<void> {
@@ -338,11 +331,7 @@ export class UsersService {
     this.assertPuedeConceder(actor, extrasNuevos);
     this.assertPuedeRepartirSedes(actor, sedesNuevas);
     const cambiaSedes =
-      dto.sedeIds !== undefined &&
-      !mismoConjunto(
-        dto.sedeIds,
-        user.sedeIds.map((s) => s.toString()),
-      );
+      dto.sedeIds !== undefined && !mismoConjunto(dto.sedeIds, user.sedeIds);
     const tomaLaCuenta =
       dto.password !== undefined ||
       (dto.active === false && user.active) ||
@@ -371,11 +360,11 @@ export class UsersService {
    */
   private async assertGestionaSusSedes(
     actor: GestorDeUsuarios,
-    user: UserDocument,
+    user: UserRecord,
   ): Promise<void> {
     if (user.id === actor.userId || canViewAllSedes(actor)) return;
     const propias = new Set(actor.sedeIds);
-    const sedesDelObjetivo = user.sedeIds.map((s) => s.toString());
+    const sedesDelObjetivo = user.sedeIds;
     const objetivoVeTodas = canViewAllSedes({
       role: user.role,
       permissions: await this.effectivePermissions(user),
@@ -457,44 +446,48 @@ export class UsersService {
     }
   }
 
-  findByEmail(email: string): Promise<UserDocument | null> {
-    return this.userModel.findOne({ email: email.toLowerCase() }).exec();
+  findByEmail(email: string): Promise<UserRecord | null> {
+    return this.users.findByEmail(email.toLowerCase());
   }
 
-  findByUsername(username: string): Promise<UserDocument | null> {
-    return this.userModel
-      .findOne({ username: username.toLowerCase() })
-      .exec();
+  findByUsername(username: string): Promise<UserRecord | null> {
+    return this.users.findByUsername(username.toLowerCase());
   }
 
-  async findById(id: string): Promise<UserDocument> {
-    const user = await this.userModel.findById(id).exec();
+  async findById(id: string): Promise<UserRecord> {
+    const user = await this.users.findById(id);
     if (!user) {
       throw new NotFoundException('Usuario no encontrado');
     }
     return user;
   }
 
-  list(): Promise<UserDocument[]> {
-    return this.userModel.find().select('-passwordHash').exec();
+  list(): Promise<UserPublicRecord[]> {
+    return this.users.list();
   }
 
   count(): Promise<number> {
-    return this.userModel.countDocuments().exec();
+    return this.users.count();
   }
 
-  verifyPassword(user: UserDocument, password: string): Promise<boolean> {
+  verifyPassword(
+    user: Pick<UserRecord, 'passwordHash'>,
+    password: string,
+  ): Promise<boolean> {
     return bcrypt.compare(password, user.passwordHash);
   }
 
   /** Cambia la contraseña de un usuario ya resuelto (recuperación por correo). */
-  async setPassword(user: UserDocument, password: string): Promise<void> {
-    user.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    await user.save();
+  async setPassword(user: UserRecord, password: string): Promise<void> {
+    await this.users.update(user.id, {
+      passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+    });
   }
 
   /** Permisos efectivos = permisos del rol (DB) + permisos extra del usuario. */
-  async effectivePermissions(user: UserDocument): Promise<string[]> {
+  async effectivePermissions(
+    user: Pick<UserRecord, 'role' | 'extraPermissions'>,
+  ): Promise<string[]> {
     const rolePerms = await this.roles.permissionsForRole(user.role);
     const set = new Set<string>([...rolePerms, ...user.extraPermissions]);
     return [...set];

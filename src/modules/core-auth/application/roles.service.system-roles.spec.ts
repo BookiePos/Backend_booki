@@ -18,6 +18,8 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { RolesService } from './roles.service';
 import { ROLES } from '../domain/roles';
 import { ALL_PERMISSIONS, PERMISSIONS } from '../domain/permissions';
+import type { RoleRecord } from '../domain/auth-records';
+import { rolBase, rolesEnMemoria, usuariosEnMemoria } from './repos-en-memoria.test';
 
 /**
  * De dónde salen los permisos de un rol.
@@ -30,26 +32,18 @@ import { ALL_PERMISSIONS, PERMISSIONS } from '../domain/permissions';
  * (`update` lo prohíbe), así que su fila guardada solo aspiraba a ser un espejo
  * del código; ahora el código es la fuente y la fila deja de poder envejecer.
  *
- * El servicio se instancia DIRECTAMENTE con modelos mockeados: (roleModel,
- * userModel).
+ * El servicio se instancia DIRECTAMENTE con repositorios en memoria: (roleRepo,
+ * userRepo).
  */
 describe('RolesService · permisos vigentes de cada rol', () => {
   /** Fila guardada de un rol, con la lista de permisos que se le pase. */
-  function storedRole(key: string, permissions: string[]) {
-    return {
-      id: `id-${key}`,
-      key,
-      name: key,
-      description: '',
-      permissions,
-      isSystem: true,
-    };
+  function storedRole(key: string, permissions: string[]): RoleRecord {
+    return rolBase({ key, permissions });
   }
 
-  let roleModel: any;
-  let userModel: any;
+  let roleRepo: ReturnType<typeof rolesEnMemoria>;
   let service: RolesService;
-  let stored: Record<string, ReturnType<typeof storedRole>>;
+  let stored: Record<string, RoleRecord>;
 
   beforeEach(() => {
     // Una base "vieja": las filas se escribieron antes de que existiera
@@ -63,34 +57,8 @@ describe('RolesService · permisos vigentes de cada rol', () => {
       [ROLES.ADMIN]: storedRole(ROLES.ADMIN, legacy),
       [ROLES.MANAGER]: storedRole(ROLES.MANAGER, [PERMISSIONS.POS_SELL]),
     };
-
-    roleModel = {
-      findOne: vi.fn(({ key }: { key: string }) => ({
-        exec: () => Promise.resolve(stored[key] ?? null),
-      })),
-      find: vi.fn(() => ({
-        sort: () => ({ exec: () => Promise.resolve(Object.values(stored)) }),
-      })),
-      // Solo para el upsert `$setOnInsert` del rol de sistema que falta.
-      updateOne: vi.fn(
-        (
-          { key }: { key: string },
-          update: { $setOnInsert?: Record<string, unknown>; $set?: Record<string, unknown> },
-        ) => {
-          if (stored[key] && update.$set) Object.assign(stored[key]!, update.$set);
-          if (!stored[key] && update.$setOnInsert) {
-            stored[key] = {
-              id: `id-${key}`,
-              key,
-              ...update.$setOnInsert,
-            } as ReturnType<typeof storedRole>;
-          }
-          return { exec: () => Promise.resolve({}) };
-        },
-      ),
-    };
-    userModel = { countDocuments: vi.fn(() => ({ exec: () => Promise.resolve(0) })) };
-    service = new RolesService(roleModel as never, userModel as never);
+    roleRepo = rolesEnMemoria(stored);
+    service = new RolesService(roleRepo as never, usuariosEnMemoria({}) as never);
   });
 
   it('el Dueño tiene TODOS los permisos, incluidos los publicados después', async () => {
@@ -148,7 +116,7 @@ describe('RolesService · permisos vigentes de cada rol', () => {
 
       await service.findByKey(ROLES.ACCOUNTANT);
 
-      expect(roleModel.updateOne).not.toHaveBeenCalled();
+      expect(roleRepo.insertSystemRoleIfMissing).not.toHaveBeenCalled();
     });
 
     it('no toca un rol a medida previo llamado contador (isSystem: false)', async () => {
@@ -216,7 +184,7 @@ describe('RolesService · permisos vigentes de cada rol', () => {
       stored[key] = {
         ...storedRole(key, permissions),
         permissionsCustomized: true,
-      } as never;
+      };
     }
 
     it('un Administrador recortado manda sobre el código', async () => {
@@ -240,16 +208,12 @@ describe('RolesService · permisos vigentes de cada rol', () => {
     });
 
     it('marca el rol como editado al guardar los permisos', async () => {
-      const fila: any = {
-        ...storedRole(ROLES.ADMIN, [...ALL_PERMISSIONS]),
-        save: vi.fn(() => Promise.resolve()),
-      };
-      roleModel.findById = vi.fn(() => ({ exec: () => Promise.resolve(fila) }));
+      stored[ROLES.ADMIN] = storedRole(ROLES.ADMIN, [...ALL_PERMISSIONS]);
 
       await service.update('id-admin', { permissions: [PERMISSIONS.POS_SELL] });
 
-      expect(fila.permissionsCustomized).toBe(true);
-      expect(fila.permissions).toEqual([PERMISSIONS.POS_SELL]);
+      expect(stored[ROLES.ADMIN]!.permissionsCustomized).toBe(true);
+      expect(stored[ROLES.ADMIN]!.permissions).toEqual([PERMISSIONS.POS_SELL]);
     });
 
     // Regresión: la pantalla manda el formulario entero, así que renombrar el
@@ -257,19 +221,15 @@ describe('RolesService · permisos vigentes de cada rol', () => {
     // un Dueño/Administrador que debería seguir recibiendo funciones nuevas.
     it('renombrar con los mismos permisos vigentes NO congela el rol', async () => {
       const vigentes = await service.permissionsForRole(ROLES.ADMIN);
-      const fila: any = {
-        ...storedRole(ROLES.ADMIN, [...ALL_PERMISSIONS]),
-        save: vi.fn(() => Promise.resolve()),
-      };
-      roleModel.findById = vi.fn(() => ({ exec: () => Promise.resolve(fila) }));
+      stored[ROLES.ADMIN] = storedRole(ROLES.ADMIN, [...ALL_PERMISSIONS]);
 
       await service.update('id-admin', {
         name: 'Gerente general',
         permissions: [...vigentes].reverse(),
       });
 
-      expect(fila.name).toBe('Gerente general');
-      expect(fila.permissionsCustomized).toBeFalsy();
+      expect(stored[ROLES.ADMIN]!.name).toBe('Gerente general');
+      expect(stored[ROLES.ADMIN]!.permissionsCustomized).toBeFalsy();
     });
   });
 
@@ -279,12 +239,9 @@ describe('RolesService · permisos vigentes de cada rol', () => {
    * único que podía devolverlo era yo.
    */
   describe('candado contra dejarse fuera', () => {
-    function filaEditable(key: string) {
-      const fila: any = {
-        ...storedRole(key, [...ALL_PERMISSIONS]),
-        save: vi.fn(() => Promise.resolve()),
-      };
-      roleModel.findById = vi.fn(() => ({ exec: () => Promise.resolve(fila) }));
+    function filaEditable(key: string): RoleRecord {
+      const fila = storedRole(key, [...ALL_PERMISSIONS]);
+      stored[key] = fila;
       return fila;
     }
 

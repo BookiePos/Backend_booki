@@ -39,8 +39,6 @@ const CORTO = {
   password: 'Secreta#2026x',
 };
 
-const exec = <T>(v: T) => ({ exec: vi.fn().mockResolvedValue(v) });
-
 function makeDeps(tipoNegocio: string) {
   return {
     businesses: {
@@ -59,11 +57,12 @@ function makeDeps(tipoNegocio: string) {
     users: { create: vi.fn(async () => ({ id: 'u1' })) },
     auth: { issueSession: vi.fn(async () => ({ tokens: {}, user: {} })) },
     pendientes: {
-      find: vi.fn().mockReturnValue(exec([])),
-      findOne: vi.fn().mockReturnValue(exec(null)),
-      findOneAndUpdate: vi.fn().mockReturnValue(exec(null)),
-      updateOne: vi.fn().mockReturnValue(exec(undefined)),
-      deleteOne: vi.fn().mockReturnValue(exec(undefined)),
+      findByEmail: vi.fn().mockResolvedValue([]),
+      findConfirmacionPorToken: vi.fn().mockResolvedValue(null),
+      reemplazarConfirmacion: vi.fn().mockResolvedValue(true),
+      reclamar: vi.fn().mockResolvedValue(null),
+      eliminar: vi.fn().mockResolvedValue(undefined),
+      soltar: vi.fn().mockResolvedValue(undefined),
     },
     mail: { sendConfirmacionRegistro: vi.fn(async () => ({ sent: true })) },
     config: { get: vi.fn(() => 'https://app.ejemplo.test') },
@@ -88,16 +87,16 @@ async function registrar(extra: Record<string, unknown>, tipoNegocio = 'retail')
   await service.solicitar(
     plainToInstance(RegisterDto, { ...CORTO, tipoNegocio, ...extra }),
   );
-  const { $set } = (d.pendientes.findOneAndUpdate.mock.calls[0] as any[])[1];
+  const guardado = (d.pendientes.reemplazarConfirmacion.mock.calls[0] as any[])[1];
   const pendiente = {
-    _id: 'p1',
+    id: 'p1',
     email: 'ana@aurora.co',
-    tokenHash: $set.tokenHash,
-    passwordHash: $set.passwordHash,
-    datos: $set.datos,
+    tokenHash: guardado.tokenHash,
+    passwordHash: guardado.passwordHash,
+    datos: guardado.datos,
   };
-  d.pendientes.findOne.mockReturnValue(exec(pendiente));
-  d.pendientes.findOneAndUpdate.mockReturnValue(exec(pendiente));
+  d.pendientes.findConfirmacionPorToken.mockResolvedValue(pendiente);
+  d.pendientes.reclamar.mockResolvedValue(pendiente);
 
   const res = await service.confirmar('tok', CORTO.password);
   const sede = (d.sedes.create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;

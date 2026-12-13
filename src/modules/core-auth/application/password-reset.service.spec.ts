@@ -32,9 +32,11 @@ describe('PasswordResetService', () => {
 
   function makeDeps() {
     const resets = {
-      findOne: vi.fn(),
-      deleteMany: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(undefined) }),
+      findLatestUnused: vi.fn().mockResolvedValue(null),
+      deleteUnused: vi.fn().mockResolvedValue(undefined),
       create: vi.fn().mockResolvedValue({}),
+      findByTokenHash: vi.fn().mockResolvedValue(null),
+      markUsed: vi.fn().mockResolvedValue(undefined),
     };
     const directory = {
       findByEmail: vi.fn().mockResolvedValue(null),
@@ -63,11 +65,6 @@ describe('PasswordResetService', () => {
     );
   }
 
-  /** Cadena `findOne(...).sort(...).exec()` que usa el antiflood. */
-  function pendingQuery(result: unknown) {
-    return { sort: () => ({ exec: vi.fn().mockResolvedValue(result) }) };
-  }
-
   let deps: ReturnType<typeof makeDeps>;
   let service: PasswordResetService;
 
@@ -90,7 +87,7 @@ describe('PasswordResetService', () => {
       name: 'Dueña',
       active: true,
     });
-    deps.resets.findOne.mockReturnValue(pendingQuery(null));
+    deps.resets.findLatestUnused.mockResolvedValue(null);
 
     await service.request('Due@Negocio.com ');
 
@@ -140,29 +137,23 @@ describe('PasswordResetService', () => {
   });
 
   it('rechaza un token que no existe', async () => {
-    deps.resets.findOne.mockReturnValue({
-      exec: vi.fn().mockResolvedValue(null),
-    });
+    deps.resets.findByTokenHash.mockResolvedValue(null);
     await expect(service.reset('inventado', 'nueva123')).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
 
   it('rechaza un enlace ya usado y otro vencido', async () => {
-    deps.resets.findOne.mockReturnValue({
-      exec: vi.fn().mockResolvedValue({
-        usedAt: new Date(),
-        expiresAt: new Date(Date.now() + 60_000),
-      }),
+    deps.resets.findByTokenHash.mockResolvedValue({
+      usedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
     });
     await expect(service.reset('t', 'nueva123')).rejects.toBeInstanceOf(
       GoneException,
     );
 
-    deps.resets.findOne.mockReturnValue({
-      exec: vi.fn().mockResolvedValue({
-        expiresAt: new Date(Date.now() - 1),
-      }),
+    deps.resets.findByTokenHash.mockResolvedValue({
+      expiresAt: new Date(Date.now() - 1),
     });
     await expect(service.reset('t', 'nueva123')).rejects.toBeInstanceOf(
       GoneException,
@@ -173,15 +164,12 @@ describe('PasswordResetService', () => {
   it('cambia la contraseña, cierra las sesiones y consume el enlace', async () => {
     const doc = {
       ...entry,
+      id: 'r1',
       userId: 'u1',
       email: 'due@negocio.com',
       expiresAt: new Date(Date.now() + 60_000),
-      usedAt: undefined as Date | undefined,
-      save: vi.fn().mockResolvedValue(undefined),
     };
-    deps.resets.findOne.mockReturnValue({
-      exec: vi.fn().mockResolvedValue(doc),
-    });
+    deps.resets.findByTokenHash.mockResolvedValue(doc);
     const user = { id: 'u1' };
     deps.users.findById.mockResolvedValue(user);
 
@@ -189,7 +177,6 @@ describe('PasswordResetService', () => {
 
     expect(deps.users.setPassword).toHaveBeenCalledWith(user, 'nueva123');
     expect(deps.auth.revokeAllSessions).toHaveBeenCalledWith('u1');
-    expect(doc.usedAt).toBeInstanceOf(Date);
-    expect(doc.save).toHaveBeenCalled();
+    expect(deps.resets.markUsed).toHaveBeenCalledWith('r1', expect.any(Date));
   });
 });

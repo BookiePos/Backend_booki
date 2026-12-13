@@ -58,14 +58,12 @@ import { RegistroPendienteMongoRepository } from './infrastructure/mongo/registr
     },
   ],
   // core-auth consume los repositorios de recuperación de contraseña y de altas
-  // pendientes por sus tokens. MongooseModule se sigue reexportando solo hasta
-  // que core-auth deje de inyectar esos modelos.
+  // pendientes por sus tokens; los modelos ya no salen de este módulo.
   exports: [
     BusinessService,
     DirectoryService,
     PASSWORD_RESET_REPOSITORY,
     REGISTRO_PENDIENTE_REPOSITORY,
-    MongooseModule,
   ],
 })
 export class ControlModule {}

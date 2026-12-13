@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
 import { UsersService } from '../application/users.service';
-import { UserDocument } from '../infrastructure/schemas/user.schema';
+import type { UserPublicRecord } from '../domain/auth-records';
 import { CreateUserDto } from '../application/dto/create-user.dto';
 import { UpdateUserDto } from '../application/dto/update-user.dto';
 import { RequirePermissions } from './decorators/require-permissions.decorator';
@@ -9,7 +9,7 @@ import { CurrentUser } from './decorators/current-user.decorator';
 import { JwtUser } from './jwt.strategy';
 
 /** Vista pública de un usuario (sin passwordHash). */
-function serialize(user: UserDocument) {
+function serialize(user: UserPublicRecord) {
   return {
     id: user.id,
     email: user.email,
@@ -18,8 +18,8 @@ function serialize(user: UserDocument) {
     role: user.role,
     active: user.active,
     extraPermissions: user.extraPermissions,
-    sedeIds: user.sedeIds.map((s) => s.toString()),
-    createdAt: (user as unknown as { createdAt?: Date }).createdAt,
+    sedeIds: user.sedeIds,
+    createdAt: user.createdAt,
   };
 }
 

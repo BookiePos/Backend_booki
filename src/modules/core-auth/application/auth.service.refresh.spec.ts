@@ -16,7 +16,6 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { UnauthorizedException } from '@nestjs/common';
-import { Types } from 'mongoose';
 import { AuthService, REFRESH_REUSE_GRACE_MS } from './auth.service';
 
 /**
@@ -27,7 +26,9 @@ import { AuthService, REFRESH_REUSE_GRACE_MS } from './auth.service';
  *           se trata como robo.
  * Ítem 3.7: `jti` y `typ` obligatorios en el refresh token.
  *
- * El constructor es: (users, jwt, config, directory, businesses, refreshModel).
+ * El constructor es: (users, jwt, config, directory, businesses, refreshTokens).
+ * La atomicidad del reclamo (el filtro del findOneAndUpdate) se prueba en
+ * `refresh-token.mongo-repository.spec.ts`; aquí, la regla que la usa.
  */
 describe('AuthService · refrescar la sesión', () => {
   const BUSINESS_ID = '68b0f3c2a1d4e5f6a7b8c9d0';
@@ -36,7 +37,7 @@ describe('AuthService · refrescar la sesión', () => {
   /** Fila de `refresh_tokens` en una "base" en memoria. */
   interface Fila {
     jti: string;
-    userId: Types.ObjectId;
+    userId: string;
     expiresAt: Date;
     revoked: boolean;
     rotatedAt?: Date;
@@ -47,18 +48,8 @@ describe('AuthService · refrescar la sesión', () => {
   let jwt: any;
   let filas: Fila[];
   let fila: Fila;
-  let refreshModel: any;
+  let refreshTokens: any;
   let service: AuthService;
-
-  /** Aplica el filtro como lo haría Mongo, solo para los campos que se usan. */
-  function coincide(f: Fila, filtro: Record<string, any>): boolean {
-    return Object.entries(filtro).every(([k, v]) => {
-      const actual = (f as any)[k];
-      if (v && typeof v === 'object' && '$gt' in v) return actual > v.$gt;
-      if (v instanceof Types.ObjectId) return v.equals(actual);
-      return actual === v;
-    });
-  }
 
   beforeEach(() => {
     usuario = {
@@ -84,27 +75,32 @@ describe('AuthService · refrescar la sesión', () => {
     };
     fila = {
       jti: 'j1',
-      userId: new Types.ObjectId(USER_ID),
+      userId: USER_ID,
       expiresAt: new Date(Date.now() + 60_000),
       revoked: false,
     };
     filas = [fila];
-    refreshModel = {
+    refreshTokens = {
       // Atómico por construcción: lee y escribe en el mismo paso síncrono.
-      findOneAndUpdate: vi.fn((filtro: any, update: any) => ({
-        exec: async () => {
-          const f = filas.find((x) => coincide(x, filtro));
-          if (!f) return null;
-          const antes = { ...f };
-          Object.assign(f, update.$set ?? update);
-          return antes;
-        },
-      })),
-      findOne: vi.fn((filtro: any) => ({
-        exec: async () => filas.find((x) => coincide(x, filtro)) ?? null,
-      })),
-      create: vi.fn(async (doc: Fila) => {
-        filas.push(doc);
+      claimForRotation: vi.fn(async (jti: string, userId: string, now: Date) => {
+        const f = filas.find(
+          (x) =>
+            x.jti === jti &&
+            x.userId === userId &&
+            !x.revoked &&
+            x.expiresAt > now,
+        );
+        if (!f) return false;
+        f.revoked = true;
+        f.rotatedAt = now;
+        return true;
+      }),
+      findByJti: vi.fn(
+        async (jti: string, userId: string) =>
+          filas.find((x) => x.jti === jti && x.userId === userId) ?? null,
+      ),
+      create: vi.fn(async (doc: { jti: string; userId: string; expiresAt: Date }) => {
+        filas.push({ ...doc, revoked: false });
       }),
     };
     service = new AuthService(
@@ -113,7 +109,7 @@ describe('AuthService · refrescar la sesión', () => {
       { get: (k: string) => (k === 'JWT_SECRET' ? 'acceso' : 'refresco') } as never,
       {} as never,
       { findById: vi.fn(async () => null) } as never,
-      refreshModel as never,
+      refreshTokens as never,
       {} as never, // intentos de login: estas pruebas no pasan por login
     );
   });
@@ -144,12 +140,15 @@ describe('AuthService · refrescar la sesión', () => {
 
   // ── Ítem 4.9: rotación atómica ─────────────────────────────────────────────
 
-  it('rota con un findOneAndUpdate condicionado a {jti, revoked:false}', async () => {
+  it('rota reclamando la fila por {jti, usuario} y la deja revocada por rotación', async () => {
     await service.refresh('rt');
-    const [filtro, update] = refreshModel.findOneAndUpdate.mock.calls[0];
-    expect(filtro).toMatchObject({ jti: 'j1', revoked: false });
-    expect(update.$set).toMatchObject({ revoked: true });
+    expect(refreshTokens.claimForRotation).toHaveBeenCalledWith(
+      'j1',
+      USER_ID,
+      expect.any(Date),
+    );
     expect(fila.revoked).toBe(true);
+    expect(fila.rotatedAt).toBeInstanceOf(Date);
   });
 
   it('dos refresh simultáneos con el mismo token: solo uno gana', async () => {
@@ -160,7 +159,7 @@ describe('AuthService · refrescar la sesión', () => {
     const ok = resultados.filter((r) => r.status === 'fulfilled');
     expect(ok).toHaveLength(1);
     // Una sola sesión nueva, no dos.
-    expect(refreshModel.create).toHaveBeenCalledTimes(1);
+    expect(refreshTokens.create).toHaveBeenCalledTimes(1);
   });
 
   it('un refresh vencido no rota', async () => {
@@ -168,15 +167,15 @@ describe('AuthService · refrescar la sesión', () => {
     await expect(service.refresh('rt')).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
-    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(refreshTokens.create).not.toHaveBeenCalled();
   });
 
   it('el refresh de otro usuario no rota (sub y userId deben casar)', async () => {
-    fila.userId = new Types.ObjectId();
+    fila.userId = '68b0f3c2a1d4e5f6a7b8c9ff';
     await expect(service.refresh('rt')).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
-    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(refreshTokens.create).not.toHaveBeenCalled();
   });
 
   // ── Ítem 4.9: detección de reutilización ───────────────────────────────────
@@ -215,8 +214,8 @@ describe('AuthService · refrescar la sesión', () => {
     await expect(service.refresh('rt')).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
-    expect(refreshModel.findOneAndUpdate).not.toHaveBeenCalled();
-    expect(refreshModel.findOne).not.toHaveBeenCalled();
+    expect(refreshTokens.claimForRotation).not.toHaveBeenCalled();
+    expect(refreshTokens.findByJti).not.toHaveBeenCalled();
   });
 
   it('un access token presentado como refresh se rechaza', async () => {
@@ -229,7 +228,7 @@ describe('AuthService · refrescar la sesión', () => {
     await expect(service.refresh('rt')).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
-    expect(refreshModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(refreshTokens.claimForRotation).not.toHaveBeenCalled();
   });
 
   it('verifica con el secreto de refresh, no con el del access', async () => {

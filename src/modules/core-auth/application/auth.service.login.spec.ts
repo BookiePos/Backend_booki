@@ -38,7 +38,7 @@ import { getRounds } from 'bcryptjs';
  * saber qué correos están registrados. Ahora todos los caminos de rechazo
  * pagan una comparación bcrypt y responden el mismo 401.
  *
- * El constructor es: (users, jwt, config, directory, businesses, refreshModel).
+ * El constructor es: (users, jwt, config, directory, businesses, refreshTokens).
  */
 describe('AuthService · login sin enumeración', () => {
   const BUSINESS_ID = '68b0f3c2a1d4e5f6a7b8c9d0';

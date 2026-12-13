@@ -27,27 +27,24 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
  * el `catch` se comía el TypeError: la respuesta era 204 y el token seguía
  * sirviendo.
  *
- * El constructor es: (users, jwt, config, directory, businesses, refreshModel).
+ * El constructor es: (users, jwt, config, directory, businesses, refreshTokens).
  */
 describe('AuthService · cierre de sesión', () => {
   const BUSINESS_ID = '68b0f3c2a1d4e5f6a7b8c9d0';
   const USER_ID = '68b0f3c2a1d4e5f6a7b8c9aa';
 
   let seenBusinessId: string | undefined;
-  let updateOne: any;
-  let refreshModel: any;
+  let revokeByJti: any;
+  let refreshTokens: any;
   let jwt: any;
   let service: AuthService;
 
   beforeEach(() => {
     seenBusinessId = undefined;
-    updateOne = vi.fn(() => ({
-      exec: () => {
-        seenBusinessId = TenantContext.current()?.businessId;
-        return Promise.resolve({ modifiedCount: 1 });
-      },
-    }));
-    refreshModel = { updateOne };
+    revokeByJti = vi.fn(async () => {
+      seenBusinessId = TenantContext.current()?.businessId;
+    });
+    refreshTokens = { revokeByJti };
     jwt = { verifyAsync: vi.fn() };
 
     service = new AuthService(
@@ -58,7 +55,7 @@ describe('AuthService · cierre de sesión', () => {
       } as never,
       {} as never,
       {} as never,
-      refreshModel as never,
+      refreshTokens as never,
       {} as never, // intentos de login: estas pruebas no pasan por login
     );
   });
@@ -72,7 +69,7 @@ describe('AuthService · cierre de sesión', () => {
 
     await service.logout('refresh-valido');
 
-    expect(updateOne).toHaveBeenCalledWith({ jti: 'jti-1' }, { revoked: true });
+    expect(revokeByJti).toHaveBeenCalledWith('jti-1');
     expect(seenBusinessId).toBe(BUSINESS_ID);
   });
 
@@ -80,7 +77,7 @@ describe('AuthService · cierre de sesión', () => {
     jwt.verifyAsync.mockRejectedValue(new Error('jwt malformed'));
 
     await expect(service.logout('basura')).resolves.toBeUndefined();
-    expect(updateOne).not.toHaveBeenCalled();
+    expect(revokeByJti).not.toHaveBeenCalled();
   });
 
   it('propaga el fallo al revocar: no se anuncia una sesión cerrada que no lo está', async () => {
@@ -89,22 +86,20 @@ describe('AuthService · cierre de sesión', () => {
       jti: 'jti-1',
       biz: BUSINESS_ID,
     });
-    updateOne.mockReturnValue({
-      exec: () => Promise.reject(new Error('sin conexión a la base')),
-    });
+    revokeByJti.mockRejectedValue(new Error('sin conexión a la base'));
 
     await expect(service.logout('refresh-valido')).rejects.toThrow(
       'sin conexión a la base',
     );
   });
 
-  // Ítem 3.7: sin jti no hay qué revocar, y antes `updateOne({jti: undefined})`
+  // Ítem 3.7: sin jti no hay qué revocar, y antes `updateOne({jti: undefined})` (hoy `revokeByJti(undefined)`)
   // podía marcar la sesión de otra persona.
   it('un token sin jti no revoca nada', async () => {
     jwt.verifyAsync.mockResolvedValue({ sub: USER_ID, biz: BUSINESS_ID });
 
     await expect(service.logout('sin-jti')).resolves.toBeUndefined();
-    expect(updateOne).not.toHaveBeenCalled();
+    expect(revokeByJti).not.toHaveBeenCalled();
   });
 
   it('un access token presentado como refresh no revoca nada', async () => {
@@ -116,7 +111,7 @@ describe('AuthService · cierre de sesión', () => {
     });
 
     await expect(service.logout('access')).resolves.toBeUndefined();
-    expect(updateOne).not.toHaveBeenCalled();
+    expect(revokeByJti).not.toHaveBeenCalled();
   });
 
   it('verifica con el secreto de refresh', async () => {

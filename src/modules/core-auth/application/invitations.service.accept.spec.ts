@@ -26,7 +26,7 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
 describe('InvitationsService.accept · empresa del enlace', () => {
   const BIZ = new Types.ObjectId().toString();
   let businesses: { findById: ReturnType<typeof vi.fn> };
-  let invitationModel: { findOne: ReturnType<typeof vi.fn> };
+  let invitationRepo: { findByTokenHash: ReturnType<typeof vi.fn> };
   let service: InvitationsService;
   let planDentro: unknown;
 
@@ -35,15 +35,14 @@ describe('InvitationsService.accept · empresa del enlace', () => {
     businesses = { findById: vi.fn() };
     // El token nunca llega a validarse en los casos que se rechazan; en el
     // caso válido basta con capturar el contexto en la primera consulta.
-    invitationModel = {
-      findOne: vi.fn(() => {
+    invitationRepo = {
+      findByTokenHash: vi.fn(async () => {
         planDentro = TenantContext.current()?.plan;
-        return { exec: () => Promise.resolve(null) };
+        return null;
       }),
     };
     service = new InvitationsService(
-      invitationModel as never,
-      {} as never,
+      invitationRepo as never,
       {} as never,
       {} as never,
       {} as never,
@@ -59,7 +58,7 @@ describe('InvitationsService.accept · empresa del enlace', () => {
       NotFoundException,
     );
     expect(businesses.findById).not.toHaveBeenCalled();
-    expect(invitationModel.findOne).not.toHaveBeenCalled();
+    expect(invitationRepo.findByTokenHash).not.toHaveBeenCalled();
   });
 
   it('una empresa que no existe da 404 sin abrir su base', async () => {
@@ -68,7 +67,7 @@ describe('InvitationsService.accept · empresa del enlace', () => {
     await expect(service.accept(`${BIZ}.token`, {} as never)).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(invitationModel.findOne).not.toHaveBeenCalled();
+    expect(invitationRepo.findByTokenHash).not.toHaveBeenCalled();
   });
 
   it('una empresa existente se abre con su plan, para aplicar el cupo de usuarios', async () => {
@@ -83,7 +82,7 @@ describe('InvitationsService.accept · empresa del enlace', () => {
     // El token no existe: falla después, pero ya dentro de la empresa.
     await service.accept(`${BIZ}.token`, {} as never).catch(() => undefined);
 
-    expect(invitationModel.findOne).toHaveBeenCalled();
+    expect(invitationRepo.findByTokenHash).toHaveBeenCalled();
     expect(planDentro).toBe('negocio');
   });
 });

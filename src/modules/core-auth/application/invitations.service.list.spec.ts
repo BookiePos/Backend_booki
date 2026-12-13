@@ -18,36 +18,44 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { InvitationsService } from './invitations.service';
 
 /**
- * Listar invitaciones muestra QUIÉN invitó, y eso sale de `populate('invitedBy')`.
- *
- * Los modelos se compilan de forma perezosa sobre la conexión de cada empresa,
- * así que "User" puede no existir todavía en ella cuando entra la petición: la
- * pantalla de Usuarios y roles pide usuarios, roles e invitaciones EN PARALELO,
- * y si la de invitaciones llega primero, mongoose lanza MissingSchemaError y el
- * apartado sale en "internal server error" hasta que otra petición compila el
- * modelo. Pasar el modelo explícito a `populate` quita esa carrera.
+ * Listar invitaciones muestra QUIÉN invitó. El nombre lo resuelve el
+ * repositorio (en Mongo, con `populate` y el modelo de usuarios explícito: ver
+ * `invitation.mongo-repository.spec.ts`); el servicio solo lo pasa a la vista
+ * junto con el nombre legible del rol.
  */
 describe('InvitationsService · listado', () => {
-  let userModel: any;
-  let populate: any;
-  let invitationModel: any;
+  const ahora = new Date('2026-12-13T10:00:00Z');
   let service: InvitationsService;
 
   beforeEach(() => {
-    userModel = { modelName: 'User' };
-    const query: any = {
-      sort: vi.fn(() => query),
-      populate: vi.fn(() => query),
-      exec: vi.fn().mockResolvedValue([]),
+    const invitationRepo = {
+      listRecent: vi.fn().mockResolvedValue([
+        {
+          id: 'i1',
+          email: 'a@x.com',
+          role: 'cashier',
+          tokenHash: 'h1',
+          status: 'pending',
+          expiresAt: new Date(ahora.getTime() + 86_400_000),
+          createdAt: ahora,
+          invitedBy: 'u1',
+          invitedByName: 'Camila',
+        },
+        {
+          id: 'i2',
+          email: 'b@x.com',
+          role: 'borrado',
+          tokenHash: 'h2',
+          status: 'accepted',
+          expiresAt: ahora,
+          createdAt: ahora,
+        },
+      ]),
     };
-    populate = query.populate;
-    invitationModel = { find: vi.fn(() => query) };
-
     service = new InvitationsService(
-      invitationModel as never,
-      userModel as never,
+      invitationRepo as never,
       {} as never,
-      { list: vi.fn().mockResolvedValue([]) } as never,
+      { list: vi.fn().mockResolvedValue([{ key: 'cashier', name: 'Cajero' }]) } as never,
       {} as never,
       {} as never,
       { get: () => undefined } as never,
@@ -56,13 +64,21 @@ describe('InvitationsService · listado', () => {
     );
   });
 
-  it('pobla `invitedBy` con el modelo inyectado, no por nombre', async () => {
-    await service.list();
+  it('muestra quién invitó y el nombre del rol, sin exponer el hash del token', async () => {
+    const vista = await service.list();
 
-    expect(populate).toHaveBeenCalledWith({
-      path: 'invitedBy',
-      select: 'name',
-      model: userModel,
+    expect(vista[0]).toMatchObject({
+      id: 'i1',
+      roleName: 'Cajero',
+      invitedByName: 'Camila',
+      status: 'pending',
     });
+    expect(vista[0]).not.toHaveProperty('tokenHash');
+  });
+
+  it('un rol que ya no existe se muestra con su clave', async () => {
+    const vista = await service.list();
+
+    expect(vista[1]).toMatchObject({ roleName: 'borrado', invitedByName: undefined });
   });
 });

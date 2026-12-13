@@ -152,7 +152,7 @@ async function seedDemo(): Promise<void> {
     }
 
     const owner: JwtUser = {
-      userId: oid(demoUser),
+      userId: demoUser.id,
       email: demoEmail,
       name: 'Camila Restrepo',
       role: ROLES.OWNER,

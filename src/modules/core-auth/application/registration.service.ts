@@ -1,24 +1,23 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { BusinessService } from '../../control/application/business.service';
 import { DirectoryService } from '../../control/application/directory.service';
-import { CONTROL_CONNECTION } from '../../control/domain/control.constants';
+import type { RegistroPendienteRecord } from '../../control/domain/business';
 import {
-  RegistroPendiente,
-  RegistroPendienteDocument,
-} from '../../control/infrastructure/schemas/registro-pendiente.schema';
+  REGISTRO_PENDIENTE_REPOSITORY,
+  type RegistroPendienteRepository,
+} from '../../control/domain/repositories/registro-pendiente.repository';
 import { SedesService } from '../../sedes/application/sedes.service';
 import { ROLES } from '../domain/roles';
 import { CobraIva, RegisterDto } from './dto/register.dto';
@@ -92,8 +91,8 @@ export class RegistrationService {
     private readonly sedes: SedesService,
     private readonly users: UsersService,
     private readonly auth: AuthService,
-    @InjectModel(RegistroPendiente.name, CONTROL_CONNECTION)
-    private readonly pendientes: Model<RegistroPendienteDocument>,
+    @Inject(REGISTRO_PENDIENTE_REPOSITORY)
+    private readonly pendientes: RegistroPendienteRepository,
     private readonly mail: MailService,
     private readonly config: ConfigService,
   ) {}
@@ -114,7 +113,7 @@ export class RegistrationService {
     // podía llenar un buzón ajeno desde muchas IPs.
     // Un solo contador por correo para los dos tipos (confirmación y aviso):
     // así el 202/503 no depende de si la cuenta existe.
-    const previos = await this.pendientes.find({ email }).exec();
+    const previos = await this.pendientes.findByEmail(email);
     const ahoraMs = Date.now();
     if (
       previos.some(
@@ -129,20 +128,12 @@ export class RegistrationService {
 
     if (await this.directory.exists(email)) {
       // El aviso vive 24 h (no 60 s) para conservar el contador diario.
-      await this.pendientes
-        .findOneAndUpdate(
-          { email, tipo: 'aviso' },
-          {
-            $set: {
-              ultimoEnvioAt: new Date(),
-              envios: ventana.envios + 1,
-              envioDiaInicio: ventana.inicio,
-              expiresAt: new Date(ventana.inicio.getTime() + DIA_MS),
-            },
-          },
-          { upsert: true },
-        )
-        .exec();
+      await this.pendientes.upsertAviso(email, {
+        ultimoEnvioAt: new Date(),
+        envios: ventana.envios + 1,
+        envioDiaInicio: ventana.inicio,
+        expiresAt: new Date(ventana.inicio.getTime() + DIA_MS),
+      });
       const result = await this.mail.sendAvisoCuentaExistente({
         to: email,
         loginUrl: `${this.appUrl()}/login`,
@@ -157,31 +148,17 @@ export class RegistrationService {
     const rawToken = randomBytes(32).toString('hex');
     const { password: _omitida, ...datos } = dto;
     void _omitida;
-    try {
-      await this.pendientes
-        .findOneAndUpdate(
-          { email, tipo: 'confirmacion' },
-          {
-            $set: {
-              tokenHash: hashToken(rawToken),
-              datos: { ...datos, ownerEmail: email },
-              passwordHash,
-              expiresAt: new Date(Date.now() + CONFIRMACION_HORAS * 3_600_000),
-              ultimoEnvioAt: new Date(),
-              envios: ventana.envios + 1,
-              envioDiaInicio: ventana.inicio,
-              intentosFallidos: 0,
-            },
-            $unset: { consumiendoAt: 1 },
-          },
-          { upsert: true },
-        )
-        .exec();
-    } catch (err) {
-      // Otra solicitud del mismo correo ganó la carrera: ya hay un enlace vivo.
-      if ((err as { code?: number }).code === 11000) return;
-      throw err;
-    }
+    const reemplazada = await this.pendientes.reemplazarConfirmacion(email, {
+      tokenHash: hashToken(rawToken),
+      datos: { ...datos, ownerEmail: email },
+      passwordHash,
+      expiresAt: new Date(Date.now() + CONFIRMACION_HORAS * 3_600_000),
+      ultimoEnvioAt: new Date(),
+      envios: ventana.envios + 1,
+      envioDiaInicio: ventana.inicio,
+    });
+    // Otra solicitud del mismo correo ganó la carrera: ya hay un enlace vivo.
+    if (!reemplazada) return;
     const result = await this.mail.sendConfirmacionRegistro({
       to: email,
       confirmUrl: `${this.appUrl()}/registro/confirmar/${rawToken}`,
@@ -199,13 +176,10 @@ export class RegistrationService {
   async reenviar(rawEmail: string): Promise<void> {
     const email = rawEmail.toLowerCase().trim();
     const ahora = Date.now();
-    const pendiente = await this.pendientes
-      .findOne({
-        email,
-        tipo: 'confirmacion',
-        expiresAt: { $gt: new Date(ahora) },
-      })
-      .exec();
+    const pendiente = await this.pendientes.findConfirmacionVigente(
+      email,
+      new Date(ahora),
+    );
     if (!pendiente?.datos || !pendiente.tokenHash) return;
     if (
       pendiente.consumiendoAt &&
@@ -225,19 +199,16 @@ export class RegistrationService {
     const rawToken = randomBytes(32).toString('hex');
     // Condicionado al token que leímos: dos reenvíos a la vez no dejan dos
     // enlaces vivos, solo gana el primero.
-    const actualizado = await this.pendientes
-      .findOneAndUpdate(
-        { _id: pendiente._id, tokenHash: pendiente.tokenHash },
-        {
-          $set: {
-            tokenHash: hashToken(rawToken),
-            ultimoEnvioAt: new Date(ahora),
-            envios: ventana.envios + 1,
-            envioDiaInicio: ventana.inicio,
-          },
-        },
-      )
-      .exec();
+    const actualizado = await this.pendientes.rotarToken(
+      pendiente.id,
+      pendiente.tokenHash,
+      {
+        tokenHash: hashToken(rawToken),
+        ultimoEnvioAt: new Date(ahora),
+        envios: ventana.envios + 1,
+        envioDiaInicio: ventana.inicio,
+      },
+    );
     if (!actualizado) return;
 
     const horas = Math.max(
@@ -271,48 +242,29 @@ export class RegistrationService {
     // mismo correo reemplaza los datos y el hash del pendiente, así que sin
     // esto un atacante metería su contraseña y la víctima confirmaría su cuenta.
     // Solo quien escribió la contraseña del formulario puede confirmar.
-    const candidato = await this.pendientes
-      .findOne({ tokenHash, tipo: 'confirmacion', expiresAt: { $gt: ahora } })
-      .exec();
+    const candidato = await this.pendientes.findConfirmacionPorToken(
+      tokenHash,
+      ahora,
+    );
     if (candidato?.passwordHash) {
       const coincide = await bcrypt.compare(password, candidato.passwordHash);
       if (!coincide) {
-        const actualizado = await this.pendientes
-          .findOneAndUpdate(
-            { _id: candidato._id, tokenHash },
-            { $inc: { intentosFallidos: 1 } },
-            { new: true },
-          )
-          .exec();
-        if ((actualizado?.intentosFallidos ?? 0) >= MAX_INTENTOS_CONFIRMAR) {
-          await this.pendientes
-            .deleteOne({ _id: candidato._id, tokenHash })
-            .exec();
+        const intentos = await this.pendientes.registrarIntentoFallido(
+          candidato.id,
+          tokenHash,
+        );
+        if ((intentos ?? 0) >= MAX_INTENTOS_CONFIRMAR) {
+          await this.pendientes.eliminar(candidato.id, tokenHash);
         }
         throw new BadRequestException('Los datos de confirmación no son correctos.');
       }
     }
 
-    const pendiente = await this.pendientes
-      .findOneAndUpdate(
-        {
-          tokenHash,
-          tipo: 'confirmacion',
-          expiresAt: { $gt: ahora },
-          $or: [
-            { consumiendoAt: { $exists: false } },
-            { consumiendoAt: null },
-            {
-              consumiendoAt: {
-                $lt: new Date(ahora.getTime() - CONSUMO_VENCE_MS),
-              },
-            },
-          ],
-        },
-        { $set: { consumiendoAt: ahora } },
-        { new: true },
-      )
-      .exec();
+    const pendiente = await this.pendientes.reclamar(
+      tokenHash,
+      ahora,
+      new Date(ahora.getTime() - CONSUMO_VENCE_MS),
+    );
     if (!pendiente?.datos || !pendiente.passwordHash) {
       throw new NotFoundException(
         'El enlace de confirmación no es válido o ya venció. Vuelve a registrarte.',
@@ -334,9 +286,7 @@ export class RegistrationService {
       }
       const out = await this.crearEmpresa(email, datos, pendiente.passwordHash);
       try {
-        await this.pendientes
-          .deleteOne({ _id: pendiente._id, tokenHash })
-          .exec();
+        await this.pendientes.eliminar(pendiente.id, tokenHash);
       } catch (err) {
         // La empresa ya existe: el enlace no puede crear otra (el correo ya
         // está en el directorio) y el pendiente vence solo.
@@ -347,8 +297,7 @@ export class RegistrationService {
       return out;
     } catch (err) {
       await this.pendientes
-        .updateOne({ _id: pendiente._id }, { $unset: { consumiendoAt: 1 } })
-        .exec()
+        .soltar(pendiente.id)
         .catch((e: unknown) =>
           this.logger.error(
             `No se pudo soltar el pendiente de ${email}: ${String(e)}`,
@@ -455,7 +404,7 @@ export class RegistrationService {
 
 /** Envíos ya hechos en la ventana de 24 h en curso (o una nueva si venció). */
 function ventanaDeEnvios(
-  ps: Array<Pick<RegistroPendiente, 'envios' | 'envioDiaInicio'>>,
+  ps: Array<Pick<RegistroPendienteRecord, 'envios' | 'envioDiaInicio'>>,
 ): { envios: number; inicio: Date } {
   const ahora = Date.now();
   let mejor: { envios: number; inicio: Date } | null = null;
