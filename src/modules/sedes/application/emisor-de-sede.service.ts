@@ -1,11 +1,11 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sede, SedeDocument } from '../infrastructure/schemas/sede.schema';
+import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { EmisorDuplicadoError, type SedeData } from '../domain/sede';
+import { SEDE_REPOSITORY, type SedeRepository } from '../domain/repositories/sede.repository';
 import {
-  FiscalEmitter,
-  FiscalEmitterDocument,
-} from '../../einvoicing/infrastructure/schemas/fiscal-emitter.schema';
+  EMISOR_DE_SEDE_REPOSITORY,
+  type EmisorDeSede,
+  type EmisorDeSedeRepository,
+} from '../domain/repositories/emisor-de-sede.repository';
 import {
   cambiosDeEmisor,
   datosEmisorDeSede,
@@ -39,17 +39,15 @@ const CAMPOS_FISCALES_DTO = [
   'emailFacturacion',
 ] as const satisfies readonly (keyof UpdateSedeDto)[];
 
-/** Lo mínimo de las otras sedes: ni resoluciones ni claves salen de la base. */
-const CAMPOS_SEDE =
-  'name businessName nit nitDv tipoPersona responsabilidadFiscal responsableIva ' +
-  'responsableInc franquicia granContribuyente regimenRenta ciiu address ' +
-  'departamento ciudad phone emailFacturacion';
-
 /** Sin el NIT en claro en mensajes ni logs. */
 const nitOculto = (nitNorm: string): string => (nitNorm.length <= 4 ? '****' : `***${nitNorm.slice(-4)}`);
 
-function esLlaveDuplicada(err: unknown): boolean {
-  return (err as { code?: number })?.code === 11000;
+/** Lo que `preparar` deja listo para el guardado de la sede. */
+export interface PreparacionEmisor {
+  /** Emisor al que debe quedar enlazada la sede al guardarla. */
+  emisorId?: string;
+  /** Aplica al emisor lo que cambió, DESPUÉS de guardar la sede. */
+  sincronizar: (() => Promise<void>) | null;
 }
 
 /**
@@ -79,8 +77,8 @@ export class EmisorDeSedeService {
   private readonly logger = new Logger(EmisorDeSedeService.name);
 
   constructor(
-    @InjectModel(Sede.name) private readonly sedes: Model<SedeDocument>,
-    @InjectModel(FiscalEmitter.name) private readonly emisores: Model<FiscalEmitterDocument>,
+    @Inject(SEDE_REPOSITORY) private readonly sedes: SedeRepository,
+    @Inject(EMISOR_DE_SEDE_REPOSITORY) private readonly emisores: EmisorDeSedeRepository,
   ) {}
 
   /** ¿La edición toca algo que el emisor copia de la sede? */
@@ -90,16 +88,16 @@ export class EmisorDeSedeService {
 
   /**
    * Se llama con la sede YA modificada y ANTES de guardarla: valida (409) y, si
-   * cambió de NIT, deja `sede.emisorId` apuntando al emisor correcto. Devuelve
-   * lo que hay que aplicar al emisor DESPUÉS de guardar la sede, o `null`.
+   * cambió de NIT, indica a qué emisor debe quedar enlazada. Devuelve además lo
+   * que hay que aplicar al emisor DESPUÉS de guardar la sede, o `null`.
    */
-  async preparar(sede: SedeDocument, nitNormAntes: string | undefined): Promise<(() => Promise<void>) | null> {
+  async preparar(sede: SedeData, nitNormAntes: string | undefined): Promise<PreparacionEmisor | null> {
     const datos = datosEmisorDeSede(sede as unknown as SedeFiscal);
     // Sin NIT no hay emisor: el enlace viejo ya se ignora (`obtenerPorSede`).
     if (!datos) return null;
 
-    const hermanas = await this.sedesDelNit(datos.nitNorm, sede._id);
-    const actual = sede.emisorId ? await this.emisores.findById(sede.emisorId).exec() : null;
+    const hermanas = await this.sedesDelNit(datos.nitNorm, sede.id);
+    const actual = sede.emisorId ? await this.emisores.buscarPorId(sede.emisorId) : null;
 
     if (actual && actual.nitNorm === datos.nitNorm) {
       const cambios = cambiosDeEmisor(
@@ -109,21 +107,17 @@ export class EmisorDeSedeService {
       );
       if (cambios.aplazados.length > 0) {
         this.logger.warn(
-          `Sede ${String(sede._id)}: el emisor ${actual.id as string} no se actualiza en ` +
+          `Sede ${sede.id}: el emisor ${actual.id} no se actualiza en ` +
             `${cambios.aplazados.join(', ')} hasta que coincidan las ${hermanas.length} sede(s) del mismo NIT.`,
         );
       }
       const set = cambios.poner;
-      const unset = Object.fromEntries(cambios.quitar.map((c) => [c, '']));
       if (Object.keys(set).length === 0 && cambios.quitar.length === 0) return null;
-      const id = actual._id;
-      return async () => {
-        await this.emisores
-          .updateOne(
-            { _id: id, nitNorm: datos.nitNorm },
-            { ...(Object.keys(set).length ? { $set: set } : {}), ...(cambios.quitar.length ? { $unset: unset } : {}) },
-          )
-          .exec();
+      const id = actual.id;
+      return {
+        sincronizar: async () => {
+          await this.emisores.actualizarDatos(id, datos.nitNorm, set, cambios.quitar);
+        },
       };
     }
 
@@ -135,12 +129,12 @@ export class EmisorDeSedeService {
     // bloquearía igualarlas (cada una choca con la otra). Se deja sin emisor
     // y entra al guardar la última sede que faltaba.
     if (datos.nitNorm === nitNormAntes) {
-      await this.enlazarSiCuadra(sede, datos, hermanas);
-      return null;
+      const emisorId = await this.enlazarSiCuadra(sede, datos, hermanas);
+      return emisorId ? { emisorId, sincronizar: null } : null;
     }
 
     // ── La sede cambió de NIT (o lo estrena): enlazar o crear el correcto ────
-    let emisor = await this.emisores.findOne({ nitNorm: datos.nitNorm }).exec();
+    let emisor = await this.emisores.buscarPorNit(datos.nitNorm);
     if (!emisor) {
       const fusion = fusionarDatosEmisor([datos, ...hermanas.map((h) => h.datos)]);
       if (!fusion.ok) {
@@ -150,59 +144,58 @@ export class EmisorDeSedeService {
             'sedes de ese NIT y vuelve a guardar.',
         );
       }
-      try {
-        emisor = await this.emisores.create(fusion.datos);
-      } catch (err) {
-        // Otra edición lo creó a la vez: vale el suyo, si coincide.
-        if (!esLlaveDuplicada(err)) throw err;
-        emisor = await this.emisores.findOne({ nitNorm: datos.nitNorm }).exec();
-        if (!emisor) throw err;
-      }
+      emisor = await this.crearEmisor(fusion.datos, datos.nitNorm);
     }
     this.assertCoincide(emisor, datos);
-    sede.emisorId = emisor._id;
-    return null;
+    return { emisorId: emisor.id, sincronizar: null };
+  }
+
+  /** Crea el emisor; si otra edición lo creó a la vez, vale el suyo (si coincide). */
+  private async crearEmisor(datos: DatosEmisor, nitNorm: string): Promise<EmisorDeSede> {
+    try {
+      return await this.emisores.crear(datos);
+    } catch (err) {
+      if (!(err instanceof EmisorDuplicadoError)) throw err;
+      const existente = await this.emisores.buscarPorNit(nitNorm);
+      if (!existente) throw err;
+      return existente;
+    }
   }
 
   /**
    * Enlaza la sede al emisor de su NIT, creándolo si no existe, solo cuando no
    * hay discrepancias. Nunca lanza 409: lo que no cuadra se registra y espera.
+   * Devuelve el id del emisor al que queda enlazada, o `undefined`.
    */
   private async enlazarSiCuadra(
-    sede: SedeDocument,
+    sede: SedeData,
     datos: DatosEmisor,
     hermanas: { nombre: string; datos: DatosEmisor }[],
-  ): Promise<void> {
-    let emisor = await this.emisores.findOne({ nitNorm: datos.nitNorm }).exec();
+  ): Promise<string | undefined> {
+    let emisor = await this.emisores.buscarPorNit(datos.nitNorm);
     if (!emisor) {
       const fusion = fusionarDatosEmisor([datos, ...hermanas.map((h) => h.datos)]);
       if (!fusion.ok) {
         this.logger.warn(
-          `Sede ${String(sede._id)}: sin emisor para el NIT ${nitOculto(datos.nitNorm)} hasta que coincidan ` +
+          `Sede ${sede.id}: sin emisor para el NIT ${nitOculto(datos.nitNorm)} hasta que coincidan ` +
             `${etiquetasCamposEmisor(fusion.conflictos)} con ${hermanas.map((h) => h.nombre).join(', ')}.`,
         );
-        return;
+        return undefined;
       }
-      try {
-        emisor = await this.emisores.create(fusion.datos);
-      } catch (err) {
-        if (!esLlaveDuplicada(err)) throw err;
-        emisor = await this.emisores.findOne({ nitNorm: datos.nitNorm }).exec();
-        if (!emisor) throw err;
-      }
+      emisor = await this.crearEmisor(fusion.datos, datos.nitNorm);
     }
     const campos = diferenciasFiscales(emisor, datos);
     if (campos.length > 0) {
       this.logger.warn(
-        `Sede ${String(sede._id)}: el emisor del NIT ${nitOculto(datos.nitNorm)} no coincide en ` +
+        `Sede ${sede.id}: el emisor del NIT ${nitOculto(datos.nitNorm)} no coincide en ` +
           `${etiquetasCamposEmisor(campos)}; la sede queda sin enlazar.`,
       );
-      return;
+      return undefined;
     }
-    sede.emisorId = emisor._id;
+    return emisor.id;
   }
 
-  private assertCoincide(emisor: FiscalEmitterDocument, datos: DatosEmisor): void {
+  private assertCoincide(emisor: EmisorDeSede, datos: DatosEmisor): void {
     const campos = diferenciasFiscales(emisor, datos);
     if (campos.length === 0) return;
     throw new ConflictException(
@@ -215,13 +208,9 @@ export class EmisorDeSedeService {
   /** Las OTRAS sedes con el mismo NIT normalizado (se compara normalizado: «900.123.456-7» = «900123456»). */
   private async sedesDelNit(
     nitNorm: string,
-    salvo: Types.ObjectId,
+    salvo: string,
   ): Promise<{ nombre: string; datos: DatosEmisor }[]> {
-    const filas = (await this.sedes
-      .find({ _id: { $ne: salvo }, nit: { $gt: '' } })
-      .select(CAMPOS_SEDE)
-      .lean()
-      .exec()) as unknown as SedeFiscal[];
+    const filas = await this.sedes.listarConNitSalvo(salvo);
     const propias: { nombre: string; datos: DatosEmisor }[] = [];
     for (const f of filas) {
       if (normalizarNit(f.nit) !== nitNorm) continue;

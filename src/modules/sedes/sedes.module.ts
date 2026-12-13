@@ -4,6 +4,10 @@ import { Sede, SedeSchema } from './infrastructure/schemas/sede.schema';
 import { SedesService } from './application/sedes.service';
 import { SedesController } from './infrastructure/sedes.controller';
 import { EmisorDeSedeService } from './application/emisor-de-sede.service';
+import { SEDE_REPOSITORY } from './domain/repositories/sede.repository';
+import { EMISOR_DE_SEDE_REPOSITORY } from './domain/repositories/emisor-de-sede.repository';
+import { SedeMongoRepository } from './infrastructure/mongo/sede.mongo-repository';
+import { EmisorDeSedeMongoRepository } from './infrastructure/mongo/emisor-de-sede.mongo-repository';
 import {
   FiscalEmitter,
   FiscalEmitterSchema,
@@ -19,7 +23,12 @@ import {
     ]),
   ],
   controllers: [SedesController],
-  providers: [SedesService, EmisorDeSedeService],
+  providers: [
+    SedesService,
+    EmisorDeSedeService,
+    { provide: SEDE_REPOSITORY, useClass: SedeMongoRepository },
+    { provide: EMISOR_DE_SEDE_REPOSITORY, useClass: EmisorDeSedeMongoRepository },
+  ],
   exports: [SedesService],
 })
 export class SedesModule {}

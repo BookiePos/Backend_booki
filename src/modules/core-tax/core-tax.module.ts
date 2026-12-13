@@ -7,6 +7,8 @@ import {
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { TaxService } from './application/tax.service';
 import { TaxController } from './infrastructure/tax.controller';
+import { TARIFA_IMPUESTO_REPOSITORY } from './domain/repositories/tarifa-impuesto.repository';
+import { TarifaImpuestoMongoRepository } from './infrastructure/mongo/tarifa-impuesto.mongo-repository';
 
 @Module({
   imports: [
@@ -14,7 +16,10 @@ import { TaxController } from './infrastructure/tax.controller';
     TenantMongooseModule.forFeature([{ name: TaxRate.name, schema: TaxRateSchema }]),
   ],
   controllers: [TaxController],
-  providers: [TaxService],
+  providers: [
+    TaxService,
+    { provide: TARIFA_IMPUESTO_REPOSITORY, useClass: TarifaImpuestoMongoRepository },
+  ],
   exports: [TaxService],
 })
 export class CoreTaxModule {}

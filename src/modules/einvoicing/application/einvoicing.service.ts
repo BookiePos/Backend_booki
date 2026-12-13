@@ -24,10 +24,7 @@ import { camposClaveAlGuardar } from '../../sedes/application/clave-tecnica';
 import { BusinessService } from '../../control/application/business.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
-import {
-  ResolucionFe,
-  SedeDocument,
-} from '../../sedes/infrastructure/schemas/sede.schema';
+import type { ResolucionFeData, SedeData } from '../../sedes/domain/sede';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import {
   allowedSedeIds,
@@ -303,7 +300,7 @@ export class EinvoicingService {
    */
   private async armarDocumento(
     sale: SaleDocument,
-    sede: SedeDocument,
+    sede: SedeData,
   ): Promise<DocumentoDeVenta> {
     // Si el negocio causa INC lo decide `causesInc` con el perfil de la sede
     // (art. 512-13 ET: sin dato de responsabilidad, el restaurante lo causa),
@@ -1640,7 +1637,7 @@ export class EinvoicingService {
    * debería estar emitiendo.
    */
   private assertResolucionVigente(
-    r: ResolucionFe | undefined,
+    r: ResolucionFeData | undefined,
     tipo: TipoResolucion,
   ): void {
     const hoy = new Date();
@@ -1670,7 +1667,7 @@ export class EinvoicingService {
     // Con la clave cargada solo para saber si existe (`claveTecnicaOk`).
     const sedes = await this.sedes.listConClaves(allowedSedeIds(user));
     // La clave técnica NO viaja: solo si está puesta, dentro del estado.
-    const vista = (r: ResolucionFe): ResolucionVista => ({
+    const vista = (r: ResolucionFeData): ResolucionVista => ({
       numero: r.numero,
       fechaResolucion: r.fechaResolucion,
       prefijo: r.prefijo,
@@ -1804,16 +1801,8 @@ export class EinvoicingService {
       ...camposClaveAlGuardar(sedeId, tipo, dto.claveTecnica, previa),
       ...(corteTalonario != null ? { corteTalonario } : {}),
     };
-    if (tipo === 'invoice') {
-      sede.resolucionFe = nueva;
-    } else {
-      // Una por tipo: la nueva reemplaza a la del mismo tipo.
-      sede.resolucionesFe = [
-        ...(sede.resolucionesFe ?? []).filter((r) => r.tipoDocumento !== tipo),
-        nueva,
-      ];
-    }
-    await sede.save();
+    // Una por tipo: la nueva reemplaza a la del mismo tipo.
+    await this.sedes.guardarResolucion(sedeId, tipo, nueva);
 
     await this.counters
       .findOneAndUpdate(
@@ -1905,7 +1894,7 @@ export class EinvoicingService {
    * cambio de razón social o de DV en la sede dejara de llegar a la factura sin
    * avisar. Pasa al emisor cuando su pantalla de configuración sea la fuente.
    */
-  private buildEmisor(sede: SedeDocument) {
+  private buildEmisor(sede: SedeData) {
     return {
       name: sede.businessName || sede.name,
       nit: sede.nit,
@@ -1928,7 +1917,7 @@ export class EinvoicingService {
     return buildAdquiriente(sale.customer);
   }
 
-  private buildResolution(r: ResolucionFe | undefined) {
+  private buildResolution(r: ResolucionFeData | undefined) {
     if (!r) return undefined;
     return {
       numero: r.numero,

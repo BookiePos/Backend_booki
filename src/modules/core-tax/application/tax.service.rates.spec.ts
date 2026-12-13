@@ -1,21 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { TaxService } from './tax.service';
 import { SEED_TAXES } from '../domain/tax.constants';
 
@@ -27,8 +12,8 @@ import { SEED_TAXES } from '../domain/tax.constants';
  * tiempo, o una vieja siguiera aplicándose después, cada factura saldría con un
  * IVA equivocado y nadie lo vería hasta la declaración.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado. El doble de
- * `findOne` imita lo que hace Mongo: filtra por `effectiveFrom <= fecha` y se
+ * El servicio se instancia DIRECTAMENTE con el repositorio simulado. El doble de
+ * `buscarVigente` imita lo que hace Mongo: filtra por `effectiveFrom <= fecha` y se
  * queda con la vigencia más reciente.
  */
 describe('TaxService · tarifas vigentes', () => {
@@ -45,23 +30,15 @@ describe('TaxService · tarifas vigentes', () => {
   beforeEach(() => {
     taxes = {
       // Ya sembrado: están todos los códigos de ley.
-      distinct: vi.fn(() => ({
-        exec: () => Promise.resolve(SEED_TAXES.map((t) => t.code)),
-      })),
-      insertMany: vi.fn(),
-      findOne: vi.fn((filter: any) => ({
-        sort: () => ({
-          exec: () => {
-            const hasta = filter.effectiveFrom?.$lte as string;
-            const vigente = VERSIONES.filter(
-              (v) => v.code === filter.code && v.effectiveFrom <= hasta,
-            )
-              // Más reciente primero: es el orden que pide el servicio.
-              .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
-            return Promise.resolve(vigente ?? null);
-          },
-        }),
-      })),
+      codigosDeSistema: vi.fn(async () => SEED_TAXES.map((t) => t.code)),
+      insertarSemillas: vi.fn(),
+      // Más reciente primero: es lo que pide el servicio.
+      buscarVigente: vi.fn(
+        async (code: string, hasta: string) =>
+          VERSIONES.filter((v) => v.code === code && v.effectiveFrom <= hasta).sort((a, b) =>
+            b.effectiveFrom.localeCompare(a.effectiveFrom),
+          )[0] ?? null,
+      ),
     };
     service = new TaxService(taxes as never);
   });

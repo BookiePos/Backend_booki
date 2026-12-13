@@ -187,6 +187,7 @@ describe('EinvoicingService.registerResolution · número inicial y prefijo', ()
   let mayor: number;
   let seqFijado: number | undefined;
   let guardada: any;
+  let guardarResolucion: any;
   let audit: { record: ReturnType<typeof vi.fn> };
   let svc: EinvoicingService;
 
@@ -203,7 +204,6 @@ describe('EinvoicingService.registerResolution · número inicial y prefijo', ()
       nit: '900123456-7',
       resolucionFe: undefined,
       resolucionesFe: [],
-      save: vi.fn(async () => undefined),
     };
     const c = (v: unknown): any => {
       const o: any = { sort: () => o, select: () => o, lean: () => o, exec: () => Promise.resolve(v) };
@@ -219,11 +219,17 @@ describe('EinvoicingService.registerResolution · número inicial y prefijo', ()
     };
     const sedes: any = {
       findOrFailConClaves: vi.fn(async () => sedeDoc),
+      // Como el repositorio: la de factura va en `resolucionFe`; las demás reemplazan a la de su tipo.
+      guardarResolucion: vi.fn(async (_id: string, tipo: string, r: any) => {
+        if (tipo === 'invoice') sedeDoc.resolucionFe = r;
+        else sedeDoc.resolucionesFe = [...sedeDoc.resolucionesFe.filter((x: any) => x.tipoDocumento !== tipo), r];
+      }),
       listConClaves: vi.fn(async () => []),
     };
     audit = { record: vi.fn(async () => undefined) };
     svc = new EinvoicingService(model, counters, {} as any, sedes, {} as any, {} as any, audit as any);
     guardada = sedeDoc;
+    guardarResolucion = sedes.guardarResolucion;
   });
 
   it('registrar una resolucion deja fila de auditoria sin la clave tecnica; una rechazada no', async () => {
@@ -268,7 +274,7 @@ describe('EinvoicingService.registerResolution · número inicial y prefijo', ()
     await expect(
       svc.registerResolution(sedeId, { prefijo: 'FE', rangoDesde: 1, rangoHasta: 2000, vigenciaHasta: '2099-12-31', empezarEn: 500 }, user),
     ).rejects.toThrow(/último fue el 500/);
-    expect(guardada.save).not.toHaveBeenCalled();
+    expect(guardarResolucion).not.toHaveBeenCalled();
   });
 
   it('acepta un empezarEn posterior al último emitido', async () => {

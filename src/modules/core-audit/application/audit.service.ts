@@ -1,10 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { RegistroAuditoria } from '../domain/audit-log';
 import {
-  AuditLog,
-  AuditLogDocument,
-} from '../infrastructure/schemas/audit-log.schema';
+  REGISTRO_AUDITORIA_REPOSITORY,
+  type RegistroAuditoriaRepository,
+} from '../domain/repositories/registro-auditoria.repository';
 
 export interface AuditRecord {
   userId?: string;
@@ -38,8 +37,8 @@ export class AuditService {
   private readonly logger = new Logger('Audit');
 
   constructor(
-    @InjectModel(AuditLog.name)
-    private readonly logs: Model<AuditLogDocument>,
+    @Inject(REGISTRO_AUDITORIA_REPOSITORY)
+    private readonly logs: RegistroAuditoriaRepository,
   ) {}
 
   /** Primer segmento de la ruta ('/finance/expenses' → 'finance'). */
@@ -54,7 +53,7 @@ export class AuditService {
    */
   async record(rec: AuditRecord): Promise<void> {
     try {
-      await this.logs.create({
+      await this.logs.registrar({
         ...rec,
         module: this.moduleOf(rec.path),
       });
@@ -65,24 +64,19 @@ export class AuditService {
     }
   }
 
-  async list(query: AuditQuery): Promise<AuditLogDocument[]> {
-    const filter: Record<string, unknown> = {};
-    if (query.userEmail) filter.userEmail = query.userEmail;
-    if (query.module) filter.module = query.module;
-    if (query.method) filter.method = query.method.toUpperCase();
-    if (query.from || query.to) {
-      const range: Record<string, Date> = {};
-      if (query.from) range.$gte = new Date(`${query.from}T00:00:00`);
-      if (query.to) range.$lte = new Date(`${query.to}T23:59:59.999`);
-      filter.at = range;
-    }
-    const limit = Math.min(Math.max(query.limit ?? 200, 1), 1000);
-    return this.logs.find(filter).sort({ at: -1 }).limit(limit).exec();
+  async list(query: AuditQuery): Promise<RegistroAuditoria[]> {
+    return this.logs.listar({
+      userEmail: query.userEmail || undefined,
+      module: query.module || undefined,
+      method: query.method ? query.method.toUpperCase() : undefined,
+      desde: query.from ? new Date(`${query.from}T00:00:00`) : undefined,
+      hasta: query.to ? new Date(`${query.to}T23:59:59.999`) : undefined,
+      limit: Math.min(Math.max(query.limit ?? 200, 1), 1000),
+    });
   }
 
   /** Módulos distintos vistos (para poblar el filtro de la UI). */
   async modules(): Promise<string[]> {
-    const values = await this.logs.distinct('module').exec();
-    return (values as string[]).filter(Boolean).sort();
+    return this.logs.modulos();
   }
 }
