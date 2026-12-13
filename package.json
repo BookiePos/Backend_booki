@@ -19,6 +19,8 @@
     "gates": "node scripts/gates.mjs",
     "secretos": "node scripts/check-no-secrets.mjs",
     "sonda": "node scripts/sonda-prod.mjs",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "engines": {

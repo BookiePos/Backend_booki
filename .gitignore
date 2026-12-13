@@ -242,6 +242,9 @@ docker-compose.*.local.yml
 *.sql
 *.dump
 
+# ...salvo las migraciones versionadas de Postgres (drizzle-kit), que son código.
+!src/shared/db/migrations/*.sql
+
 # -----------------------------------------------------------------------------
 #  Varios
 # -----------------------------------------------------------------------------
