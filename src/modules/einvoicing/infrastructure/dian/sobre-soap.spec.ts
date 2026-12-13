@@ -51,14 +51,12 @@ function idDe(doc: Document, ns: string, local: string): string {
 }
 
 describe('sobre SOAP con WS-Security', () => {
-  it('firma To, Action y Timestamp con RSA-SHA256, SHA-256 y exc-c14n, verificable con el token', () => {
+  it('firma solo wsa:To con RSA-SHA256, SHA-256 y exc-c14n, verificable con el token', () => {
     const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'cufe-1']], material, { ahora: AHORA, uuid: 'u1' });
     const { valida, uris, firma } = verificar(xml);
     expect(valida).toBe(true);
     const doc = parsear(xml);
-    expect(uris.slice(0, 3).sort()).toEqual(
-      [`#${idDe(doc, NS_WSA, 'Action')}`, `#${idDe(doc, NS_WSA, 'To')}`, `#${idDe(doc, NS_WSU, 'Timestamp')}`].sort(),
-    );
+    expect(uris).toEqual([`#${idDe(doc, NS_WSA, 'To')}`]);
     expect(firma.getElementsByTagNameNS(NS_DS_WSS, 'SignatureMethod')[0]!.getAttribute('Algorithm')).toBe(ALG_RSA_SHA256);
     expect(firma.getElementsByTagNameNS(NS_DS_WSS, 'CanonicalizationMethod')[0]!.getAttribute('Algorithm')).toBe(ALG_EXC_C14N);
     for (const d of Array.from(firma.getElementsByTagNameNS(NS_DS_WSS, 'DigestMethod'))) {
@@ -71,6 +69,19 @@ describe('sobre SOAP con WS-Security', () => {
     expect(ref.getAttribute('ValueType')).toBe(VALUE_TYPE_X509);
   });
 
+  it('lleva los InclusiveNamespaces que exige el WCF de la DIAN (SignedInfo «wsa soap wcf», referencia «soap wcf»)', () => {
+    const xml = sobreFirmado('SendTestSetAsync', URL_HAB, [['fileName', 'z.zip'], ['contentFile', 'QUJD'], ['testSetId', 'TS']], material, { ahora: AHORA });
+    const firma = verificar(xml).firma;
+    const NS_EXC = 'http://www.w3.org/2001/10/xml-exc-c14n#';
+    const c14n = firma.getElementsByTagNameNS(NS_DS_WSS, 'CanonicalizationMethod')[0]!;
+    expect(c14n.getElementsByTagNameNS(NS_EXC, 'InclusiveNamespaces')[0]!.getAttribute('PrefixList')).toBe('wsa soap wcf');
+    const transform = firma.getElementsByTagNameNS(NS_DS_WSS, 'Transform')[0]!;
+    expect(transform.getElementsByTagNameNS(NS_EXC, 'InclusiveNamespaces')[0]!.getAttribute('PrefixList')).toBe('soap wcf');
+    // Como el sobre que acepta la DIAN: sin mustUnderstand y la Action sin wsu:Id cuando no se firma.
+    expect(xml).not.toContain('mustUnderstand');
+    expect(parsear(xml).getElementsByTagNameNS(NS_WSA, 'Action')[0]!.hasAttributeNS(NS_WSU, 'Id')).toBe(false);
+  });
+
   it('el token es el certificado del .p12 y la llave privada no viaja', () => {
     const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'x']], material, { ahora: AHORA });
     const doc = parsear(xml);
@@ -80,24 +91,29 @@ describe('sobre SOAP con WS-Security', () => {
     expect(xml).not.toContain(cuerpoLlave.slice(0, 40));
   });
 
-  it('alterar el To o la Action rompe la firma', () => {
-    const xml = sobreFirmado('SendBillSync', URL_HAB, [['fileName', 'z.zip'], ['contentFile', 'QUJD']], material, { ahora: AHORA });
+  it('alterar el To rompe la firma; la Action también si se pide firmarla', () => {
+    const xml = sobreFirmado('SendBillSync', URL_HAB, [['fileName', 'z.zip'], ['contentFile', 'QUJD']], material, {
+      ahora: AHORA,
+      partes: ['To', 'Action'],
+    });
     expect(verificar(xml).valida).toBe(true);
     expect(verificar(xml.replace(URL_HAB, URL_DIAN_POR_AMBIENTE['1'])).valida).toBe(false);
     expect(verificar(xml.replace('/SendBillSync<', '/GetStatus<')).valida).toBe(false);
   });
 
-  it('alterar el Timestamp rompe la firma', () => {
-    const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'x']], material, { ahora: AHORA });
+  it('alterar el Timestamp rompe la firma si se pide firmarlo', () => {
+    const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'x']], material, { ahora: AHORA, partes: ['To', 'Timestamp'] });
     expect(verificar(xml.replace('2026-10-30T15:01:00.000Z', '2026-10-30T23:59:00.000Z')).valida).toBe(false);
   });
 
-  it('las partes firmadas se pueden reducir (p. ej. solo To) si habilitación lo pide', () => {
-    const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'x']], material, { ahora: AHORA, partes: ['To'] });
+  it('se pueden firmar más partes (To, Action y Timestamp) y la firma sigue verificando', () => {
+    const xml = sobreFirmado('GetStatus', URL_HAB, [['trackId', 'x']], material, { ahora: AHORA, partes: ['To', 'Action', 'Timestamp'] });
     const { valida, uris } = verificar(xml);
     expect(valida).toBe(true);
-    expect(uris.filter((u) => u.startsWith('#id-'))).toEqual([`#${idDe(parsear(xml), NS_WSA, 'To')}`]);
-    expect(uris).toHaveLength(1);
+    const doc = parsear(xml);
+    expect(uris.sort()).toEqual(
+      [`#${idDe(doc, NS_WSA, 'Action')}`, `#${idDe(doc, NS_WSA, 'To')}`, `#${idDe(doc, NS_WSU, 'Timestamp')}`].sort(),
+    );
   });
 
   it('rechaza valores con caracteres que XML 1.0 no permite', () => {
