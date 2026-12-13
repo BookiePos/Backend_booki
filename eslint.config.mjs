@@ -33,6 +33,31 @@ export default tseslint.config(
     rules: { '@typescript-eslint/no-explicit-any': 'off' },
   },
   {
+    // Migración a Supabase: toda consulta a Postgres pasa por el helper de tenencia
+    // (`withTenant`), que fija el rol y el negocio dentro de una transacción. Abrir una
+    // conexión por fuera se saltaría la RLS. Solo se permite en el núcleo de db, sus
+    // specs y los scripts de db.
+    files: ['**/*.ts'],
+    ignores: ['src/shared/db/**', 'scripts/db/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['postgres', 'drizzle-orm/postgres-js', '@electric-sql/pglite'].map((name) => ({
+            name,
+            message: 'Usa el helper de tenencia de src/shared/db; no abras conexiones directas.',
+          })),
+          patterns: [
+            {
+              group: ['postgres/*', 'drizzle-orm/postgres-js/*', '@electric-sql/pglite/*'],
+              message: 'Usa el helper de tenencia de src/shared/db; no abras conexiones directas.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['scripts/**/*.mjs', '*.mjs'],
     languageOptions: {
       globals: {
