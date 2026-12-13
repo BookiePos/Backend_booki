@@ -3,77 +3,45 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { TaxService } from './tax.service';
 import { TaxController } from '../infrastructure/tax.controller';
 import { CreateTaxDto, SetTaxRateVersionDto, UpdateTaxDto } from './dto/tax.dto';
 import { SEED_TAXES } from '../domain/tax.constants';
+import type { TarifaImpuesto } from '../domain/tax-rate';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
-interface Fila {
-  code: string;
-  name: string;
-  kind: string;
-  rate: number;
-  effectiveFrom: string;
-  note?: string;
-  active: boolean;
-  system: boolean;
-}
+type Fila = TarifaImpuesto;
 
 /**
- * Modelo en memoria con lo que usa TaxService: filtros por código y por
+ * Repositorio en memoria con lo que usa TaxService: búsqueda por código y por
  * `effectiveFrom <= fecha`, y orden por código y vigencia descendente.
  */
-function modeloEnMemoria(filas: Fila[]) {
-  const cumple = (f: Fila, filtro: Record<string, any>) =>
-    Object.entries(filtro).every(([k, v]) =>
-      v && typeof v === 'object' && '$lte' in v
-        ? (f as any)[k] <= v.$lte
-        : (f as any)[k] === v,
-    );
+function repositorioEnMemoria(filas: Fila[]) {
   const ordenadas = (xs: Fila[]) =>
     [...xs].sort((a, b) =>
       a.code === b.code ? b.effectiveFrom.localeCompare(a.effectiveFrom) : a.code.localeCompare(b.code),
     );
   return {
     filas,
-    countDocuments: (f: Record<string, unknown>) => ({
-      exec: async () => filas.filter((x) => cumple(x, f)).length,
-    }),
-    distinct: (campo: keyof Fila, f: Record<string, unknown>) => ({
-      exec: async () => [...new Set(filas.filter((x) => cumple(x, f)).map((x) => x[campo]))],
-    }),
-    insertMany: async (docs: Fila[]) => filas.push(...docs),
-    find: () => ({ sort: () => ({ exec: async () => ordenadas(filas) }) }),
-    findOne: (f: Record<string, unknown>) => ({
-      sort: () => ({ exec: async () => ordenadas(filas.filter((x) => cumple(x, f)))[0] ?? null }),
-    }),
-    exists: (f: Record<string, unknown>) => ({
-      exec: async () => (filas.some((x) => cumple(x, f)) ? { _id: 'x' } : null),
-    }),
-    create: async (doc: Fila) => {
-      filas.push(doc);
-      return doc;
+    codigosDeSistema: async () => [...new Set(filas.filter((x) => x.system).map((x) => x.code))],
+    insertarSemillas: async (docs: Omit<Fila, 'id'>[]) => {
+      filas.push(...docs.map((d, i) => ({ ...d, id: `s${filas.length + i}` })));
     },
-    updateMany: (f: Record<string, unknown>, u: { $set: Partial<Fila> }) => ({
-      exec: async () => {
-        const hits = filas.filter((x) => cumple(x, f));
-        hits.forEach((x) => Object.assign(x, u.$set));
-        return { matchedCount: hits.length };
-      },
-    }),
+    listar: async () => ordenadas(filas),
+    buscarVigente: async (code: string, hasta: string) =>
+      ordenadas(filas.filter((x) => x.code === code && x.effectiveFrom <= hasta))[0] ?? null,
+    existeCodigo: async (code: string) => filas.some((x) => x.code === code),
+    existeVigencia: async (code: string, fecha: string) =>
+      filas.some((x) => x.code === code && x.effectiveFrom === fecha),
+    ultimaVersion: async (code: string) => ordenadas(filas.filter((x) => x.code === code))[0] ?? null,
+    crear: async (doc: Omit<Fila, 'id'>) => {
+      filas.push({ ...doc, id: `c${filas.length}` });
+    },
+    actualizarMetadatos: async (code: string, cambios: Partial<Fila>) => {
+      const hits = filas.filter((x) => x.code === code);
+      hits.forEach((x) => Object.assign(x, cambios));
+      return hits.length;
+    },
   };
 }
 
@@ -82,13 +50,13 @@ function modeloEnMemoria(filas: Fila[]) {
  * cálculo redondea a peso; una tarifa futura no se aplica antes de su día.
  */
 describe('TaxService · catálogo de impuestos', () => {
-  let modelo: ReturnType<typeof modeloEnMemoria>;
+  let modelo: ReturnType<typeof repositorioEnMemoria>;
   let service: TaxService;
 
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-15T15:00:00Z'));
-    modelo = modeloEnMemoria([]);
+    modelo = repositorioEnMemoria([]);
     service = new TaxService(modelo as never);
   });
   afterEach(() => vi.useRealTimers());

@@ -1,16 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
+import { describe, it, expect } from 'vitest';
 
 import { TaxService } from './tax.service';
 import { SEED_TAXES } from '../domain/tax.constants';
@@ -19,19 +7,12 @@ import { SEED_TAXES } from '../domain/tax.constants';
 describe('TaxService · incBolsasVigente', () => {
   function servicio(versiones: Array<Record<string, unknown>>) {
     const taxes = {
-      distinct: () => ({ exec: () => Promise.resolve(SEED_TAXES.map((t) => t.code)) }),
-      insertMany: vi.fn(),
-      findOne: (filter: { effectiveFrom: { $lte: string } }) => ({
-        sort: () => ({
-          exec: () =>
-            Promise.resolve(
-              versiones
-                .filter((v) => (v.effectiveFrom as string) <= filter.effectiveFrom.$lte)
-                .sort((a, b) => (b.effectiveFrom as string).localeCompare(a.effectiveFrom as string))[0] ??
-                null,
-            ),
-        }),
-      }),
+      codigosDeSistema: async () => SEED_TAXES.map((t) => t.code),
+      insertarSemillas: async () => undefined,
+      buscarVigente: async (_code: string, hasta: string) =>
+        versiones
+          .filter((v) => (v.effectiveFrom as string) <= hasta)
+          .sort((a, b) => (b.effectiveFrom as string).localeCompare(a.effectiveFrom as string))[0] ?? null,
     };
     return new TaxService(taxes as never);
   }

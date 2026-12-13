@@ -1,14 +1,14 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import type { MetadatosImpuesto, TarifaImpuesto } from '../domain/tax-rate';
 import {
-  TaxRate,
-  TaxRateDocument,
-} from '../infrastructure/schemas/tax-rate.schema';
+  TARIFA_IMPUESTO_REPOSITORY,
+  type TarifaImpuestoRepository,
+} from '../domain/repositories/tarifa-impuesto.repository';
 import {
   INC_BOLSAS_CODE,
   SEED_TAXES,
@@ -56,8 +56,8 @@ export interface TaxComputation {
 @Injectable()
 export class TaxService {
   constructor(
-    @InjectModel(TaxRate.name)
-    private readonly taxes: Model<TaxRateDocument>,
+    @Inject(TARIFA_IMPUESTO_REPOSITORY)
+    private readonly taxes: TarifaImpuestoRepository,
   ) {}
 
   /**
@@ -79,39 +79,29 @@ export class TaxService {
    * duplicado se ignora.
    */
   private async seed(): Promise<void> {
-    const have = new Set<string>(
-      await this.taxes.distinct('code', { system: true }).exec(),
-    );
+    const have = new Set<string>(await this.taxes.codigosDeSistema());
     const missing = SEED_TAXES.filter((t) => !have.has(t.code));
     if (missing.length === 0) return;
-    try {
-      await this.taxes.insertMany(
-        missing.map((t) => ({
-          code: t.code,
-          name: t.name,
-          kind: t.kind,
-          rate: t.rate,
-          basis: t.basis ?? 'porcentaje',
-          note: t.note,
-          effectiveFrom: '2026-01-01',
-          active: t.active ?? true,
-          system: true,
-        })),
-        { ordered: false },
-      );
-    } catch (err) {
-      if ((err as { code?: number }).code !== 11000) throw err;
-    }
+    await this.taxes.insertarSemillas(
+      missing.map((t) => ({
+        code: t.code,
+        name: t.name,
+        kind: t.kind,
+        rate: t.rate,
+        basis: t.basis ?? 'porcentaje',
+        note: t.note,
+        effectiveFrom: '2026-01-01',
+        active: t.active ?? true,
+        system: true,
+      })),
+    );
   }
 
   async list(): Promise<TaxView[]> {
     await this.seed();
-    const docs = await this.taxes
-      .find()
-      .sort({ code: 1, effectiveFrom: -1 })
-      .exec();
+    const docs = await this.taxes.listar();
     const today = this.today();
-    const byCode = new Map<string, TaxRateDocument[]>();
+    const byCode = new Map<string, TarifaImpuesto[]>();
     for (const d of docs) {
       const arr = byCode.get(d.code) ?? [];
       arr.push(d);
@@ -144,13 +134,10 @@ export class TaxService {
   }
 
   /** Resuelve la tarifa vigente de un impuesto a una fecha. */
-  async resolveRate(code: string, date?: string): Promise<TaxRateDocument> {
+  async resolveRate(code: string, date?: string): Promise<TarifaImpuesto> {
     await this.seed();
     const at = date ?? this.today();
-    const version = await this.taxes
-      .findOne({ code: code.toUpperCase(), effectiveFrom: { $lte: at } })
-      .sort({ effectiveFrom: -1 })
-      .exec();
+    const version = await this.taxes.buscarVigente(code.toUpperCase(), at);
     if (!version) {
       throw new NotFoundException(
         `No hay impuesto '${code}' vigente al ${at}`,
@@ -216,9 +203,8 @@ export class TaxService {
   async create(dto: CreateTaxDto, userEmail?: string): Promise<TaxView> {
     await this.seed();
     const code = dto.code.toUpperCase();
-    const exists = await this.taxes.exists({ code }).exec();
-    if (exists) throw new BadRequestException(`El código '${code}' ya existe`);
-    await this.taxes.create({
+    if (await this.taxes.existeCodigo(code)) throw new BadRequestException(`El código '${code}' ya existe`);
+    await this.taxes.crear({
       code,
       name: dto.name,
       kind: dto.kind,
@@ -239,20 +225,14 @@ export class TaxService {
   ): Promise<TaxView> {
     await this.seed();
     const upper = code.toUpperCase();
-    const head = await this.taxes
-      .findOne({ code: upper })
-      .sort({ effectiveFrom: -1 })
-      .exec();
+    const head = await this.taxes.ultimaVersion(upper);
     if (!head) throw new NotFoundException(`No existe el impuesto '${code}'`);
-    const clash = await this.taxes
-      .exists({ code: upper, effectiveFrom: dto.effectiveFrom })
-      .exec();
-    if (clash) {
+    if (await this.taxes.existeVigencia(upper, dto.effectiveFrom)) {
       throw new BadRequestException(
         `Ya hay una vigencia de '${upper}' que arranca el ${dto.effectiveFrom}`,
       );
     }
-    await this.taxes.create({
+    await this.taxes.crear({
       code: upper,
       name: head.name,
       kind: head.kind,
@@ -270,12 +250,11 @@ export class TaxService {
   /** Actualiza metadatos (nombre/activo) de todas las vigencias de un código. */
   async update(code: string, dto: UpdateTaxDto): Promise<TaxView> {
     const upper = code.toUpperCase();
-    const set: Record<string, unknown> = {};
+    const set: MetadatosImpuesto = {};
     if (dto.name !== undefined) set.name = dto.name;
     if (dto.active !== undefined) set.active = dto.active;
     if (Object.keys(set).length === 0) return this.getOne(upper);
-    const res = await this.taxes.updateMany({ code: upper }, { $set: set }).exec();
-    if (res.matchedCount === 0) {
+    if ((await this.taxes.actualizarMetadatos(upper, set)) === 0) {
       throw new NotFoundException(`No existe el impuesto '${code}'`);
     }
     return this.getOne(upper);
