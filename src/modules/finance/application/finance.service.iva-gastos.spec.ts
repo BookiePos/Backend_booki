@@ -64,21 +64,22 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
         return Promise.resolve({});
       }),
     } as never, { registrar: vi.fn() } as never);
-    // Lo justo de `find` para la consulta del IVA de compras sobre el libro.
+    // Lo justo del libro para la consulta del IVA de compras.
     const entries = {
-      find: vi.fn((f: any) =>
-        q(
-          libro.filter(
-            (e) =>
-              e.date >= f.date.$gte &&
-              e.date <= f.date.$lte &&
-              f.sourceType.$in.includes(e.sourceType) &&
-              e.lines.some((l) => l.accountCode === f['lines.accountCode']),
-          ),
-        ),
+      renglonesDeOrigenes: vi.fn(
+        async (rango: { from: string; to: string }, origenes: readonly string[], cuenta: string) =>
+          libro
+            .filter(
+              (e) =>
+                e.date >= rango.from &&
+                e.date <= rango.to &&
+                origenes.includes(e.sourceType) &&
+                e.lines.some((l) => l.accountCode === cuenta),
+            )
+            .flatMap((e) => e.lines),
       ),
     };
-    const ledger = new LedgerService({} as never, entries as never, { findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve({ seq: 1 }) })) } as never);
+    const ledger = new LedgerService({} as never, entries as never);
 
     const gastos: any[] = [];
     const expenses = {

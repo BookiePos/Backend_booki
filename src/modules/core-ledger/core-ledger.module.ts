@@ -22,6 +22,12 @@ import { LedgerPostingService } from './application/ledger-posting.service';
 import { LedgerConciliacionService } from './application/ledger-conciliacion.service';
 import { CierreAnualService } from './application/cierre-anual.service';
 import { LedgerController } from './infrastructure/ledger.controller';
+import { ASIENTO_REPOSITORY } from './domain/repositories/asiento.repository';
+import { CUENTA_CONTABLE_REPOSITORY } from './domain/repositories/cuenta-contable.repository';
+import { PENDIENTE_CONCILIACION_REPOSITORY } from './domain/repositories/pendiente-conciliacion.repository';
+import { AsientoMongoRepository } from './infrastructure/mongo/asiento.mongo-repository';
+import { CuentaContableMongoRepository } from './infrastructure/mongo/cuenta-contable.mongo-repository';
+import { PendienteConciliacionMongoRepository } from './infrastructure/mongo/pendiente-conciliacion.mongo-repository';
 
 @Module({
   imports: [
@@ -39,6 +45,12 @@ import { LedgerController } from './infrastructure/ledger.controller';
     LedgerPostingService,
     LedgerConciliacionService,
     CierreAnualService,
+    { provide: ASIENTO_REPOSITORY, useClass: AsientoMongoRepository },
+    { provide: CUENTA_CONTABLE_REPOSITORY, useClass: CuentaContableMongoRepository },
+    {
+      provide: PENDIENTE_CONCILIACION_REPOSITORY,
+      useClass: PendienteConciliacionMongoRepository,
+    },
   ],
   exports: [LedgerService, LedgerPostingService, LedgerConciliacionService],
 })

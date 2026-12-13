@@ -18,6 +18,9 @@ import {
   LedgerPendiente,
   LedgerPendienteSchema,
 } from '../modules/core-ledger/infrastructure/schemas/ledger-pendiente.schema';
+import { AsientoMongoRepository } from '../modules/core-ledger/infrastructure/mongo/asiento.mongo-repository';
+import { CuentaContableMongoRepository } from '../modules/core-ledger/infrastructure/mongo/cuenta-contable.mongo-repository';
+import { PendienteConciliacionMongoRepository } from '../modules/core-ledger/infrastructure/mongo/pendiente-conciliacion.mongo-repository';
 import { Counter, CounterSchema } from '../modules/sales/infrastructure/schemas/counter.schema';
 
 /**
@@ -67,11 +70,12 @@ export async function levantarEntorno(): Promise<Entorno> {
   };
 
   const ledger = new LedgerService(
-    proxy(LedgerAccount.name),
-    proxy(JournalEntry.name),
-    proxy(Counter.name),
+    new CuentaContableMongoRepository(proxy(LedgerAccount.name)),
+    new AsientoMongoRepository(proxy(JournalEntry.name), proxy(Counter.name)),
   );
-  const conciliacion = new LedgerConciliacionService(proxy(LedgerPendiente.name));
+  const conciliacion = new LedgerConciliacionService(
+    new PendienteConciliacionMongoRepository(proxy(LedgerPendiente.name)),
+  );
   const posting = new LedgerPostingService(ledger, conciliacion);
 
   const enEmpresa = <T>(businessId: string, fn: () => Promise<T>): Promise<T> =>

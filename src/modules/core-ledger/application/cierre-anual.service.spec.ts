@@ -44,7 +44,7 @@ describe('CierreAnualService', () => {
           : [],
       ),
       post: vi.fn(async (input: any) => {
-        const doc = { _id: `id-${input.sourceType}`, number: `AS-${input.sourceType}`, ...input };
+        const doc = { id: `id-${input.sourceType}`, _id: `id-${input.sourceType}`, number: `AS-${input.sourceType}`, ...input };
         vivos.set(`${input.sourceType}|${input.sourceId}`, doc);
         return doc;
       }),
@@ -94,7 +94,7 @@ describe('CierreAnualService', () => {
 
   it('reintento: si el cierre quedó sin traslado, lo completa', async () => {
     vivos.set(`${ORIGEN_CIERRE}|2025`, {
-      _id: 'c1',
+      id: 'c1', _id: 'c1',
       lines: [{ accountCode: ACC.RESULTADO_EJERCICIO, debit: 0, credit: 600, sedeId: S1 }],
     });
     const r = await service.cerrar('2025', 'd@x.co');
@@ -120,8 +120,8 @@ describe('CierreAnualService', () => {
   });
 
   it('no reabre si el año siguiente está cerrado, ni un año abierto', async () => {
-    vivos.set(`${ORIGEN_CIERRE}|2024`, { _id: 'c24', date: '2024-12-31', lines: [] });
-    vivos.set(`${ORIGEN_CIERRE}|2025`, { _id: 'c25', date: '2025-12-31', lines: [] });
+    vivos.set(`${ORIGEN_CIERRE}|2024`, { id: 'c24', _id: 'c24', date: '2024-12-31', lines: [] });
+    vivos.set(`${ORIGEN_CIERRE}|2025`, { id: 'c25', _id: 'c25', date: '2025-12-31', lines: [] });
     await expect(service.reabrir('2024', 'd@x.co')).rejects.toThrow(/reábrelo primero/);
     await expect(service.reabrir('2023', 'd@x.co')).rejects.toThrow(/no está cerrado/);
     expect(ledger.reverse).not.toHaveBeenCalled();

@@ -161,11 +161,11 @@ export class CierreAnualService {
     // así la reversa no cae en el año en curso ni lo ensucia.
     const traslado = await this.ledger.findBySource(ORIGEN_TRASLADO, String(anio));
     if (traslado) {
-      await this.ledger.reverse(traslado._id.toString(), email, traslado.date, {
+      await this.ledger.reverse(traslado.id, email, traslado.date, {
         reabriendoCierre: true,
       });
     }
-    await this.ledger.reverse(cierre._id.toString(), email, cierre.date, {
+    await this.ledger.reverse(cierre.id, email, cierre.date, {
       reabriendoCierre: true,
     });
     return { anio, reabierto: true };

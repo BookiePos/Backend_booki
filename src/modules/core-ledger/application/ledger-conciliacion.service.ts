@@ -1,14 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import {
-  LedgerPendiente,
-  LedgerPendienteDocument,
-} from '../infrastructure/schemas/ledger-pendiente.schema';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { PendienteConciliacion } from '../domain/asiento';
 import type {
   FalloDelLibro,
   OperacionConciliacion,
 } from '../domain/conciliacion';
+import {
+  PENDIENTE_CONCILIACION_REPOSITORY,
+  type PendienteConciliacionRepository,
+} from '../domain/repositories/pendiente-conciliacion.repository';
 
 /**
  * Pendientes de conciliación del libro (checklist 1.13): los asientos que el
@@ -21,8 +20,8 @@ export class LedgerConciliacionService {
   private readonly logger = new Logger('LedgerConciliacion');
 
   constructor(
-    @InjectModel(LedgerPendiente.name)
-    private readonly pendientes: Model<LedgerPendienteDocument>,
+    @Inject(PENDIENTE_CONCILIACION_REPOSITORY)
+    private readonly pendientes: PendienteConciliacionRepository,
   ) {}
 
   /**
@@ -32,21 +31,7 @@ export class LedgerConciliacionService {
    */
   async registrar(fallo: FalloDelLibro): Promise<void> {
     try {
-      await this.pendientes
-        .findOneAndUpdate(
-          {
-            sourceType: fallo.sourceType,
-            sourceId: fallo.sourceId,
-            operacion: fallo.operacion,
-            resuelto: false,
-          },
-          {
-            $set: { error: fallo.error.slice(0, 500), ultimoFallo: new Date() },
-            $inc: { intentos: 1 },
-          },
-          { upsert: true, setDefaultsOnInsert: false },
-        )
-        .exec();
+      await this.pendientes.anotarFallo(fallo, new Date());
     } catch (err) {
       this.logger.error(
         `CONCILIAR: tampoco se pudo anotar el pendiente ${fallo.operacion} ${fallo.sourceType} ${fallo.sourceId}: ${(err as Error).message}`,
@@ -55,30 +40,22 @@ export class LedgerConciliacionService {
   }
 
   async contarAbiertos(): Promise<number> {
-    return this.pendientes.countDocuments({ resuelto: false }).exec();
+    return this.pendientes.contarAbiertos();
   }
 
-  async listarAbiertos(limit = 100): Promise<LedgerPendienteDocument[]> {
-    return this.pendientes
-      .find({ resuelto: false })
-      .sort({ ultimoFallo: -1 })
-      .limit(Math.min(Math.max(limit, 1), 500))
-      .exec();
+  async listarAbiertos(limit = 100): Promise<PendienteConciliacion[]> {
+    return this.pendientes.listarAbiertos(Math.min(Math.max(limit, 1), 500));
   }
 
   /**
    * Todos los pendientes abiertos, en páginas por `_id` (lo usa el script de
    * reconstrucción, que no puede quedarse con los primeros N).
    */
-  async todosLosAbiertos(pagina = 500): Promise<LedgerPendienteDocument[]> {
-    const todos: LedgerPendienteDocument[] = [];
+  async todosLosAbiertos(pagina = 500): Promise<PendienteConciliacion[]> {
+    const todos: PendienteConciliacion[] = [];
     for (;;) {
-      const ultimo = todos[todos.length - 1]?._id;
-      const lote = await this.pendientes
-        .find(ultimo ? { resuelto: false, _id: { $gt: ultimo } } : { resuelto: false })
-        .sort({ _id: 1 })
-        .limit(pagina)
-        .exec();
+      const ultimo = todos[todos.length - 1]?.id ?? null;
+      const lote = await this.pendientes.paginaDeAbiertos(ultimo, pagina);
       todos.push(...lote);
       if (lote.length < pagina) return todos;
     }
@@ -90,11 +67,6 @@ export class LedgerConciliacionService {
     sourceId: string,
     operacion: OperacionConciliacion,
   ): Promise<void> {
-    await this.pendientes
-      .updateMany(
-        { sourceType, sourceId, operacion, resuelto: false },
-        { $set: { resuelto: true, resueltoEn: new Date() } },
-      )
-      .exec();
+    await this.pendientes.resolver(sourceType, sourceId, operacion, new Date());
   }
 }

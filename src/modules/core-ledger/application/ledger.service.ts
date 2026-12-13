@@ -1,19 +1,24 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
 import {
-  LedgerAccount,
-  LedgerAccountDocument,
-} from '../infrastructure/schemas/ledger-account.schema';
+  AsientoYaReversadoError,
+  OrigenVivoDuplicadoError,
+  type AsientoData,
+  type CuentaContable,
+} from '../domain/asiento';
 import {
-  JournalEntry,
-  JournalEntryDocument,
-} from '../infrastructure/schemas/journal-entry.schema';
+  ASIENTO_REPOSITORY,
+  type AsientoRepository,
+} from '../domain/repositories/asiento.repository';
+import {
+  CUENTA_CONTABLE_REPOSITORY,
+  type CuentaContableRepository,
+} from '../domain/repositories/cuenta-contable.repository';
 import {
   ACCOUNT_TYPE_LABELS,
   AccountType,
@@ -24,29 +29,14 @@ import {
   cuentaVigente,
 } from '../domain/ledger.constants';
 import { cop, sumBy } from '../../finance/domain/money.util';
-import {
-  INDICE_ORIGEN_VIVO,
-  INDICE_UNA_REVERSA,
-  esDuplicadoEn,
-  esOrigenReservado,
-} from '../domain/journal-entry.indices';
+import { esOrigenReservado } from '../domain/journal-entry.indices';
 import { CreateAccountDto, CreateJournalEntryDto } from './dto/ledger.dto';
-import {
-  Counter,
-  CounterDocument,
-} from '../../sales/infrastructure/schemas/counter.schema';
 import { fechaColombia, fechaDeReversa } from '../domain/fecha-contable';
 import {
   ORIGEN_CIERRE,
   ORIGENES_CIERRE,
   SaldoResultado,
 } from '../domain/cierre-anual';
-
-/** Clave del consecutivo de asientos en `counters` (uno por empresa). */
-const CONTADOR_ASIENTOS = 'ledger:asiento';
-/** Choques seguidos sobre `number` antes de rendirse. */
-const INTENTOS_NUMERO = 5;
-const INDICE_NUMERO = { keys: { number: 1 }, options: { name: 'number_1' } };
 
 /** Renglón normalizado para postear un asiento (uso programático). */
 export interface PostLine {
@@ -89,12 +79,10 @@ export interface TrialBalanceRow {
 @Injectable()
 export class LedgerService {
   constructor(
-    @InjectModel(LedgerAccount.name)
-    private readonly accounts: Model<LedgerAccountDocument>,
-    @InjectModel(JournalEntry.name)
-    private readonly entries: Model<JournalEntryDocument>,
-    @InjectModel(Counter.name)
-    private readonly counters: Model<CounterDocument>,
+    @Inject(CUENTA_CONTABLE_REPOSITORY)
+    private readonly accounts: CuentaContableRepository,
+    @Inject(ASIENTO_REPOSITORY)
+    private readonly entries: AsientoRepository,
   ) {}
 
   // ── Plan de cuentas ─────────────────────────────────────────────────────────
@@ -111,46 +99,21 @@ export class LedgerService {
    * tolera dos requests sembrando a la vez (el `code` es único).
    */
   private async seedAccounts(): Promise<void> {
-    const codes = SEED_ACCOUNTS.map((a) => a.code);
-    const found = await this.accounts
-      .find({ code: { $in: codes } })
-      .select('code')
-      .exec();
-    const have = new Set(found.map((a) => a.code));
-    const missing = SEED_ACCOUNTS.filter((a) => !have.has(a.code));
-    if (missing.length === 0) return;
-    await this.accounts.bulkWrite(
-      missing.map((a) => ({
-        updateOne: {
-          filter: { code: a.code },
-          update: {
-            $setOnInsert: {
-              code: a.code,
-              name: a.name,
-              type: a.type,
-              system: true,
-              active: true,
-            },
-          },
-          upsert: true,
-        },
-      })),
-      { ordered: false },
-    );
+    await this.accounts.asegurarPlanBase(SEED_ACCOUNTS);
   }
 
-  async listAccounts(): Promise<LedgerAccountDocument[]> {
+  async listAccounts(): Promise<CuentaContable[]> {
     await this.seedAccounts();
-    return this.accounts.find().sort({ code: 1 }).exec();
+    return this.accounts.listar();
   }
 
-  async createAccount(dto: CreateAccountDto): Promise<LedgerAccountDocument> {
+  async createAccount(dto: CreateAccountDto): Promise<CuentaContable> {
     await this.seedAccounts();
-    const exists = await this.accounts.exists({ code: dto.code }).exec();
+    const exists = await this.accounts.existe(dto.code);
     if (exists) {
       throw new BadRequestException(`La cuenta ${dto.code} ya existe`);
     }
-    return this.accounts.create({
+    return this.accounts.crear({
       code: dto.code,
       name: dto.name,
       type: dto.type,
@@ -162,75 +125,6 @@ export class LedgerService {
   // ── Asientos ────────────────────────────────────────────────────────────────
 
   /**
-   * Siguiente consecutivo AS-n, de un contador atómico por empresa ($inc). El
-   * conteo de documentos que se usaba antes daba el mismo número a dos posteos
-   * simultáneos. La primera vez el contador arranca en el mayor consecutivo
-   * existente, así no repite números de asientos anteriores.
-   */
-  private async nextNumber(): Promise<string> {
-    const siguiente = () =>
-      this.counters
-        .findOneAndUpdate(
-          { _id: CONTADOR_ASIENTOS },
-          { $inc: { seq: 1 } },
-          { new: true },
-        )
-        .exec();
-    let c = await siguiente();
-    if (!c) {
-      try {
-        await this.counters.create({
-          _id: CONTADOR_ASIENTOS,
-          seq: await this.mayorConsecutivo(),
-        });
-      } catch (err) {
-        // Otro posteo lo inicializó a la vez: sirve el suyo.
-        if ((err as { code?: number }).code !== 11000) throw err;
-      }
-      c = await siguiente();
-    }
-    if (!c) throw new Error('No se pudo reservar el consecutivo del asiento');
-    return `AS-${String(c.seq).padStart(6, '0')}`;
-  }
-
-  /** Mayor n de los AS-n existentes (0 si no hay). Solo al estrenar el contador. */
-  private async mayorConsecutivo(): Promise<number> {
-    const [r] = await this.entries
-      .aggregate<{ max: number }>([
-        { $match: { number: { $regex: '^AS-[0-9]+$' } } },
-        {
-          $group: {
-            _id: null,
-            max: { $max: { $toInt: { $substrCP: ['$number', 3, 20] } } },
-          },
-        },
-      ])
-      .exec();
-    return r?.max ?? 0;
-  }
-
-  /**
-   * Crea el asiento con un consecutivo nuevo. Si el número ya está tomado
-   * (un asiento creado antes de que existiera el contador, o el contador
-   * quedó atrás), pide el siguiente: el índice único de `number` es quien
-   * avisa.
-   */
-  private async crearConNumero(
-    doc: Omit<JournalEntry, 'number'>,
-  ): Promise<JournalEntryDocument> {
-    for (let intento = 1; ; intento++) {
-      const number = await this.nextNumber();
-      try {
-        return await this.entries.create({ ...doc, number });
-      } catch (err) {
-        if (!esDuplicadoEn(err, INDICE_NUMERO) || intento >= INTENTOS_NUMERO) {
-          throw err;
-        }
-      }
-    }
-  }
-
-  /**
    * Postea un asiento validando balance y existencia de cuentas. Es el único
    * punto de entrada para escribir en el ledger (desde la API o desde otros
    * módulos). No edita jamás un asiento existente.
@@ -240,21 +134,21 @@ export class LedgerService {
    * posteos simultáneos del mismo origen los separa el índice (no una búsqueda
    * previa); y cada uno saca su propio consecutivo del contador atómico.
    */
-  post(input: PostEntryInput): Promise<JournalEntryDocument> {
+  post(input: PostEntryInput): Promise<AsientoData> {
     return this.escribir(input, 'idempotente');
   }
 
   private async escribir(
     input: PostEntryInput,
     siDuplicado: 'idempotente' | 'conflicto',
-  ): Promise<JournalEntryDocument> {
+  ): Promise<AsientoData> {
     await this.seedAccounts();
     if (!input.lines || input.lines.length < 2) {
       throw new BadRequestException('Un asiento requiere al menos 2 renglones');
     }
 
     const codes = [...new Set(input.lines.map((l) => l.accountCode))];
-    const found = await this.accounts.find({ code: { $in: codes } }).exec();
+    const found = await this.accounts.buscarPorCodigos(codes);
     const byCode = new Map(found.map((a) => [a.code, a]));
     const missing = codes.filter((c) => !byCode.has(c));
     if (missing.length > 0) {
@@ -284,7 +178,7 @@ export class LedgerService {
         accountName: account.name,
         debit,
         credit,
-        sedeId: l.sedeId ? new Types.ObjectId(l.sedeId) : undefined,
+        sedeId: l.sedeId || undefined,
         memo: l.memo,
       };
     });
@@ -296,7 +190,7 @@ export class LedgerService {
     }
 
     try {
-      return await this.crearConNumero({
+      return await this.entries.registrar({
         date: input.date,
         sourceType: input.sourceType,
         sourceId: input.sourceId,
@@ -307,7 +201,7 @@ export class LedgerService {
         createdByEmail: input.createdByEmail,
       });
     } catch (err) {
-      if (!input.sourceId || !esDuplicadoEn(err, INDICE_ORIGEN_VIVO)) throw err;
+      if (!input.sourceId || !(err instanceof OrigenVivoDuplicadoError)) throw err;
       if (siDuplicado === 'conflicto') {
         throw new ConflictException(
           `Ya hay un asiento vigente con el origen ${input.sourceType} ${input.sourceId}. Revérsalo o usa otra referencia.`,
@@ -325,7 +219,7 @@ export class LedgerService {
   async postFromDto(
     dto: CreateJournalEntryDto,
     userEmail?: string,
-  ): Promise<JournalEntryDocument> {
+  ): Promise<AsientoData> {
     const sourceType = dto.sourceType ?? 'manual';
     if (esOrigenReservado(sourceType)) {
       throw new BadRequestException(
@@ -357,36 +251,13 @@ export class LedgerService {
      * Lista vacía (o sin ids válidos) devuelve [] sin consultar.
      */
     sedeIds?: readonly string[];
-  }): Promise<JournalEntryDocument[]> {
-    const filter: Record<string, unknown> = {};
-    if (query.sedeIds) {
-      const ids = query.sedeIds
-        .filter((id) => Types.ObjectId.isValid(id))
-        .map((id) => new Types.ObjectId(id));
-      if (ids.length === 0) return [];
-      // `$nin` también casa con renglones sin sedeId: esos (nivel empresa)
-      // quedan fuera, igual que un renglón de otra sede.
-      filter['lines.0'] = { $exists: true };
-      filter.lines = { $not: { $elemMatch: { sedeId: { $nin: ids } } } };
-    }
-    if (query.from || query.to) {
-      const range: Record<string, string> = {};
-      if (query.from) range.$gte = query.from;
-      if (query.to) range.$lte = query.to;
-      filter.date = range;
-    }
-    if (query.sourceType) filter.sourceType = query.sourceType;
-    if (query.accountCode) filter['lines.accountCode'] = query.accountCode;
+  }): Promise<AsientoData[]> {
     const limit = Math.min(Math.max(query.limit ?? 200, 1), 1000);
-    return this.entries
-      .find(filter)
-      .sort({ date: -1, createdAt: -1 })
-      .limit(limit)
-      .exec();
+    return this.entries.listar({ ...query, limit });
   }
 
-  async getEntry(id: string): Promise<JournalEntryDocument> {
-    const entry = await this.entries.findById(id).exec();
+  async getEntry(id: string): Promise<AsientoData> {
+    const entry = await this.entries.buscarPorId(id);
     if (!entry) throw new NotFoundException('Asiento no encontrado');
     return entry;
   }
@@ -400,21 +271,17 @@ export class LedgerService {
     range: { from: string; to: string },
     sedeIds: string[] | null,
   ): Promise<number> {
-    const docs = await this.entries
-      .find({
-        date: { $gte: range.from, $lte: range.to },
-        sourceType: { $in: ['purchase_receipt', 'reversal:purchase_receipt'] },
-        'lines.accountCode': ACC.IVA_POR_PAGAR,
-      })
-      .select('lines')
-      .exec();
+    const todos = await this.entries.renglonesDeOrigenes(
+      range,
+      ['purchase_receipt', 'reversal:purchase_receipt'],
+      ACC.IVA_POR_PAGAR,
+    );
     const sedes = sedeIds ? new Set(sedeIds) : null;
-    const lines = docs
-      .flatMap((e) => e.lines)
+    const lines = todos
       .filter(
         (l) =>
           l.accountCode === ACC.IVA_POR_PAGAR &&
-          (!sedes || (l.sedeId != null && sedes.has(l.sedeId.toString()))),
+          (!sedes || (l.sedeId != null && sedes.has(l.sedeId))),
       );
     return sumBy(lines, (l) => (l.debit || 0) - (l.credit || 0));
   }
@@ -427,10 +294,8 @@ export class LedgerService {
   async findBySource(
     sourceType: string,
     sourceId: string,
-  ): Promise<JournalEntryDocument | null> {
-    return this.entries
-      .findOne({ sourceType, sourceId, reversalOf: null, reversedBy: null })
-      .exec();
+  ): Promise<AsientoData | null> {
+    return this.entries.buscarVivoPorOrigen(sourceType, sourceId);
   }
 
   /** Reversa el asiento de un evento de negocio (p.ej. al anular una venta). */
@@ -438,11 +303,11 @@ export class LedgerService {
     sourceType: string,
     sourceId: string,
     userEmail?: string,
-  ): Promise<JournalEntryDocument | null> {
+  ): Promise<AsientoData | null> {
     const entry = await this.findBySource(sourceType, sourceId);
     if (!entry || entry.reversedBy) return null;
     try {
-      return await this.reverse(entry._id.toString(), userEmail);
+      return await this.reverse(entry.id, userEmail);
     } catch (err) {
       // Ya tiene su contra-asiento (otra reversa ganó la carrera, o una
       // anterior lo creó y no alcanzó a marcar el original: `reverse` ya
@@ -466,7 +331,7 @@ export class LedgerService {
     userEmail?: string,
     fechaPedida?: string,
     opciones: { reabriendoCierre?: boolean } = {},
-  ): Promise<JournalEntryDocument> {
+  ): Promise<AsientoData> {
     const original = await this.getEntry(id);
     if (original.reversalOf) {
       throw new BadRequestException('No se reversa un contra-asiento');
@@ -486,8 +351,8 @@ export class LedgerService {
     const fecha = fechaDeReversa(original.date, fechaColombia(), fechaPedida);
     if ('error' in fecha) throw new BadRequestException(fecha.error);
     if (!esCierre) await this.assertAnioAbierto(fecha.fecha);
-    const contra = await this
-      .crearConNumero({
+    try {
+      return await this.entries.reversar(original.id, {
         date: fecha.fecha,
         sourceType: `reversal:${original.sourceType}`,
         sourceId: original.sourceId,
@@ -516,34 +381,13 @@ export class LedgerService {
         }),
         totalDebit: original.totalCredit,
         totalCredit: original.totalDebit,
-        reversalOf: original._id,
-        reversedBy: null,
         createdByEmail: userEmail,
-      })
-      .catch(async (err: unknown) => {
-        if (!esDuplicadoEn(err, INDICE_UNA_REVERSA)) throw err;
-        // El índice `una_reversa_por_asiento` rechazó un segundo
-        // contra-asiento: ya existe uno. Si el original quedó sin marcar (la
-        // reversa anterior falló entre crear y guardar), se repara el puntero
-        // para que deje de contar como vivo. Si la reparación falla, ese error
-        // sube.
-        const existente = await this.entries
-          .findOne({ reversalOf: original._id })
-          .exec();
-        if (existente) {
-          await this.entries
-            .updateOne(
-              { _id: original._id, reversedBy: null },
-              { $set: { reversedBy: existente._id } },
-            )
-            .exec();
-        }
-        throw new AsientoYaReversadoException();
       });
-    // Único puntero mutable permitido: marcar el original como reversado.
-    original.reversedBy = contra._id;
-    await original.save();
-    return contra;
+    } catch (err) {
+      // El repositorio ya reparó, si hacía falta, el puntero del original.
+      if (err instanceof AsientoYaReversadoError) throw new AsientoYaReversadoException();
+      throw err;
+    }
   }
 
   // ── Cierre anual (R4, revisión contable 1.16) ───────────────────────────────
@@ -574,35 +418,19 @@ export class LedgerService {
    */
   async saldosDeResultado(hasta: string): Promise<SaldoResultado[]> {
     await this.seedAccounts();
-    const grouped = (await this.entries
-      .aggregate([
-        { $match: { date: { $lte: hasta } } },
-        { $unwind: '$lines' },
-        {
-          $group: {
-            _id: { code: '$lines.accountCode', sede: '$lines.sedeId' },
-            debit: { $sum: '$lines.debit' },
-            credit: { $sum: '$lines.credit' },
-          },
-        },
-      ])
-      .exec()) as {
-      _id: { code: string; sede?: Types.ObjectId | null };
-      debit: number;
-      credit: number;
-    }[];
+    const grouped = await this.entries.totalesPorCuentaYSede(hasta);
     const tipos = new Map(
       (await this.listAccounts()).map((a) => [a.code, a.type]),
     );
     const out: SaldoResultado[] = [];
     for (const g of grouped) {
-      const type = tipos.get(g._id.code);
+      const type = tipos.get(g.code);
       if (type !== 'income' && type !== 'expense') continue;
       if (g.debit === g.credit) continue;
       out.push({
-        code: g._id.code,
+        code: g.code,
         type,
-        sedeId: g._id.sede ? g._id.sede.toString() : null,
+        sedeId: g.sedeId,
         debit: g.debit,
         credit: g.credit,
       });
@@ -612,13 +440,7 @@ export class LedgerService {
 
   /** Años (YYYY) con algún asiento, de menor a mayor. */
   async aniosConMovimiento(): Promise<number[]> {
-    const rows = (await this.entries
-      .aggregate([
-        { $group: { _id: { $substrBytes: ['$date', 0, 4] } } },
-        { $sort: { _id: 1 } },
-      ])
-      .exec()) as { _id: string }[];
-    return rows.map((r) => Number(r._id)).filter((n) => Number.isInteger(n));
+    return this.entries.aniosConMovimiento();
   }
 
   // ── Reportes base ────────────────────────────────────────────────────────────
@@ -639,40 +461,9 @@ export class LedgerService {
     balanced: boolean;
   }> {
     await this.seedAccounts();
-    const match: Record<string, unknown> = {};
-    if (query.from || query.to) {
-      const range: Record<string, string> = {};
-      if (query.from) range.$gte = query.from;
-      if (query.to) range.$lte = query.to;
-      match.date = range;
-    }
-    if (query.excluirOrigenes?.length) {
-      match.sourceType = { $nin: [...query.excluirOrigenes] };
-    }
-    const pipeline: PipelineStage[] = [
-      { $match: match },
-      { $unwind: '$lines' },
-    ];
-    if (query.sedeId) {
-      pipeline.push({
-        $match: { 'lines.sedeId': new Types.ObjectId(query.sedeId) },
-      });
-    }
-    pipeline.push({
-      $group: {
-        _id: '$lines.accountCode',
-        debit: { $sum: '$lines.debit' },
-        credit: { $sum: '$lines.credit' },
-      },
-    });
-    const grouped = await this.entries.aggregate(pipeline).exec();
+    const grouped = await this.entries.totalesPorCuenta(query);
     const accounts = await this.listAccounts();
-    const byCode = new Map(
-      (grouped as { _id: string; debit: number; credit: number }[]).map((g) => [
-        g._id,
-        g,
-      ]),
-    );
+    const byCode = new Map(grouped.map((g) => [g.code, g]));
 
     let totalDebit = 0;
     let totalCredit = 0;
