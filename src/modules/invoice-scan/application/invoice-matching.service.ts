@@ -8,7 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { ProductsService } from '../../inventory/application/products.service';
 import { SuppliersService } from '../../suppliers/application/suppliers.service';
-import { ProductDocument } from '../../inventory/infrastructure/schemas/product.schema';
+import type { ProductoListado } from '../../inventory/domain/producto';
 import {
   SupplierItemAlias,
   SupplierItemAliasDocument,
@@ -136,11 +136,11 @@ export class InvoiceMatchingService {
 
   private proponer(
     lines: ExtractedLine[],
-    catalog: ProductDocument[],
+    catalog: ProductoListado[],
     aliasMap: Map<string, AliasAprendido>,
   ): LineMatch[] {
-    const bySku = new Map<string, ProductDocument>();
-    const byBarcode = new Map<string, ProductDocument[]>();
+    const bySku = new Map<string, ProductoListado>();
+    const byBarcode = new Map<string, ProductoListado[]>();
     for (const product of catalog) {
       bySku.set(product.sku.toUpperCase(), product);
       if (product.barcode) {
@@ -391,9 +391,9 @@ const NAME_MATCH_MARGIN = 0.1;
 
 /** Mejor candidato por nombre, o null si no hay uno claro. */
 function bestByName(
-  catalog: ProductDocument[],
+  catalog: ProductoListado[],
   description: string,
-): { product: ProductDocument; score: number } | null {
+): { product: ProductoListado; score: number } | null {
   const ranked = catalog
     .map((product) => ({
       product,

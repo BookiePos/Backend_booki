@@ -20,6 +20,7 @@ import {
   CounterDocument,
 } from '../../sales/infrastructure/schemas/counter.schema';
 import { ProductsService } from '../../inventory/application/products.service';
+import type { ProductoData } from '../../inventory/domain/producto';
 import { CatalogService } from '../../catalog/application/catalog.service';
 import {
   ConsumedLine,
@@ -227,7 +228,7 @@ export class ProductionService {
     }
     const lines = await this.validateBomLines(dto.lines, output);
 
-    const exists = await this.boms.exists({ productId: output._id }).exec();
+    const exists = await this.boms.exists({ productId: new Types.ObjectId(output.id) }).exec();
     if (exists) {
       throw new ConflictException(
         `${output.name} ya tiene una receta; edítala en vez de crear otra`,
@@ -235,7 +236,7 @@ export class ProductionService {
     }
 
     const created = await this.boms.create({
-      productId: output._id,
+      productId: new Types.ObjectId(output.id),
       name: dto.name.trim(),
       outputQty: dto.outputQty,
       lines,
@@ -286,13 +287,13 @@ export class ProductionService {
    */
   private async validateBomLines(
     lines: { productId: string; qty: number; note?: string }[],
-    output: ProductDocument,
+    output: ProductoData,
   ): Promise<{ productId: Types.ObjectId; qty: number; note?: string }[]> {
     const seen = new Set<string>();
     const result: { productId: Types.ObjectId; qty: number; note?: string }[] =
       [];
     for (const line of lines) {
-      if (line.productId === output._id.toString()) {
+      if (line.productId === output.id) {
         throw new BadRequestException(
           `${output.name} no puede ser insumo de su propia receta`,
         );
@@ -308,7 +309,7 @@ export class ProductionService {
         throw new BadRequestException(`El insumo ${input.name} está inactivo`);
       }
       result.push({
-        productId: input._id,
+        productId: new Types.ObjectId(input.id),
         qty: qtyRound(line.qty),
         note: line.note,
       });
@@ -384,7 +385,7 @@ export class ProductionService {
       status: dto.start ? 'in_progress' : 'draft',
       date: dto.date,
       bomId,
-      productId: output._id,
+      productId: new Types.ObjectId(output.id),
       productName: output.name,
       unit: output.unit,
       plannedQty: qtyRound(dto.plannedQty),
@@ -672,7 +673,7 @@ export class ProductionService {
    * del terminado explotada a prorrata de lo que se va a producir.
    */
   private async resolveLines(
-    output: ProductDocument,
+    output: ProductoData,
     plannedQty: number,
     explicit: ProductionLineDto[] | undefined,
     extraCost: number | undefined,
@@ -689,7 +690,7 @@ export class ProductionService {
       const seen = new Set<string>();
       const lines: BuiltLine[] = [];
       for (const line of raw) {
-        if (line.productId === output._id.toString()) {
+        if (line.productId === output.id) {
           throw new BadRequestException(
             `${output.name} no puede ser insumo de su propia orden`,
           );
@@ -711,7 +712,7 @@ export class ProductionService {
           );
         }
         lines.push({
-          productId: input._id,
+          productId: new Types.ObjectId(input.id),
           // Snapshot legible: la orden debe entenderse dentro de un año aunque
           // el producto haya cambiado de nombre o salido del catálogo.
           description: `${input.name} · ${input.sku}`,
@@ -733,7 +734,7 @@ export class ProductionService {
       };
     }
 
-    const bom = await this.bomForProduct(output._id.toString());
+    const bom = await this.bomForProduct(output.id);
     if (!bom) {
       throw new BadRequestException(
         `${output.name} no tiene receta registrada: créala o envía los insumos de esta orden a mano`,

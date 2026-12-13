@@ -970,7 +970,7 @@ export class SalesService {
     const components = componentLines.map((c, i) => {
       const soldLine = sold[i];
       const consumedLots = (soldLine?.portions ?? []).map((p) => ({
-        lotId: p.lot?._id,
+        lotId: p.lot ? new Types.ObjectId(p.lot.id) : undefined,
         qty: p.qty,
         unitCost: p.lot?.unitCost ?? 0,
       }));
@@ -979,7 +979,7 @@ export class SalesService {
         0,
       );
       return {
-        productId: soldLine?.product._id ?? new Types.ObjectId(c.productId),
+        productId: new Types.ObjectId(soldLine?.product.id ?? c.productId),
         sku: soldLine?.product.sku ?? '',
         name: soldLine?.product.name ?? '',
         unit: soldLine?.product.unit ?? 'und',

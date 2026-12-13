@@ -42,6 +42,8 @@ describe('StockService.wasteReport · qué se botó y cuánto costó', () => {
   let movimientos: any[];
   let filtroUsado: any;
   let service: StockService;
+  /** Fichas conocidas por id (las que el servicio resuelve para nombrar cada fila). */
+  const fichas = new Map<string, any>();
 
   function movimiento(opts: {
     productId: Types.ObjectId;
@@ -50,15 +52,17 @@ describe('StockService.wasteReport · qué se botó y cuánto costó', () => {
     unitCost: number;
     reason?: string;
   }) {
+    fichas.set(opts.productId.toString(), {
+      id: opts.productId.toString(),
+      _id: opts.productId.toString(),
+      sku: opts.name.slice(0, 3).toUpperCase(),
+      name: opts.name,
+      unit: 'und',
+    });
     return {
       type: 'waste',
-      productId: {
-        _id: opts.productId,
-        sku: opts.name.slice(0, 3).toUpperCase(),
-        name: opts.name,
-        unit: 'und',
-      },
-      sedeId: { _id: sedeId, code: 'S1', name: 'Sede 1' },
+      productId: opts.productId.toString(),
+      sedeId: sedeId.toString(),
       delta: opts.delta,
       unitCost: opts.unitCost,
       reason: opts.reason,
@@ -69,31 +73,24 @@ describe('StockService.wasteReport · qué se botó y cuánto costó', () => {
   function build(docs: any[]) {
     movimientos = docs;
     filtroUsado = undefined;
-    const movementModel = {
-      find: vi.fn((filtro: any) => {
+    const movimientosRepo = {
+      listarMermas: vi.fn(async (filtro: any) => {
         filtroUsado = filtro;
-        return {
-          sort: () => ({
-            limit: () => ({
-              populate: () => ({
-                populate: () => ({ exec: () => Promise.resolve(movimientos) }),
-              }),
-            }),
-          }),
-        };
+        return movimientos;
       }),
+    };
+    const productosRepo = {
+      buscarPorIds: vi.fn(async (ids: string[]) => ids.map((i) => fichas.get(i)).filter(Boolean)),
     };
 
     service = new StockService(
       {} as never,
       {} as never,
-      movementModel as never,
+      movimientosRepo as never,
       {} as never,
+      { withCategory: async (x: any[]) => x } as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      productosRepo as never,
     );
   }
 
@@ -188,22 +185,23 @@ describe('StockService.wasteReport · qué se botó y cuánto costó', () => {
     // sistema creía; contarlo como merma escondería el problema de verdad.
     build([]);
     await service.wasteReport({});
-    expect(filtroUsado.type).toBe('waste');
+    expect(filtroUsado.desde).toBeUndefined();
+    expect(filtroUsado.hasta).toBeUndefined();
   });
 
   it('el "hasta" es inclusivo: quien escribe 30 espera que el 30 entre', async () => {
     build([]);
     await service.wasteReport({ from: '2026-09-01', to: '2026-09-30' });
 
-    const rango = filtroUsado.createdAt;
-    expect(rango.$gte).toEqual(new Date('2026-09-01T00:00:00'));
-    expect(rango.$lte).toEqual(new Date('2026-09-30T23:59:59.999'));
+    expect(filtroUsado.desde).toEqual(new Date('2026-09-01T00:00:00'));
+    expect(filtroUsado.hasta).toEqual(new Date('2026-09-30T23:59:59.999'));
   });
 
   it('sin fechas no filtra por fecha: sale todo', async () => {
     build([]);
     await service.wasteReport({});
-    expect(filtroUsado.createdAt).toBeUndefined();
+    expect(filtroUsado.desde).toBeUndefined();
+    expect(filtroUsado.hasta).toBeUndefined();
   });
 
   it('una baja sin razón se agrupa como "otro" en vez de perderse', async () => {
@@ -218,7 +216,8 @@ describe('StockService.wasteReport · qué se botó y cuánto costó', () => {
     build([
       {
         type: 'waste',
-        productId: null,
+        productId: new Types.ObjectId().toString(),
+        sedeId: sedeId.toString(),
         delta: -5,
         unitCost: 1_000,
         reason: 'dano',

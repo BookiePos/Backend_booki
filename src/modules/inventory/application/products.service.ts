@@ -6,8 +6,6 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import { CatalogService } from '../../catalog/application/catalog.service';
 import {
@@ -22,13 +20,19 @@ import {
 import { StorageService } from '../../../shared/storage/storage.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import {
-  Product,
-  ProductDocument,
-} from '../infrastructure/schemas/product.schema';
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../domain/repositories/producto.repository';
 import {
-  ProductCategory,
-  ProductCategoryDocument,
-} from '../infrastructure/schemas/product-category.schema';
+  CATEGORIA_PRODUCTO_REPOSITORY,
+  type CategoriaProductoRepository,
+} from '../domain/repositories/categoria-producto.repository';
+import type {
+  CambiosProducto,
+  CategoriaProductoData,
+  ProductoData,
+  ProductoListado,
+} from '../domain/producto';
 import {
   PurchasePresentation,
   normalizePurchase,
@@ -45,6 +49,7 @@ import {
   ImportProductRow,
   ImportProductsResult,
 } from './dto/import-products.dto';
+import { esIdValido } from '../domain/id-valido';
 import { redondearA } from '../../finance/domain/money.util';
 import { contar } from '../../../shared/texto/contar';
 
@@ -69,10 +74,10 @@ function slugToken(value: string): string {
 @Injectable()
 export class ProductsService {
   constructor(
-    @InjectModel(Product.name)
-    private readonly productModel: Model<ProductDocument>,
-    @InjectModel(ProductCategory.name)
-    private readonly categoryModel: Model<ProductCategoryDocument>,
+    @Inject(PRODUCTO_REPOSITORY)
+    private readonly productos: ProductoRepository,
+    @Inject(CATEGORIA_PRODUCTO_REPOSITORY)
+    private readonly categorias: CategoriaProductoRepository,
     // forwardRef: catálogo e inventario se referencian mutuamente. Se usa para
     // reflejar en el POS (catálogo) los ítems con precio de venta.
     @Inject(forwardRef(() => CatalogService))
@@ -85,7 +90,7 @@ export class ProductsService {
    * aquí no debe tumbar la operación de inventario, así que se traga el error;
    * el ítem queda guardado aunque su vendible no se haya sincronizado.
    */
-  private async syncCatalog(product: ProductDocument): Promise<void> {
+  private async syncCatalog(product: ProductoData): Promise<void> {
     try {
       await this.catalog.syncFromInventory(product);
     } catch {
@@ -94,7 +99,7 @@ export class ProductsService {
   }
 
   /** Retira del POS el vendible automático de un ítem eliminado (best-effort). */
-  async syncCatalogRemoved(productId: Types.ObjectId | string): Promise<void> {
+  async syncCatalogRemoved(productId: string): Promise<void> {
     try {
       await this.catalog.removeForInventory(productId);
     } catch {
@@ -103,7 +108,7 @@ export class ProductsService {
   }
 
   /** Vuelve a reflejar el ítem en el POS (lo usa la fusión de productos). */
-  async syncCatalogFor(product: ProductDocument): Promise<void> {
+  async syncCatalogFor(product: ProductoData): Promise<void> {
     await this.syncCatalog(product);
   }
 
@@ -114,15 +119,9 @@ export class ProductsService {
   async similar(
     id: string,
     limit = 8,
-  ): Promise<{ product: ProductDocument; score: number }[]> {
+  ): Promise<{ product: ProductoData; score: number }[]> {
     const product = await this.getOrFail(id);
-    const others = await this.productModel
-      .find({
-        _id: { $ne: product._id },
-        active: true,
-        mergedInto: { $exists: false },
-      })
-      .exec();
+    const others = await this.productos.listarActivasNoFusionadas(product.id);
     const barcode = product.barcode?.trim();
     return others
       .map((other) => ({
@@ -152,26 +151,38 @@ export class ProductsService {
    * las fichas creadas antes de esta versión no tienen el campo: buscar por
    * `false` las dejaría fuera de su propia pantalla.
    */
-  list(
+  async list(
     includeInactive = false,
     isPackaging?: boolean,
-  ): Promise<ProductDocument[]> {
-    const filter: Record<string, unknown> = includeInactive
-      ? {}
-      : { active: true };
-    if (isPackaging === true) filter.isPackaging = true;
-    else if (isPackaging === false) filter.isPackaging = { $ne: true };
-    return this.productModel
-      .find(filter)
-      .populate({ path: 'categoryId', select: 'name', model: this.categoryModel })
-      .sort({ name: 1 })
-      .exec();
+  ): Promise<ProductoListado[]> {
+    const productos = await this.productos.listar({
+      incluirInactivos: includeInactive,
+      esEmpaque: isPackaging,
+    });
+    return this.withCategory(productos);
   }
 
-  async getOrFail(id: string): Promise<ProductDocument> {
-    const product = Types.ObjectId.isValid(id)
-      ? await this.productModel.findById(id).exec()
-      : null;
+  /**
+   * Resuelve la categoría de cada ficha aquí y no con un populate de la base:
+   * la respuesta sigue llevando `{ _id, name }` (o null si la categoría ya no
+   * existe), que es lo que lee la pantalla.
+   */
+  async withCategory(productos: ProductoData[]): Promise<ProductoListado[]> {
+    const ids = [...new Set(productos.map((p) => p.categoryId).filter((c): c is string => !!c))];
+    const porId = new Map((await this.categorias.buscarPorIds(ids)).map((c) => [c.id, c]));
+    return productos.map((p) => {
+      const { categoryId, ...resto } = p;
+      if (!categoryId) return resto;
+      const categoria = porId.get(categoryId);
+      return {
+        ...resto,
+        categoryId: categoria ? { _id: categoria.id, name: categoria.name } : null,
+      };
+    });
+  }
+
+  async getOrFail(id: string): Promise<ProductoData> {
+    const product = await this.productos.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
     return product;
   }
@@ -184,7 +195,7 @@ export class ProductsService {
    * solo al final se borra la anterior. Al revés, un fallo a mitad dejaría la
    * ficha apuntando a un archivo que ya no existe.
    */
-  async setImage(id: string, file: UploadedImage): Promise<ProductDocument> {
+  async setImage(id: string, file: UploadedImage): Promise<ProductoData> {
     const product = await this.getOrFail(id);
 
     if (file.size > PRODUCT_IMAGE_MAX_BYTES) {
@@ -213,14 +224,15 @@ export class ProductsService {
     );
 
     const previous = product.imagePathname;
-    product.imageUrl = stored.url;
-    product.imagePathname = stored.pathname;
-    await product.save();
+    const saved = await this.guardar(product.id, {
+      imageUrl: stored.url,
+      imagePathname: stored.pathname,
+    });
 
     if (previous && previous !== stored.pathname) {
       await this.storage.remove(previous);
     }
-    return product;
+    return saved;
   }
 
   /**
@@ -238,14 +250,22 @@ export class ProductsService {
   }
 
   /** Quita la foto de la ficha de inventario (y el archivo del store). */
-  async removeImage(id: string): Promise<ProductDocument> {
+  async removeImage(id: string): Promise<ProductoData> {
     const product = await this.getOrFail(id);
     const previous = product.imagePathname;
-    product.imageUrl = undefined;
-    product.imagePathname = undefined;
-    await product.save();
+    const saved = await this.guardar(product.id, {
+      imageUrl: undefined,
+      imagePathname: undefined,
+    });
     if (previous) await this.storage.remove(previous);
-    return product;
+    return saved;
+  }
+
+  /** Guarda cambios sobre una ficha que ya se leyó; falla si desapareció entre tanto. */
+  private async guardar(id: string, cambios: CambiosProducto): Promise<ProductoData> {
+    const saved = await this.productos.actualizar(id, cambios);
+    if (!saved) throw new NotFoundException('Producto no encontrado');
+    return saved;
   }
 
   /**
@@ -263,14 +283,7 @@ export class ProductsService {
   async adoptPackagingFromCatalog(): Promise<{ marcados: number }> {
     const ids = await this.catalog.packagingProductIds();
     if (ids.length === 0) return { marcados: 0 };
-    const res = await this.productModel
-      .updateMany(
-        { _id: { $in: ids.map((id) => new Types.ObjectId(id)) },
-          isPackaging: { $ne: true } },
-        { $set: { isPackaging: true } },
-      )
-      .exec();
-    return { marcados: res.modifiedCount ?? 0 };
+    return { marcados: await this.productos.marcarComoEmpaque(ids) };
   }
 
   /**
@@ -295,15 +308,13 @@ export class ProductsService {
   }
 
   /** Busca un ítem de inventario por SKU (normalizado). Null si no existe. */
-  findBySku(sku: string): Promise<ProductDocument | null> {
-    return this.productModel
-      .findOne({ sku: sku.trim().toUpperCase() })
-      .exec();
+  findBySku(sku: string): Promise<ProductoData | null> {
+    return this.productos.buscarPorSku(sku.trim().toUpperCase());
   }
 
-  async create(dto: CreateProductDto): Promise<ProductDocument> {
+  async create(dto: CreateProductDto): Promise<ProductoData> {
     const sku = dto.sku.trim().toUpperCase();
-    const exists = await this.productModel.findOne({ sku }).exec();
+    const exists = await this.productos.buscarPorSku(sku);
     if (exists) {
       throw new ConflictException(`Ya existe un producto con el SKU ${sku}`);
     }
@@ -313,7 +324,7 @@ export class ProductsService {
     const itemType = dto.itemType ?? 'product';
     const trackLots =
       perishable || itemType === 'assembly' ? true : (dto.trackLots ?? false);
-    const created = await this.productModel.create({
+    const created = await this.productos.crear({
       ...dto,
       sku,
       itemType,
@@ -324,12 +335,8 @@ export class ProductsService {
       ...this.purchaseFields(dto.purchaseUnit, dto.purchaseFactor),
       // La fecha de vencimiento solo aplica a perecederos.
       expiresAt: perishable && dto.expiresAt ? new Date(dto.expiresAt) : undefined,
-      categoryId: dto.categoryId
-        ? new Types.ObjectId(dto.categoryId)
-        : undefined,
-      supplierId: dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined,
+      categoryId: dto.categoryId || undefined,
+      supplierId: dto.supplierId || undefined,
     });
     // Si nace con precio de venta, aparece de una vez en el POS.
     await this.syncCatalog(created);
@@ -343,8 +350,8 @@ export class ProductsService {
    * sistema (stock, catálogo, POS) las trata como cualquier producto.
    */
   async createWithVariants(dto: CreateProductVariantsDto): Promise<{
-    parent: ProductDocument;
-    variants: ProductDocument[];
+    parent: ProductoData;
+    variants: ProductoData[];
   }> {
     const prefix = dto.skuPrefix.trim().toUpperCase();
     if (!prefix) {
@@ -375,23 +382,17 @@ export class ProductsService {
         `Las combinaciones generan SKUs repetidos (${dupInBatch}); ajusta los valores`,
       );
     }
-    const clash = await this.productModel
-      .findOne({ sku: { $in: allSkus } })
-      .exec();
+    const clash = await this.productos.buscarChoqueDeSku(allSkus);
     if (clash) {
       throw new ConflictException(`Ya existe un producto con el SKU ${clash.sku}`);
     }
 
-    const categoryId = dto.categoryId
-      ? new Types.ObjectId(dto.categoryId)
-      : undefined;
-    const supplierId = dto.supplierId
-      ? new Types.ObjectId(dto.supplierId)
-      : undefined;
+    const categoryId = dto.categoryId || undefined;
+    const supplierId = dto.supplierId || undefined;
 
     // Padre: plantilla que agrupa las variantes. No lleva precio de venta para
     // no venderse directo; guarda los ejes para la UI.
-    const parent = await this.productModel.create({
+    const parent = await this.productos.crear({
       sku: prefix,
       itemType: 'product',
       name: dto.name.trim(),
@@ -412,8 +413,8 @@ export class ProductsService {
         dto.axes.forEach((axis, idx) => {
           attrs[axis.name] = combo[idx] ?? '';
         });
-        return this.productModel.create({
-          sku: childSkus[i],
+        return this.productos.crear({
+          sku: childSkus[i]!,
           itemType: 'product',
           name: `${dto.name.trim()} · ${combo.join(' / ')}`,
           brand: dto.brand,
@@ -425,7 +426,7 @@ export class ProductsService {
           minStock: dto.minStock ?? 0,
           cost: dto.cost ?? 0,
           salePrice: dto.salePrice,
-          variantOf: parent._id,
+          variantOf: parent.id,
           variantAttrs: attrs,
         });
       }),
@@ -439,54 +440,54 @@ export class ProductsService {
     return { parent, variants };
   }
 
-  async update(id: string, dto: UpdateProductDto): Promise<ProductDocument> {
+  async update(id: string, dto: UpdateProductDto): Promise<ProductoData> {
     const product = await this.getOrFail(id);
+    // `next` es la ficha tal como quedaría (para las reglas que miran varios
+    // campos) y `cambios` solo lo que hay que escribir.
+    const { next, cambios, poner } = this.cambiador(product);
 
     if (dto.sku) {
       const sku = dto.sku.trim().toUpperCase();
-      const clash = await this.productModel
-        .findOne({ sku, _id: { $ne: product._id } })
-        .exec();
+      const clash = await this.productos.buscarChoqueDeSku([sku], product.id);
       if (clash) {
         throw new ConflictException(`Ya existe un producto con el SKU ${sku}`);
       }
-      product.sku = sku;
+      poner('sku', sku);
     }
 
     if (dto.categoryId !== undefined) {
       if (dto.categoryId === '') {
-        product.categoryId = undefined;
-      } else if (Types.ObjectId.isValid(dto.categoryId)) {
-        product.categoryId = new Types.ObjectId(dto.categoryId);
+        poner('categoryId', undefined);
+      } else if (esIdValido(dto.categoryId)) {
+        poner('categoryId', dto.categoryId);
       } else {
         throw new BadRequestException('categoryId inválido');
       }
     }
 
-    if (dto.name !== undefined) product.name = dto.name;
-    if (dto.brand !== undefined) product.brand = dto.brand;
-    if (dto.supplier !== undefined)
-      product.supplier = dto.supplier || undefined;
+    if (dto.name !== undefined) poner('name', dto.name);
+    if (dto.brand !== undefined) poner('brand', dto.brand);
+    if (dto.supplier !== undefined) poner('supplier', dto.supplier || undefined);
     if (dto.supplierId !== undefined) {
       if (!dto.supplierId) {
-        product.supplierId = undefined;
-      } else if (Types.ObjectId.isValid(dto.supplierId)) {
-        product.supplierId = new Types.ObjectId(dto.supplierId);
+        poner('supplierId', undefined);
+      } else if (esIdValido(dto.supplierId)) {
+        poner('supplierId', dto.supplierId);
       } else {
         throw new BadRequestException('supplierId inválido');
       }
     }
-    if (dto.description !== undefined) product.description = dto.description;
-    if (dto.unit !== undefined) product.unit = dto.unit;
-    if (dto.barcode !== undefined) product.barcode = dto.barcode;
-    if (dto.weight !== undefined) product.weight = dto.weight;
+    if (dto.description !== undefined) poner('description', dto.description);
+    if (dto.unit !== undefined) poner('unit', dto.unit);
+    if (dto.barcode !== undefined) poner('barcode', dto.barcode);
+    if (dto.weight !== undefined) poner('weight', dto.weight);
     // La presentación de compra se valida como PAR: si solo llega el factor,
     // tiene que seguir cuadrando con el nombre que el producto ya tenía. El
     // nombre vacío es la forma explícita de quitarla, y por eso se atiende
     // antes: mezclarlo con el factor viejo daría "falta el nombre".
     if (dto.purchaseUnit === '') {
-      product.purchaseUnit = undefined;
-      product.purchaseFactor = undefined;
+      poner('purchaseUnit', undefined);
+      poner('purchaseFactor', undefined);
     } else if (
       dto.purchaseUnit !== undefined ||
       dto.purchaseFactor !== undefined
@@ -495,40 +496,54 @@ export class ProductsService {
         dto.purchaseUnit ?? product.purchaseUnit,
         dto.purchaseFactor ?? product.purchaseFactor,
       );
-      product.purchaseUnit = p.purchaseUnit;
-      product.purchaseFactor = p.purchaseFactor;
+      poner('purchaseUnit', p.purchaseUnit);
+      poner('purchaseFactor', p.purchaseFactor);
     }
-    if (dto.shelfLifeDays !== undefined) product.shelfLifeDays = dto.shelfLifeDays;
+    if (dto.shelfLifeDays !== undefined) poner('shelfLifeDays', dto.shelfLifeDays);
     if (dto.expiresAt !== undefined) {
       if (dto.expiresAt === '') {
-        product.expiresAt = undefined;
+        poner('expiresAt', undefined);
       } else {
         const parsed = new Date(dto.expiresAt);
         if (Number.isNaN(parsed.getTime())) {
           throw new BadRequestException('Fecha de vencimiento inválida');
         }
-        product.expiresAt = parsed;
+        poner('expiresAt', parsed);
       }
     }
-    if (dto.minStock !== undefined) product.minStock = dto.minStock;
-    if (dto.cost !== undefined) product.cost = dto.cost;
-    if (dto.salePrice !== undefined) product.salePrice = dto.salePrice;
-    if (dto.active !== undefined) product.active = dto.active;
-    if (dto.perishable !== undefined) product.perishable = dto.perishable;
-    if (dto.trackLots !== undefined) product.trackLots = dto.trackLots;
-    if (dto.itemType !== undefined) product.itemType = dto.itemType;
-    if (dto.isPackaging !== undefined) product.isPackaging = dto.isPackaging;
+    if (dto.minStock !== undefined) poner('minStock', dto.minStock);
+    if (dto.cost !== undefined) poner('cost', dto.cost);
+    if (dto.salePrice !== undefined) poner('salePrice', dto.salePrice);
+    if (dto.active !== undefined) poner('active', dto.active);
+    if (dto.perishable !== undefined) poner('perishable', dto.perishable);
+    if (dto.trackLots !== undefined) poner('trackLots', dto.trackLots);
+    if (dto.itemType !== undefined) poner('itemType', dto.itemType);
+    if (dto.isPackaging !== undefined) poner('isPackaging', dto.isPackaging);
     // Invariante: perecedero o montaje implica control de lotes.
-    if (product.perishable || product.itemType === 'assembly')
-      product.trackLots = true;
+    if (next.perishable || next.itemType === 'assembly') poner('trackLots', true);
     // Invariante: la fecha de vencimiento solo aplica a perecederos.
-    if (!product.perishable) product.expiresAt = undefined;
+    if (!next.perishable) poner('expiresAt', undefined);
 
-    await product.save();
+    const saved = await this.guardar(product.id, cambios);
     // Refleja el cambio en el POS: aparece si ganó precio/activo, desaparece si
     // lo perdió, y sincroniza nombre/SKU/categoría/precio del vendible.
-    await this.syncCatalog(product);
-    return product;
+    await this.syncCatalog(saved);
+    return saved;
+  }
+
+  /**
+   * Lleva la cuenta de los campos que cambian en una ficha: `poner` los anota
+   * en `cambios` (lo que se escribe) y los refleja en `next` (cómo queda).
+   * Un valor `undefined` quita el campo.
+   */
+  private cambiador(actual: ProductoData) {
+    const next: ProductoData = { ...actual };
+    const cambios: CambiosProducto = {};
+    const poner = <K extends keyof CambiosProducto>(campo: K, valor: CambiosProducto[K]): void => {
+      (next as unknown as Record<string, unknown>)[campo] = valor;
+      cambios[campo] = valor;
+    };
+    return { next, cambios, poner };
   }
 
   /**
@@ -549,22 +564,22 @@ export class ProductsService {
     };
 
     // Índice de categorías por nombre normalizado (se amplía si se crean nuevas).
-    const categories = await this.categoryModel.find().exec();
-    const catByName = new Map<string, Types.ObjectId>(
-      categories.map((c) => [c.name.trim().toLowerCase(), c._id]),
+    const categories = await this.categorias.listarTodas();
+    const catByName = new Map<string, string>(
+      categories.map((c) => [c.name.trim().toLowerCase(), c.id]),
     );
 
     const resolveCategory = async (
       name?: string,
-    ): Promise<Types.ObjectId | undefined> => {
+    ): Promise<string | undefined> => {
       const clean = name?.trim();
       if (!clean) return undefined;
       const key = clean.toLowerCase();
       const found = catByName.get(key);
       if (found) return found;
-      const created = await this.categoryModel.create({ name: clean });
-      catByName.set(key, created._id);
-      return created._id;
+      const created = await this.categorias.crear(clean);
+      catByName.set(key, created.id);
+      return created.id;
     };
 
     for (let i = 0; i < rows.length; i += 1) {
@@ -577,28 +592,29 @@ export class ProductsService {
         const name = row.name?.trim();
 
         const categoryId = await resolveCategory(row.category);
-        const existing = await this.productModel.findOne({ sku }).exec();
+        const existing = await this.productos.buscarPorSku(sku);
 
         if (existing) {
-          if (name) existing.name = name;
-          if (row.itemType !== undefined) existing.itemType = row.itemType;
+          const { next, cambios, poner } = this.cambiador(existing);
+          if (name) poner('name', name);
+          if (row.itemType !== undefined) poner('itemType', row.itemType);
           if (row.isPackaging !== undefined)
-            existing.isPackaging = row.isPackaging;
-          if (row.brand !== undefined) existing.brand = row.brand || undefined;
+            poner('isPackaging', row.isPackaging);
+          if (row.brand !== undefined) poner('brand', row.brand || undefined);
           if (row.supplier !== undefined)
-            existing.supplier = row.supplier || undefined;
+            poner('supplier', row.supplier || undefined);
           if (row.description !== undefined)
-            existing.description = row.description || undefined;
-          if (categoryId !== undefined) existing.categoryId = categoryId;
+            poner('description', row.description || undefined);
+          if (categoryId !== undefined) poner('categoryId', categoryId);
           if (row.unit !== undefined && row.unit.trim())
-            existing.unit = row.unit.trim();
+            poner('unit', row.unit.trim());
           if (row.barcode !== undefined)
-            existing.barcode = row.barcode || undefined;
-          if (row.weight !== undefined) existing.weight = row.weight;
+            poner('barcode', row.barcode || undefined);
+          if (row.weight !== undefined) poner('weight', row.weight);
           // Igual que en `update`: par nombre+factor, y nombre vacío = quitar.
           if (row.purchaseUnit === '') {
-            existing.purchaseUnit = undefined;
-            existing.purchaseFactor = undefined;
+            poner('purchaseUnit', undefined);
+            poner('purchaseFactor', undefined);
           } else if (
             row.purchaseUnit !== undefined ||
             row.purchaseFactor !== undefined
@@ -607,23 +623,22 @@ export class ProductsService {
               row.purchaseUnit ?? existing.purchaseUnit,
               row.purchaseFactor ?? existing.purchaseFactor,
             );
-            existing.purchaseUnit = p.purchaseUnit;
-            existing.purchaseFactor = p.purchaseFactor;
+            poner('purchaseUnit', p.purchaseUnit);
+            poner('purchaseFactor', p.purchaseFactor);
           }
-          if (row.perishable !== undefined) existing.perishable = row.perishable;
-          if (row.trackLots !== undefined) existing.trackLots = row.trackLots;
+          if (row.perishable !== undefined) poner('perishable', row.perishable);
+          if (row.trackLots !== undefined) poner('trackLots', row.trackLots);
           if (row.shelfLifeDays !== undefined)
-            existing.shelfLifeDays = row.shelfLifeDays;
-          if (row.minStock !== undefined) existing.minStock = row.minStock;
-          if (row.cost !== undefined) existing.cost = row.cost;
-          if (row.salePrice !== undefined) existing.salePrice = row.salePrice;
-          if (row.active !== undefined) existing.active = row.active;
+            poner('shelfLifeDays', row.shelfLifeDays);
+          if (row.minStock !== undefined) poner('minStock', row.minStock);
+          if (row.cost !== undefined) poner('cost', row.cost);
+          if (row.salePrice !== undefined) poner('salePrice', row.salePrice);
+          if (row.active !== undefined) poner('active', row.active);
           // Invariantes: perecedero/montaje ⇒ lotes; sin perecedero ⇒ sin venc.
-          if (existing.perishable || existing.itemType === 'assembly')
-            existing.trackLots = true;
-          if (!existing.perishable) existing.expiresAt = undefined;
-          await existing.save();
-          await this.syncCatalog(existing);
+          if (next.perishable || next.itemType === 'assembly')
+            poner('trackLots', true);
+          if (!next.perishable) poner('expiresAt', undefined);
+          await this.syncCatalog(await this.guardar(existing.id, cambios));
           result.updated += 1;
         } else {
           if (!name) throw new Error('Falta el nombre para crear el producto');
@@ -633,7 +648,7 @@ export class ProductsService {
             perishable || itemType === 'assembly'
               ? true
               : (row.trackLots ?? false);
-          const created = await this.productModel.create({
+          const created = await this.productos.crear({
             sku,
             itemType,
             isPackaging: row.isPackaging ?? false,
@@ -671,58 +686,50 @@ export class ProductsService {
 
   // ─── Categorías ────────────────────────────────────────────────────────────
 
-  listCategories(): Promise<ProductCategoryDocument[]> {
-    return this.categoryModel.find({ active: true }).sort({ name: 1 }).exec();
+  listCategories(): Promise<CategoriaProductoData[]> {
+    return this.categorias.listarActivas();
   }
 
-  private async getCategoryOrFail(id: string): Promise<ProductCategoryDocument> {
-    const category = Types.ObjectId.isValid(id)
-      ? await this.categoryModel.findById(id).exec()
-      : null;
+  private async getCategoryOrFail(id: string): Promise<CategoriaProductoData> {
+    const category = await this.categorias.buscarPorId(id);
     if (!category) throw new NotFoundException('Categoría no encontrada');
     return category;
   }
 
-  async createCategory(dto: CreateCategoryDto): Promise<ProductCategoryDocument> {
+  async createCategory(dto: CreateCategoryDto): Promise<CategoriaProductoData> {
     const name = dto.name.trim();
-    const exists = await this.categoryModel.findOne({ name }).exec();
+    const exists = await this.categorias.buscarPorNombre(name);
     if (exists) {
       if (!exists.active) {
-        exists.active = true;
-        await exists.save();
-        return exists;
+        return (await this.categorias.actualizar(exists.id, { active: true })) ?? exists;
       }
       throw new ConflictException(`Ya existe la categoría "${name}"`);
     }
-    return this.categoryModel.create({ name });
+    return this.categorias.crear(name);
   }
 
   async updateCategory(
     id: string,
     dto: CreateCategoryDto,
-  ): Promise<ProductCategoryDocument> {
+  ): Promise<CategoriaProductoData> {
     const category = await this.getCategoryOrFail(id);
     const name = dto.name.trim();
-    const clash = await this.categoryModel
-      .findOne({ name, _id: { $ne: category._id } })
-      .exec();
+    const clash = await this.categorias.buscarPorNombre(name, category.id);
     if (clash) throw new ConflictException(`Ya existe la categoría "${name}"`);
-    category.name = name;
-    await category.save();
-    return category;
+    const saved = await this.categorias.actualizar(category.id, { name });
+    if (!saved) throw new NotFoundException('Categoría no encontrada');
+    return saved;
   }
 
   /** Elimina la categoría; si algún ítem la usa, exige reasignarlos antes. */
   async deleteCategory(id: string): Promise<void> {
     const category = await this.getCategoryOrFail(id);
-    const inUse = await this.productModel
-      .countDocuments({ categoryId: category._id })
-      .exec();
+    const inUse = await this.productos.contarConCategoria(category.id);
     if (inUse > 0) {
       throw new ConflictException(
         `La categoría tiene ${contar(inUse, 'producto asignado', 'productos asignados')}; pásalos a otra categoría primero`,
       );
     }
-    await category.deleteOne();
+    await this.categorias.eliminar(category.id);
   }
 }

@@ -78,7 +78,8 @@ describe('OnboardingService.aplicar', () => {
     const products: any = {
       create: vi.fn(async (d: { sku: string }) => {
         productosCreados.push(d);
-        const p = { _id: new Types.ObjectId(), sku: d.sku, active: true, save: async () => undefined };
+        const _id = new Types.ObjectId();
+        const p = { _id, id: String(_id), sku: d.sku, active: true, save: async () => undefined };
         inventario.push(p);
         return p;
       }),

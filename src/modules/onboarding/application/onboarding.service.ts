@@ -222,24 +222,29 @@ export class OnboardingService {
         const categoryId = idCategoria.get(item.categoria);
         // Se crea sin precio: con precio, el inventario publicaría solo un
         // vendible a IVA 19 y aquí hace falta el impuesto correcto del giro.
-        let inv = await this.productModel.findOne({ sku: item.sku }).exec();
-        if (!inv) {
+        const existente = await this.productModel.findOne({ sku: item.sku }).exec();
+        let invId: string;
+        if (!existente) {
           // Sin costo: la plantilla no sabe cuánto le cuesta a esta persona.
-          inv = await this.products.create({
+          const creado = await this.products.create({
             sku: item.sku,
             name: item.nombre,
             unit: 'und',
             categoryId,
           });
-        } else if (!inv.active) {
-          // Quedó desactivado por «quitar datos de ejemplo»: se reutiliza.
-          inv.active = true;
-          await inv.save();
+          invId = creado.id;
+        } else {
+          if (!existente.active) {
+            // Quedó desactivado por «quitar datos de ejemplo»: se reutiliza.
+            existente.active = true;
+            await existente.save();
+          }
+          invId = String(existente._id);
         }
         // Existencias de ejemplo SIN costo (movimiento `sample`), nunca una
         // compra: no hay asiento ni valorización. Solo si aún no tiene stock.
         await this.stock.sembrarMuestra(
-          { productId: String(inv._id), sedeId, qty: STOCK_INICIAL },
+          { productId: invId, sedeId, qty: STOCK_INICIAL },
           user,
         );
         await this.catalog.create({
@@ -251,7 +256,7 @@ export class OnboardingService {
           ivaType: fiscal.ivaType,
           tratamientoFiscal: fiscal.tratamientoFiscal,
           sourceType: 'inventory',
-          inventoryProductId: String(inv._id),
+          inventoryProductId: invId,
           qtyPerUnit: 1,
         });
         productos.creados++;

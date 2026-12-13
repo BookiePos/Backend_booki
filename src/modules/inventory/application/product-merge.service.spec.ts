@@ -15,6 +15,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
   };
 });
 
+import { crearFakesInventario } from './stock.fakes';
 import { ProductMergeService } from './product-merge.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
@@ -30,38 +31,23 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  */
 describe('ProductMergeService.merge', () => {
   const user = { userId: 'u1', email: 'due@negocio.com' } as unknown as JwtUser;
-  const sedeA = new Types.ObjectId();
-  const sedeB = new Types.ObjectId();
+  const sedeA = new Types.ObjectId().toString();
+  const sedeB = new Types.ObjectId().toString();
   const targetId = new Types.ObjectId();
   const sourceId = new Types.ObjectId();
 
-  /** Imita la cadena `.session(...).exec()` de mongoose. */
-  const chain = (value: unknown) => {
-    const q: any = { session: () => q, exec: () => Promise.resolve(value) };
-    return q;
-  };
-
   let docs: Record<string, any>;
-  let stockItemModel: any;
-  let lotModel: any;
-  let movementModel: any;
-  let productModel: any;
-  let collections: Record<string, any>;
+  let fakes: ReturnType<typeof crearFakesInventario>;
+  let productos: { marcarFusionado: any; fijarCampos: any };
+  let fusion: { repuntarReferencias: any };
   let products: any;
   let service: ProductMergeService;
-
-  function collectionMock() {
-    return {
-      updateMany: vi.fn(async () => ({ modifiedCount: 1 })),
-      updateOne: vi.fn(async () => ({ modifiedCount: 1 })),
-      findOne: vi.fn(async () => null),
-    };
-  }
 
   beforeEach(() => {
     docs = {
       [targetId.toString()]: {
-        _id: targetId,
+        id: targetId.toString(),
+        _id: targetId.toString(),
         sku: 'COCA-ORIG',
         name: 'Coca cola original',
         unit: 'und',
@@ -70,7 +56,8 @@ describe('ProductMergeService.merge', () => {
         cost: 2500,
       },
       [sourceId.toString()]: {
-        _id: sourceId,
+        id: sourceId.toString(),
+        _id: sourceId.toString(),
         sku: 'COCA-FRIO',
         name: 'Coca cola regular friopack',
         unit: 'Unidad',
@@ -80,26 +67,19 @@ describe('ProductMergeService.merge', () => {
         barcode: '7702535011119',
       },
     };
-    stockItemModel = {
-      find: vi.fn(() =>
-        chain([
-          { _id: new Types.ObjectId(), sedeId: sedeA, qty: 10 },
-          { _id: new Types.ObjectId(), sedeId: sedeB, qty: 0 },
-        ]),
-      ),
-      findOneAndUpdate: vi.fn(() => chain({ qty: 15 })),
-      updateOne: vi.fn(() => chain({})),
-    };
-    lotModel = {
-      create: vi.fn(async (d: unknown) => d),
-      updateMany: vi.fn(() => chain({ modifiedCount: 2 })),
-    };
-    movementModel = { create: vi.fn(async (d: unknown) => d) };
-    productModel = { updateOne: vi.fn(() => chain({})) };
-    collections = {};
-    const connection = {
-      transaction: (cb: (s: undefined) => Promise<void>) => cb(undefined),
-      collection: (name: string) => (collections[name] ??= collectionMock()),
+    // El fusionado tiene 10 en la sede A y 0 en la B; el que se queda ya tenía 5 en la A.
+    fakes = crearFakesInventario({
+      items: [
+        { id: 'o1', _id: 'o1', productId: sourceId.toString(), sedeId: sedeA, qty: 10 },
+        { id: 'o2', _id: 'o2', productId: sourceId.toString(), sedeId: sedeB, qty: 0 },
+        { id: 't1', _id: 't1', productId: targetId.toString(), sedeId: sedeA, qty: 5 },
+      ],
+    });
+    productos = { marcarFusionado: vi.fn(async () => undefined), fijarCampos: vi.fn(async () => undefined) };
+    fusion = {
+      repuntarReferencias: vi.fn(async () => ({
+        catalog: 1, recipes: 2, purchaseOrders: 1, productionOrders: 1, scans: 1, aliases: 1,
+      })),
     };
     products = {
       getOrFail: vi.fn(async (id: string) => docs[id]),
@@ -107,11 +87,12 @@ describe('ProductMergeService.merge', () => {
       syncCatalogFor: vi.fn(async () => undefined),
     };
     service = new ProductMergeService(
-      productModel,
-      stockItemModel,
-      lotModel,
-      movementModel,
-      { connectionFor: () => connection } as never,
+      productos as never,
+      fakes.existencias,
+      fakes.lotes,
+      fakes.movimientos,
+      fusion as never,
+      fakes.transaccion,
       products,
     );
   });
@@ -122,58 +103,56 @@ describe('ProductMergeService.merge', () => {
   it('suma las existencias de cada sede y deja el kardex cuadrado', async () => {
     const result = await merge();
 
-    // Solo la sede con existencias se traslada.
-    expect(stockItemModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(stockItemModel.findOneAndUpdate.mock.calls[0][0]).toMatchObject({
-      productId: targetId,
-      sedeId: sedeA,
-    });
-    expect(stockItemModel.findOneAndUpdate.mock.calls[0][1]).toEqual({ $inc: { qty: 10 } });
-    expect(stockItemModel.updateOne.mock.calls[0][1]).toEqual({ $set: { qty: 0 } });
+    // Solo la sede con existencias se traslada; el fusionado queda en cero.
+    const destino = fakes.state.items.find((i) => i.id === 't1')!;
+    expect(destino.qty).toBe(15);
+    expect(fakes.state.items.find((i) => i.id === 'o1')!.qty).toBe(0);
+    expect(fakes.state.items).toHaveLength(3);
 
-    const [salida, entrada] = movementModel.create.mock.calls[0][0];
-    expect(salida).toMatchObject({ type: 'merge_out', productId: sourceId, delta: -10, balanceAfter: 0 });
-    expect(entrada).toMatchObject({ type: 'merge_in', productId: targetId, delta: 10, balanceAfter: 15 });
-    expect(salida.delta + entrada.delta).toBe(0);
+    expect(fakes.state.movs).toHaveLength(2);
+    const [salida, entrada] = fakes.state.movs;
+    expect(salida).toMatchObject({ type: 'merge_out', productId: sourceId.toString(), delta: -10, balanceAfter: 0 });
+    expect(entrada).toMatchObject({ type: 'merge_in', productId: targetId.toString(), delta: 10, balanceAfter: 15 });
+    expect(salida!.delta + entrada!.delta).toBe(0);
     expect(result.stockMoved).toBe(10);
+    expect(result).toMatchObject({ catalog: 1, recipes: 2, purchaseOrders: 1, productionOrders: 1, scans: 1, aliases: 1 });
   });
 
   it('el fusionado queda inactivo apuntando al que se queda, que hereda lo que le faltaba', async () => {
     await merge();
 
-    const updates = productModel.updateOne.mock.calls;
-    const fuente = updates.find((c: any[]) => c[0]._id === sourceId);
-    expect(fuente[1].$set).toMatchObject({ active: false, mergedInto: targetId });
-    const destino = updates.find((c: any[]) => c[0]._id === targetId);
+    expect(productos.marcarFusionado).toHaveBeenCalledWith(
+      sourceId.toString(),
+      targetId.toString(),
+      undefined,
+    );
     // Tenía costo propio: no se pisa. No tenía código de barras: lo hereda.
-    expect(destino[1].$set).toEqual({ barcode: '7702535011119' });
+    expect(productos.fijarCampos).toHaveBeenCalledWith(
+      targetId.toString(),
+      { barcode: '7702535011119' },
+      undefined,
+    );
   });
 
-  it('reasigna solo lo que sigue abierto; ventas y compras recibidas no se tocan', async () => {
+  it('reasigna lo abierto con el repositorio de referencias, dentro de la transacción', async () => {
     await merge();
 
-    expect(collections.purchase_orders.updateMany.mock.calls[0][0]).toMatchObject({
-      status: { $in: ['draft', 'sent', 'partial'] },
-    });
-    expect(collections.production_orders.updateMany.mock.calls[0][0]).toMatchObject({
-      status: { $in: ['draft', 'in_progress'] },
-    });
-    expect(collections.invoice_scans.updateMany.mock.calls[0][0]).toMatchObject({
-      status: { $nin: ['applied', 'discarded'] },
-    });
-    expect(collections.supplier_item_aliases.updateMany).toHaveBeenCalled();
-    // El historial vive en estas colecciones y no se reescribe.
-    expect(collections.sales).toBeUndefined();
-    expect(collections.sale_returns).toBeUndefined();
-    expect(collections.orders).toBeUndefined();
+    expect(fusion.repuntarReferencias).toHaveBeenCalledTimes(1);
+    expect(fusion.repuntarReferencias).toHaveBeenCalledWith(
+      sourceId.toString(),
+      targetId.toString(),
+      undefined,
+    );
+    expect(fakes.llamadas.transacciones).toBe(1);
   });
 
   it('rechaza unidades distintas sin tocar nada', async () => {
     docs[sourceId.toString()].unit = 'kg';
 
     await expect(merge()).rejects.toThrow(/unidades distintas/);
-    expect(stockItemModel.find).not.toHaveBeenCalled();
-    expect(productModel.updateOne).not.toHaveBeenCalled();
+    expect(fakes.llamadas.transacciones).toBe(0);
+    expect(productos.marcarFusionado).not.toHaveBeenCalled();
+    expect(fusion.repuntarReferencias).not.toHaveBeenCalled();
   });
 
   it('no fusiona un producto consigo mismo', async () => {
@@ -187,9 +166,9 @@ describe('ProductMergeService.merge', () => {
 
     await merge();
 
-    expect(lotModel.create).toHaveBeenCalledTimes(1);
-    expect(lotModel.create.mock.calls[0][0][0]).toMatchObject({
-      productId: targetId,
+    expect(fakes.state.lotes).toHaveLength(1);
+    expect(fakes.state.lotes[0]).toMatchObject({
+      productId: targetId.toString(),
       sedeId: sedeA,
       qty: 10,
       lotCode: 'FUSION-COCA-FRIO',
@@ -199,7 +178,7 @@ describe('ProductMergeService.merge', () => {
   it('al terminar rehace el catálogo del POS de los dos productos', async () => {
     await merge();
 
-    expect(products.syncCatalogRemoved).toHaveBeenCalledWith(sourceId);
+    expect(products.syncCatalogRemoved).toHaveBeenCalledWith(sourceId.toString());
     expect(products.syncCatalogFor).toHaveBeenCalledTimes(1);
   });
 });

@@ -53,8 +53,10 @@ describe('StockService.applyCount · el conteo fija, no suma', () => {
     cost?: number;
     perishable?: boolean;
   }) {
+    const _id = new Types.ObjectId();
     return {
-      _id: new Types.ObjectId(),
+      _id,
+      id: _id.toString(),
       name: opts.name,
       unit: 'und',
       active: true,
@@ -73,20 +75,19 @@ describe('StockService.applyCount · el conteo fija, no suma', () => {
     const porId = new Map(productos.map((p) => [p._id.toString(), p]));
     ajustes = [];
 
-    const stockItemModel = {
-      findOne: vi.fn((filter: any) => ({
-        exec: () => {
-          const qty = existencias.get(filter.productId.toString());
-          return Promise.resolve(qty === undefined ? null : { qty });
-        },
-      })),
+    // Solo se lee la existencia actual: el ajuste está espiado.
+    const existenciasRepo = {
+      buscar: vi.fn(async (productId: string) => {
+        const qty = existencias.get(productId);
+        return qty === undefined ? null : { qty };
+      }),
     };
 
     service = new StockService(
-      stockItemModel as never,
+      existenciasRepo as never,
       {} as never,
       {} as never,
-      { connectionFor: () => ({ transaction: (cb: any) => cb(undefined) }) } as never,
+      { ejecutar: (cb: any) => cb(undefined) } as never,
       {
         getOrFail: vi.fn((id: string) => {
           const p = porId.get(id);
@@ -95,8 +96,6 @@ describe('StockService.applyCount · el conteo fija, no suma', () => {
         }),
       } as never,
       { findOrFail: vi.fn().mockResolvedValue({ _id: sedeId }) } as never,
-      {} as never,
-      {} as never,
       {} as never,
     );
 
