@@ -241,6 +241,36 @@ describe('HabilitacionFacturaService', () => {
     expect(filas[0].conjunto.documentos[0].numero).not.toBe(viejo);
   });
 
+  it('la DIAN no recibe el envío (Fault del emisor): rechazado con SU motivo, error visible y se para', async () => {
+    const motivo = 'An error occurred when verifying security for the message.';
+    const { s, envios, filas } = armar({
+      respuestaEnvio: { ok: false, origen: 'dian', codigo: 'NO_RECIBIDO_DIAN', mensajes: [motivo] },
+    });
+    const v = await dentro(() => s.iniciar(SEDE, owner));
+    // Un solo envío: el resto del set fallaría igual y solo gastaría números.
+    expect(envios).toHaveLength(1);
+    expect(v.error ?? v.mensaje).toContain(motivo);
+    const d0 = filas[0].conjunto.documentos[0];
+    expect(d0.estado).toBe('rechazado');
+    expect(d0.mensaje).toContain(motivo);
+    expect(filas[0].conjunto.documentos.slice(1).every((d: any) => d.estado === 'pendiente')).toBe(true);
+  });
+
+  it('timeout y luego NO_RECIBIDO: el motivo dice qué pasó al enviar y qué contestó la DIAN', async () => {
+    const { s, filas } = armar({
+      respuestaEnvio: { ok: false, origen: 'adapter', codigo: 'RED', mensajes: ['La DIAN no respondió dentro del presupuesto de tiempo'] },
+      consulta: { ok: false, origen: 'dian', codigo: 'NO_RECIBIDO_DIAN', mensajes: ['Documento no encontrado'] },
+    });
+    const t0 = new Date('2026-11-05T15:00:00Z');
+    await dentro(() => s.iniciar(SEDE, owner, 'fe', t0));
+    expect(filas[0].conjunto.documentos[0].mensaje).toMatch(/no respondió/);
+    await dentro(() => s.consultar(SEDE, owner, 'fe', new Date(t0.getTime() + 11 * 60_000)));
+    const d0 = filas[0].conjunto.documentos[0];
+    expect(d0.estado).toBe('rechazado');
+    expect(d0.mensaje).toMatch(/al enviar: La DIAN no respondió/);
+    expect(d0.mensaje).toMatch(/la DIAN dice: Documento no encontrado/);
+  });
+
   it('consultar sin set iniciado no crea ni envía', async () => {
     const { s, filas, envios } = armar();
     const v = await dentro(() => s.consultar(SEDE, owner));
