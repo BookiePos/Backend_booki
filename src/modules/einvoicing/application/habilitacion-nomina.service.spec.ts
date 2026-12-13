@@ -172,6 +172,16 @@ describe('HabilitacionNominaService', () => {
     expect(filas[0].conjunto.documentos[0]).toMatchObject({ numero, cune, estado: 'aceptado' });
   });
 
+  it('la DIAN no recibe el envío (Fault del emisor): rechazado con SU motivo, error visible y se para', async () => {
+    const motivo = 'An error occurred when verifying security for the message.';
+    const { s, envios, filas } = armar({ respuestaEnvio: { ok: false, origen: 'dian', codigo: 'NO_RECIBIDO_DIAN', mensajes: [motivo] } });
+    const v = await dentro(() => s.iniciar(SEDE, owner));
+    expect(envios).toHaveLength(1);
+    expect((v as any).error ?? v.mensaje).toContain(motivo);
+    expect(filas[0].conjunto.documentos[0]).toMatchObject({ estado: 'rechazado' });
+    expect(filas[0].conjunto.documentos[0].mensaje).toContain(motivo);
+  });
+
   it('«enviando» que la DIAN no recibió vuelve a la cola con número nuevo', async () => {
     const { s, filas } = armar({ consulta: { ok: false, origen: 'adapter', codigo: 'NO_RECIBIDO_DIAN', mensajes: ['x'] } });
     await dentro(() => s.iniciar(SEDE, owner));

@@ -48,6 +48,7 @@ import {
   esRechazoDeRegla,
   type CifrasReconsulta,
 } from '../domain/reconsulta';
+import { mensajeNoRecibido } from '../domain/habilitacion/mensaje-no-recibido';
 
 /** Tope de una corrida: cabe holgado en la función de Vercel. */
 export const PRESUPUESTO_CORRIDA_MS = 45_000;
@@ -326,11 +327,20 @@ export class HabilitacionNominaService {
         // Nada salió a la red: el documento sigue pendiente y se corrige la configuración.
         return { set, error: r.mensajes.join('; ').slice(0, MAX_MENSAJE) };
       }
+      if (r.codigo === 'NO_RECIBIDO_DIAN') {
+        // La DIAN contestó que NO lo recibe (SOAP Fault del emisor o HTTP 4xx: certificado, firma o
+        // formato). Se rechaza con SU motivo y se para: el resto del set fallaría igual.
+        const msg = `La DIAN no recibió el documento: ${this.texto(r)}`.slice(0, MAX_MENSAJE);
+        set = this.poner(set, i, { ...enviado, estado: 'rechazado', mensaje: msg });
+        return { set, error: msg };
+      }
       const trackId = r.trackId ?? r.zipKey ?? null;
       const destino = this.destino(r);
       if (trackId || destino === 'sent') {
         // En vuelo: con trackId se consulta por él; sin respuesta, por su CUNE. Nunca se reenvía.
-        set = this.poner(set, i, { ...enviado, estado: 'enviado', trackId, mensaje: null, enviadoAt: ahora.toISOString() });
+        // Sin trackId queda el motivo (timeout, red) para que se vea por qué no hubo respuesta.
+        const mensaje = trackId ? null : this.texto(r);
+        set = this.poner(set, i, { ...enviado, estado: 'enviado', trackId, mensaje, enviadoAt: ahora.toISOString() });
       } else if (destino === 'accepted') {
         set = this.poner(set, i, { ...enviado, estado: 'aceptado', mensaje: null });
       } else {
@@ -406,7 +416,7 @@ export class HabilitacionNominaService {
         (!d.enviadoAt || ahora.getTime() - new Date(d.enviadoAt).getTime() > UMBRAL_REENVIO_MS)
       ) {
         // La DIAN confirma que nunca lo recibió: queda rechazado local y vuelve a la cola con número nuevo.
-        actual = this.poner(actual, i, { ...d, estado: 'rechazado', mensaje: 'El envío se cortó antes de llegar a la DIAN; se reenvía con número nuevo.' });
+        actual = this.poner(actual, i, { ...d, estado: 'rechazado', mensaje: mensajeNoRecibido(d.mensaje, this.texto(r)) });
       }
       // Sin veredicto: sigue enviado (la DIAN aún valida o no hubo red).
     }

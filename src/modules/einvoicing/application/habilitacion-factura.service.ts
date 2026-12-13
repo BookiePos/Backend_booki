@@ -16,6 +16,7 @@ import {
   type ProveedorTransmisorDian,
 } from './transmision-dian.puertos';
 import { PRESUPUESTO_RED_MAX_MS, PRESUPUESTO_RED_MIN_MS } from './transmision-dian.service';
+import { mensajeNoRecibido } from '../domain/habilitacion/mensaje-no-recibido';
 import { decidirAmbiente } from '../domain/gate-ambiente';
 import { estadoTrasRespuesta } from '../domain/estado-dian';
 import { StubDian } from '../domain/stub-dian';
@@ -542,6 +543,15 @@ export class HabilitacionFacturaService {
         // Nada salió a la red: el documento sigue pendiente y se corrige la configuración.
         return { set: this.poner(set, i, { ...d, mensaje: null }), error: r.mensajes.join('; ').slice(0, MAX_MENSAJE) };
       }
+      if (r.codigo === 'NO_RECIBIDO_DIAN') {
+        // La DIAN contestó que NO lo recibe (SOAP Fault del emisor o HTTP 4xx: certificado, firma o
+        // formato). No queda en vuelo: se rechaza con SU motivo y se para, porque el resto del set
+        // fallaría igual y solo gastaría números. Antes el motivo se perdía y el documento se
+        // renumeraba sin fin con «el envío se cortó».
+        const msg = `La DIAN no recibió el documento: ${this.texto(r)}`.slice(0, MAX_MENSAJE);
+        set = this.poner(set, i, { ...enviado, estado: 'rechazado', mensaje: msg });
+        return { set, error: msg };
+      }
       const trackId = r.trackId ?? r.zipKey ?? null;
       const destino = this.destino(r);
       const aceptadoSet = destino === 'rejected' ? mensajeSetAceptado(r.mensajes, base.testSetId) : null;
@@ -549,7 +559,9 @@ export class HabilitacionFacturaService {
         set = { ...this.poner(set, i, { ...enviado, estado: 'set_aceptado', mensaje: aceptadoSet }), aceptadoPorDian: true };
       } else if (trackId || destino === 'sent') {
         // En vuelo: con trackId se consulta por él; sin respuesta, por su CUFE. Nunca se reenvía.
-        set = this.poner(set, i, { ...enviado, estado: 'enviado', trackId, mensaje: null, enviadoAt: ahora.toISOString() });
+        // Sin trackId queda el motivo (timeout, red) para que se vea por qué no hubo respuesta.
+        const mensaje = trackId ? null : this.texto(r);
+        set = this.poner(set, i, { ...enviado, estado: 'enviado', trackId, mensaje, enviadoAt: ahora.toISOString() });
       } else if (destino === 'accepted') {
         set = this.poner(set, i, { ...enviado, estado: 'aceptado', mensaje: null });
       } else {
@@ -599,7 +611,7 @@ export class HabilitacionFacturaService {
         actual = this.poner(actual, i, {
           ...d,
           estado: 'rechazado',
-          mensaje: 'El envío se cortó antes de llegar a la DIAN; se reenvía con número nuevo.',
+          mensaje: mensajeNoRecibido(d.mensaje, this.texto(r)),
         });
       }
       // Sin veredicto: sigue enviado (la DIAN aún valida o no hubo red).
