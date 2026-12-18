@@ -554,7 +554,7 @@ export class HabilitacionFacturaService {
       }
       const trackId = r.trackId ?? r.zipKey ?? null;
       const destino = this.destino(r);
-      const aceptadoSet = destino === 'rejected' ? mensajeSetAceptado(r.mensajes, base.testSetId) : null;
+      const aceptadoSet = this.veredictoDelSet(r, destino, base.testSetId);
       if (aceptadoSet) {
         set = { ...this.poner(set, i, { ...enviado, estado: 'set_aceptado', mensaje: aceptadoSet }), aceptadoPorDian: true };
       } else if (trackId || destino === 'sent') {
@@ -592,7 +592,7 @@ export class HabilitacionFacturaService {
         transmisor.consultar({ trackId: d.trackId ?? undefined, cufe: d.codigo ?? undefined, ...p }),
       );
       const destino = this.destino(r);
-      const aceptadoSet = destino === 'rejected' ? mensajeSetAceptado(r.mensajes, actual.testSetId) : null;
+      const aceptadoSet = this.veredictoDelSet(r, destino, actual.testSetId);
       if (aceptadoSet) {
         actual = { ...this.poner(actual, i, { ...d, estado: 'set_aceptado', mensaje: aceptadoSet }), aceptadoPorDian: true };
       } else if (destino === 'accepted') {
@@ -613,6 +613,10 @@ export class HabilitacionFacturaService {
           estado: 'rechazado',
           mensaje: mensajeNoRecibido(d.mensaje, this.texto(r)),
         });
+      } else if (r.origen === 'dian' && r.mensajes.length > 0) {
+        // Sin veredicto pero con texto de la DIAN: se guarda para que la pantalla muestre qué contestó
+        // (antes quedaba en «enviado» sin mensaje y no había cómo saber por qué no avanzaba).
+        actual = this.poner(actual, i, { ...d, mensaje: this.texto(r) });
       }
       // Sin veredicto: sigue enviado (la DIAN aún valida o no hubo red).
     }
@@ -620,6 +624,19 @@ export class HabilitacionFacturaService {
   }
 
   // ── Utilidades ────────────────────────────────────────────────────────────
+
+  /**
+   * «Set de prueba … se encuentra Aceptado» es el veredicto del SET, venga como venga. La DIAN lo manda con
+   * IsValid=false, StatusCode 2 y SIN errores, y `mapearDianResponse` lo traduce como `PENDIENTE_DIAN` (sin
+   * veredicto), no como rechazo. Antes solo se buscaba la frase en un rechazo, así que con StatusCode 2 nunca se
+   * leía: en producción (Crunchy Munch, 2026-12-13 a 18) la NC y la ND quedaron cinco días en «enviado» con el set
+   * ya aceptado. Solo cuenta una respuesta de la DIAN (no del adaptador) que no sea una aceptación del documento:
+   * esa la trata la rama `accepted`.
+   */
+  private veredictoDelSet(r: RespuestaDian, destino: 'accepted' | 'rejected' | 'sent', testSetId: string): string | null {
+    if (r.origen !== 'dian' || destino === 'accepted') return null;
+    return mensajeSetAceptado(r.mensajes ?? [], testSetId);
+  }
 
   private poner(set: SetHabilitacion, i: number, d: DocSet): SetHabilitacion {
     return { ...set, documentos: set.documentos.map((x, j) => (j === i ? d : x)) };

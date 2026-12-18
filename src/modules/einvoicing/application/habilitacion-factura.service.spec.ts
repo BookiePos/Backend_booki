@@ -323,6 +323,50 @@ describe('HabilitacionFacturaService', () => {
     expect(v.documentos[0]!.estado).toBe('set_aceptado');
   });
 
+  it('GetStatusZip con StatusCode 2 y «Set de prueba … Aceptado» (PENDIENTE_DIAN) aprueba el set (Crunchy Munch)', async () => {
+    const { s, marcados, opts, filas, envios } = armar();
+    await dentro(() => s.iniciar(SEDE, owner));
+    await dentro(() => s.consultar(SEDE, owner));
+    await dentro(() => s.iniciar(SEDE, owner)); // salen las notas
+    const notas = filas[0].conjunto.documentos.filter((d: any) => d.tipo === 'nc' || d.tipo === 'nd');
+    expect(notas.length).toBeGreaterThan(0);
+    for (const n of notas) n.estado = 'enviado';
+    // Respuesta literal de la DIAN en producción (2026-12-18), ya traducida por mapearDianResponse.
+    opts.consulta = {
+      ok: false,
+      origen: 'dian',
+      codigo: 'PENDIENTE_DIAN',
+      mensajes: ['Set de prueba con identificador TS se encuentra Aceptado.'],
+    };
+    envios.length = 0;
+    const v = await dentro(() => s.consultar(SEDE, owner));
+    expect(v.aprobada).toBe(true);
+    expect(v.listoParaProduccion).toBe(true);
+    expect(marcados).toEqual([[EMISOR.id, 'fe']]);
+    expect(envios).toHaveLength(0);
+    expect(v.documentos.filter((d) => d.tipo === 'nc' || d.tipo === 'nd').every((d) => d.estado === 'set_aceptado')).toBe(true);
+  });
+
+  it('la frase del set aceptado que viene del adaptador (no de la DIAN) no aprueba nada', async () => {
+    const { s, marcados, opts, filas } = armar();
+    await dentro(() => s.iniciar(SEDE, owner));
+    filas[0].conjunto.documentos[0].estado = 'enviado';
+    opts.consulta = { ok: false, origen: 'adapter', codigo: 'RED', mensajes: ['Set de prueba con identificador TS se encuentra Aceptado.'] };
+    const v = await dentro(() => s.consultar(SEDE, owner));
+    expect(v.listoParaProduccion).toBe(false);
+    expect(marcados).toHaveLength(0);
+    expect(filas[0].conjunto.documentos[0].estado).toBe('enviado');
+  });
+
+  it('sin veredicto, guarda lo que contestó la DIAN para mostrarlo', async () => {
+    const { s, opts, filas } = armar();
+    await dentro(() => s.iniciar(SEDE, owner));
+    filas[0].conjunto.documentos[0].estado = 'enviado';
+    opts.consulta = { ok: false, origen: 'dian', codigo: 'PENDIENTE_DIAN', mensajes: ['Batch en proceso de validación.'] };
+    const v = await dentro(() => s.consultar(SEDE, owner));
+    expect(v.documentos[0]).toMatchObject({ estado: 'enviado', mensaje: 'Batch en proceso de validación.' });
+  });
+
   it('un set cortado en enviando se reconsulta por CUFE y no se reenvía con otro CUFE', async () => {
     const { s, filas, envios } = armar();
     await dentro(() => s.iniciar(SEDE, owner));
