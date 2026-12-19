@@ -11,7 +11,10 @@ import type {
 import { ClaveDuplicadaError } from '../../domain/repositories/errores';
 import { ESTADOS_ABIERTOS } from '../../domain/sale-return';
 import { SaleReturn, SaleReturnDocument } from '../schemas/sale-return.schema';
-import { aPlano, esClaveDuplicada, idValido, oid } from './plano';
+import { aPlano, conObjectIds, esClaveDuplicada, idValido, oid } from './plano';
+
+/** Referencias de la devolución que se guardan como ObjectId (el esquema las deja Mixed). */
+const REFS_DEVOLUCION = ['saleId', 'sedeId', 'customerId', 'lines.productId', 'components.productId'] as const;
 
 const plano = (doc: SaleReturnDocument): DevolucionData => aPlano<DevolucionData>(doc);
 
@@ -26,7 +29,7 @@ export class DevolucionMongoRepository implements DevolucionRepository {
 
   async crear(datos: NuevaDevolucion): Promise<DevolucionData> {
     try {
-      const doc = await this.devoluciones.create(datos as never);
+      const doc = await this.devoluciones.create(conObjectIds(datos, REFS_DEVOLUCION) as never);
       return plano(doc);
     } catch (err) {
       if (esClaveDuplicada(err)) throw new ClaveDuplicadaError('llave_de_devolucion');

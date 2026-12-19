@@ -12,7 +12,7 @@ import {
   PlatformSettlement,
   PlatformSettlementDocument,
 } from '../schemas/platform-settlement.schema';
-import { aPlano, idValido, oid } from './plano';
+import { aPlano, conObjectIds, idValido, oid } from './plano';
 
 const plano = (doc: PlatformSettlementDocument): LiquidacionPlataformaData =>
   aPlano<LiquidacionPlataformaData>(doc);
@@ -25,7 +25,7 @@ export class LiquidacionPlataformaMongoRepository implements LiquidacionPlatafor
   ) {}
 
   async crear(datos: NuevaLiquidacionPlataforma): Promise<LiquidacionPlataformaData> {
-    const doc = await this.liquidaciones.create(datos as never);
+    const doc = await this.liquidaciones.create(conObjectIds(datos, ['sedeId', 'saleIds']) as never);
     return plano(doc);
   }
 

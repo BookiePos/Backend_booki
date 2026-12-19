@@ -10,7 +10,10 @@ import type {
 } from '../../domain/repositories/cuenta.repository';
 import { ClaveDuplicadaError } from '../../domain/repositories/errores';
 import { Order, OrderDocument } from '../schemas/order.schema';
-import { aPlano, esClaveDuplicada, idValido, oid } from './plano';
+import { aPlano, conObjectIds, esClaveDuplicada, idValido, oid } from './plano';
+
+/** Referencias de la cuenta que se guardan como ObjectId (el esquema las deja Mixed). */
+const REFS_CUENTA = ['sedeId', 'saleId', 'restaurantOrderId', 'lines.productId'] as const;
 
 const plano = (doc: OrderDocument): CuentaData => aPlano<CuentaData>(doc);
 
@@ -21,7 +24,7 @@ export class CuentaMongoRepository implements CuentaRepository {
 
   async crear(datos: NuevaCuenta): Promise<CuentaData> {
     try {
-      const doc = await this.cuentas.create(datos as never);
+      const doc = await this.cuentas.create(conObjectIds(datos, REFS_CUENTA) as never);
       return plano(doc);
     } catch (err) {
       if (esClaveDuplicada(err)) throw new ClaveDuplicadaError('numero_de_cuenta');
@@ -45,7 +48,7 @@ export class CuentaMongoRepository implements CuentaRepository {
     const doc = await this.cuentas.findById(id).exec();
     if (!doc) return null;
     // `set(campo, undefined)` quita el campo, igual que asignarlo en el documento.
-    for (const [campo, valor] of Object.entries(cambios)) doc.set(campo, valor);
+    for (const [campo, valor] of Object.entries(conObjectIds(cambios, REFS_CUENTA))) doc.set(campo, valor);
     await doc.save();
     return plano(doc);
   }

@@ -454,3 +454,65 @@ describe('NotaSinReferenciaMongoRepository', () => {
     await repo.eliminar(A);
   });
 });
+
+describe('Referencias guardadas como ObjectId (el esquema las deja Mixed y no convierte)', () => {
+  const esOid = (v: unknown) => v instanceof Types.ObjectId;
+  const guardado = (m: any) => m.create.mock.calls[0][0];
+
+  it('VentaMongoRepository.crear: sede, caja, cliente y los productos/lotes de líneas, componentes y faltantes', async () => {
+    const m: any = { create: vi.fn(async () => doc({})) };
+    await new VentaMongoRepository(m).crear({
+      sedeId: A,
+      customerId: B,
+      cajaSessionId: B,
+      orderId: A,
+      offlineTurnoOrigenId: B,
+      seller: { name: 'Ana', employeeId: A },
+      lines: [{ productId: A, qty: 1 }],
+      components: [{ productId: B, qty: 1, consumedLots: [{ lotId: A, qty: 1 }, { qty: 2 }] }],
+      packaging: [{ productId: A, qty: 1 }],
+      delivery: { zoneId: B },
+      offlineOverride: { faltantes: [{ productId: A, qty: 1, status: 'pendiente' }] },
+    } as never);
+    const v = guardado(m);
+    for (const ref of [v.sedeId, v.customerId, v.cajaSessionId, v.orderId, v.offlineTurnoOrigenId, v.seller.employeeId])
+      expect(esOid(ref)).toBe(true);
+    expect(esOid(v.lines[0].productId)).toBe(true);
+    expect(esOid(v.components[0].productId)).toBe(true);
+    expect(esOid(v.components[0].consumedLots[0].lotId)).toBe(true);
+    expect(v.components[0].consumedLots[1].lotId).toBeUndefined();
+    expect(esOid(v.packaging[0].productId)).toBe(true);
+    expect(esOid(v.delivery.zoneId)).toBe(true);
+    expect(esOid(v.offlineOverride.faltantes[0].productId)).toBe(true);
+    // Lo que no es referencia queda como estaba.
+    expect(v.seller.name).toBe('Ana');
+  });
+
+  it('CuentaMongoRepository.crear y DevolucionMongoRepository.crear', async () => {
+    const m: any = { create: vi.fn(async () => doc({})) };
+    await new CuentaMongoRepository(m).crear({ sedeId: A, lines: [{ productId: B }], restaurantOrderId: B } as never);
+    const c = guardado(m);
+    expect([c.sedeId, c.restaurantOrderId, c.lines[0].productId].every(esOid)).toBe(true);
+
+    const d: any = { create: vi.fn(async () => doc({})) };
+    await new DevolucionMongoRepository(d).crear({
+      saleId: A,
+      sedeId: B,
+      customerId: A,
+      lines: [{ productId: B }],
+      components: [{ productId: A }],
+    } as never);
+    const r = guardado(d);
+    expect([r.saleId, r.sedeId, r.customerId, r.lines[0].productId, r.components[0].productId].every(esOid)).toBe(true);
+  });
+
+  it('LiquidacionPlataformaMongoRepository.crear y NotaSinReferenciaMongoRepository.crear', async () => {
+    const l: any = { create: vi.fn(async () => doc({})) };
+    await new LiquidacionPlataformaMongoRepository(l).crear({ sedeId: A, saleIds: [A, B] } as never);
+    expect(esOid(guardado(l).sedeId) && guardado(l).saleIds.every(esOid)).toBe(true);
+
+    const n: any = { create: vi.fn(async () => doc({})) };
+    await new NotaSinReferenciaMongoRepository(n).crear({ sedeId: A, customerId: B } as never);
+    expect(esOid(guardado(n).sedeId) && esOid(guardado(n).customerId)).toBe(true);
+  });
+});

@@ -9,7 +9,7 @@ import type {
   NuevaNotaSinReferencia,
 } from '../../domain/repositories/nota-sin-referencia.repository';
 import { NotaSinReferencia, NotaSinReferenciaDocument } from '../schemas/nota-sin-referencia.schema';
-import { aPlano, esClaveDuplicada, idValido, oid } from './plano';
+import { aPlano, conObjectIds, esClaveDuplicada, idValido, oid } from './plano';
 
 const plano = (doc: NotaSinReferenciaDocument): NotaSinReferenciaData => aPlano<NotaSinReferenciaData>(doc);
 
@@ -20,7 +20,7 @@ export class NotaSinReferenciaMongoRepository implements NotaSinReferenciaReposi
 
   async crear(datos: NuevaNotaSinReferencia): Promise<NotaSinReferenciaData> {
     try {
-      const doc = await this.notas.create(datos as never);
+      const doc = await this.notas.create(conObjectIds(datos, ['sedeId', 'customerId', 'asignaciones.saleId']) as never);
       return plano(doc);
     } catch (err) {
       if (esClaveDuplicada(err)) throw new ClaveDuplicadaError('llave_de_nota');

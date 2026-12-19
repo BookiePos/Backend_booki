@@ -482,13 +482,23 @@ describe('ventas offline · reserva y sincronización', () => {
     // El faltante se costea al último costo y queda pendiente de regularizar.
     expect(sale.offlineOverride?.faltantes).toEqual([
       expect.objectContaining({
-        productId: INV,
+        // El servicio devuelve cadenas; lo guardado se comprueba abajo en crudo.
+        productId: INV.toString(),
         qty: 1,
         unitCost: 4_000,
         cost: 4_000,
         status: 'pendiente',
       }),
     ]);
+    // En la base las referencias de la venta son ObjectId (el esquema las deja
+    // Mixed: si el repositorio no las convierte, los filtros con `oid` no las ven).
+    const cruda = await base().collection('sales').findOne({ _id: new Types.ObjectId(sale.id) });
+    const faltantes = (cruda?.offlineOverride as { faltantes: { productId: unknown }[] }).faltantes;
+    expect(faltantes[0].productId).toBeInstanceOf(Types.ObjectId);
+    expect(cruda?.sedeId).toBeInstanceOf(Types.ObjectId);
+    expect(cruda?.cajaSessionId).toBeInstanceOf(Types.ObjectId);
+    expect((cruda?.lines as { productId: unknown }[])[0].productId).toBeInstanceOf(Types.ObjectId);
+    expect((cruda?.components as { productId: unknown }[])[0].productId).toBeInstanceOf(Types.ObjectId);
     const stockDoc = await base().collection('stock_items').findOne({ productId: INV });
     expect(stockDoc?.qty).toBe(0);
 

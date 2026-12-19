@@ -43,3 +43,29 @@ export const idValido = (id: string): boolean => Types.ObjectId.isValid(id);
 export function esClaveDuplicada(err: unknown): err is { code: number; keyPattern?: Record<string, unknown>; message?: string } {
   return (err as { code?: number })?.code === 11000;
 }
+
+/**
+ * Las referencias de un documento nuevo, de cadena a ObjectId. Con Mongoose 9
+ * los `@Prop({ type: Types.ObjectId })` quedan Mixed y NO convierten, así que
+ * el repositorio lo hace: lo guardado debe ser lo que guardaba el servicio antes
+ * (ObjectId) para que los filtros con `oid(...)` lo encuentren.
+ *
+ * Cada ruta es de puntos y atraviesa arreglos (`lines.consumedLots.lotId`).
+ * Solo se convierten cadenas que son un ObjectId válido de 24 hex; lo demás
+ * (ausentes, `null`, ya-ObjectId) queda tal cual. No muta la entrada.
+ */
+export function conObjectIds<T>(datos: T, rutas: readonly string[]): T {
+  const convertir = (valor: unknown, partes: readonly string[]): unknown => {
+    if (Array.isArray(valor)) return valor.map((v) => convertir(v, partes));
+    if (valor === null || typeof valor !== 'object' || valor instanceof Date || esObjectId(valor)) return valor;
+    const [campo, ...resto] = partes;
+    const obj = valor as Record<string, unknown>;
+    if (!(campo in obj)) return valor;
+    const actual = obj[campo];
+    if (resto.length > 0) return { ...obj, [campo]: convertir(actual, resto) };
+    const aId = (v: unknown): unknown =>
+      typeof v === 'string' && /^[0-9a-fA-F]{24}$/.test(v) ? new Types.ObjectId(v) : v;
+    return { ...obj, [campo]: Array.isArray(actual) ? actual.map(aId) : aId(actual) };
+  };
+  return rutas.reduce((acc, ruta) => convertir(acc, ruta.split('.')), datos as unknown) as T;
+}

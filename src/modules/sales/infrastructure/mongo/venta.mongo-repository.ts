@@ -14,7 +14,7 @@ import type {
 } from '../../domain/repositories/venta.repository';
 import type { VentaData } from '../../domain/venta';
 import { Sale, SaleDocument } from '../schemas/sale.schema';
-import { aPlano, esClaveDuplicada, idValido, oid } from './plano';
+import { aPlano, conObjectIds, esClaveDuplicada, idValido, oid } from './plano';
 
 const plano = (doc: SaleDocument): VentaData => aPlano<VentaData>(doc);
 
@@ -27,6 +27,24 @@ function restriccionDe(err: { keyPattern?: Record<string, unknown>; message?: st
   if (err.keyPattern?.saleNumber !== undefined) return 'numero_de_venta';
   return 'desconocida';
 }
+
+/** Referencias que la venta guarda como ObjectId (el esquema las deja Mixed y no convierte). */
+const REFS_VENTA = [
+  'sedeId',
+  'customerId',
+  'cajaSessionId',
+  'orderId',
+  'offlineTurnoOrigenId',
+  'seller.employeeId',
+  'lines.productId',
+  'lines.consumedLots.lotId',
+  'components.productId',
+  'components.consumedLots.lotId',
+  'packaging.productId',
+  'delivery.zoneId',
+  'platform.settlementId',
+  'offlineOverride.faltantes.productId',
+] as const;
 
 /** Lo que aporta cada venta a un total de plataforma: lo cobrado más el domicilio. */
 const MONTO_PEDIDO = { $add: ['$total', { $ifNull: ['$deliveryFee', 0] }] };
@@ -42,7 +60,7 @@ export class VentaMongoRepository implements VentaRepository {
 
   async crear(datos: NuevaVenta): Promise<VentaData> {
     try {
-      const doc = await this.ventas.create(datos as never);
+      const doc = await this.ventas.create(conObjectIds(datos, REFS_VENTA) as never);
       return plano(doc);
     } catch (err) {
       if (esClaveDuplicada(err)) throw new ClaveDuplicadaError(restriccionDe(err));
