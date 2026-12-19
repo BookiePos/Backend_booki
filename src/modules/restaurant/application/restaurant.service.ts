@@ -1,23 +1,27 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  RestaurantTable,
-  RestaurantTableDocument,
-} from '../infrastructure/schemas/restaurant-table.schema';
+  MESA_REPOSITORY,
+  type MesaRepository,
+} from '../domain/repositories/mesa.repository';
 import {
-  RestaurantOrder,
-  RestaurantOrderDocument,
-} from '../infrastructure/schemas/restaurant-order.schema';
+  COMANDA_REPOSITORY,
+  type ComandaRepository,
+} from '../domain/repositories/comanda.repository';
+import type {
+  ComandaData,
+  MesaData,
+  NuevoItemComanda,
+} from '../domain/restaurante';
 import {
-  Counter,
-  CounterDocument,
-} from '../../sales/infrastructure/schemas/counter.schema';
+  CONTADOR_REPOSITORY,
+  type ContadorRepository,
+} from '../../sales/domain/repositories/contador.repository';
 import { OrdersService } from '../../sales/application/orders.service';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import {
@@ -41,23 +45,18 @@ import {
   UpdateTableDto,
 } from './dto/restaurant.dto';
 
-/** Ítem de comanda con su _id de subdocumento (schema con _id:true). */
-type OrderItemWithId = RestaurantOrderDocument['items'][number] & {
-  _id: Types.ObjectId;
-  sentToKitchen: boolean;
-};
 
 @Injectable()
 export class RestaurantService {
   private readonly logger = new Logger(RestaurantService.name);
 
   constructor(
-    @InjectModel(RestaurantTable.name)
-    private readonly tables: Model<RestaurantTableDocument>,
-    @InjectModel(RestaurantOrder.name)
-    private readonly orders: Model<RestaurantOrderDocument>,
-    @InjectModel(Counter.name)
-    private readonly counterModel: Model<CounterDocument>,
+    @Inject(MESA_REPOSITORY)
+    private readonly tables: MesaRepository,
+    @Inject(COMANDA_REPOSITORY)
+    private readonly orders: ComandaRepository,
+    @Inject(CONTADOR_REPOSITORY)
+    private readonly contadores: ContadorRepository,
     private readonly params: ParamsService,
     private readonly tax: TaxService,
     private readonly posOrders: OrdersService,
@@ -100,25 +99,14 @@ export class RestaurantService {
 
   // ── Mesas ──────────────────────────────────────────────────────────────────
 
-  async listTables(
-    user: JwtUser,
-    sedeId?: string,
-  ): Promise<RestaurantTableDocument[]> {
-    const filter: Record<string, unknown> = {};
-    const scope = this.resolveScope(user, sedeId);
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    return this.tables.find(filter).sort({ zone: 1, name: 1 }).exec();
+  async listTables(user: JwtUser, sedeId?: string): Promise<MesaData[]> {
+    return this.tables.listar(this.resolveScope(user, sedeId));
   }
 
-  async createTable(
-    dto: CreateTableDto,
-    user: JwtUser,
-  ): Promise<RestaurantTableDocument> {
+  async createTable(dto: CreateTableDto, user: JwtUser): Promise<MesaData> {
     assertSedeAccess(user, dto.sedeId);
-    return this.tables.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
+    return this.tables.crear({
+      sedeId: dto.sedeId,
       name: dto.name,
       zone: dto.zone?.trim() || 'Principal',
       seats: dto.seats ?? 4,
@@ -130,13 +118,15 @@ export class RestaurantService {
     id: string,
     dto: UpdateTableDto,
     user: JwtUser,
-  ): Promise<RestaurantTableDocument> {
-    const table = await this.tableOrFail(id, user);
-    if (dto.name !== undefined) table.name = dto.name;
-    if (dto.zone !== undefined) table.zone = dto.zone;
-    if (dto.seats !== undefined) table.seats = dto.seats;
-    if (dto.active !== undefined) table.active = dto.active;
-    await table.save();
+  ): Promise<MesaData> {
+    await this.tableOrFail(id, user);
+    const table = await this.tables.actualizar(id, {
+      name: dto.name,
+      zone: dto.zone,
+      seats: dto.seats,
+      active: dto.active,
+    });
+    if (!table) throw new NotFoundException('Mesa no encontrada');
     return table;
   }
 
@@ -145,7 +135,7 @@ export class RestaurantService {
     if (table.status !== 'free' || table.currentOrderId) {
       throw new BadRequestException('No se elimina una mesa ocupada');
     }
-    await table.deleteOne();
+    await this.tables.eliminar(id);
   }
 
   // ── Comandas ────────────────────────────────────────────────────────────────
@@ -153,44 +143,37 @@ export class RestaurantService {
   async listOrders(
     user: JwtUser,
     query: { sedeId?: string; status?: string },
-  ): Promise<RestaurantOrderDocument[]> {
-    const filter: Record<string, unknown> = {};
-    const scope = this.resolveScope(user, query.sedeId);
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.status) filter.status = query.status;
-    const list = await this.orders.find(filter).sort({ createdAt: -1 }).exec();
+  ): Promise<ComandaData[]> {
+    const list = await this.orders.listar({
+      sedeIds: this.resolveScope(user, query.sedeId),
+      estado: query.status,
+    });
     return Promise.all(list.map((o) => this.reconcileFromPos(o)));
   }
 
-  async getOrder(id: string, user: JwtUser): Promise<RestaurantOrderDocument> {
-    const order = await this.orders.findById(id).exec();
+  async getOrder(id: string, user: JwtUser): Promise<ComandaData> {
+    const order = await this.orders.buscarPorId(id);
     if (!order) throw new NotFoundException('Comanda no encontrada');
-    assertSedeAccess(user, order.sedeId.toString());
+    assertSedeAccess(user, order.sedeId);
     return this.reconcileFromPos(order);
   }
 
   /** Abre una comanda en una mesa libre y la marca ocupada. */
-  async openOrder(
-    dto: OpenOrderDto,
-    user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  async openOrder(dto: OpenOrderDto, user: JwtUser): Promise<ComandaData> {
     const table = await this.tableOrFail(dto.tableId, user);
     if (!table.active) throw new BadRequestException('La mesa está inactiva');
     if (table.status !== 'free' || table.currentOrderId) {
       throw new BadRequestException('La mesa ya tiene una comanda abierta');
     }
     const { incRate, tipRate } = await this.resolveRates();
-    const order = await this.orders.create({
+    const order = await this.orders.crear({
       number: await this.nextNumber(),
       sedeId: table.sedeId,
-      tableId: table._id,
+      tableId: table.id,
       tableName: table.name,
       zone: table.zone,
       guests: dto.guests ?? 1,
       status: 'open',
-      items: [],
       subtotal: 0,
       incRate,
       incAmount: 0,
@@ -200,9 +183,7 @@ export class RestaurantService {
       total: 0,
       waiterEmail: user.email,
     });
-    table.status = 'occupied';
-    table.currentOrderId = order._id;
-    await table.save();
+    await this.tables.ocupar(table.id, order.id);
     return order;
   }
 
@@ -210,54 +191,56 @@ export class RestaurantService {
     id: string,
     dto: AddItemsDto,
     user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  ): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     this.assertEditable(order);
-    for (const it of dto.items) {
-      order.items.push({
-        productId: it.productId ? new Types.ObjectId(it.productId) : undefined,
-        name: it.name,
-        qty: it.qty,
-        unitPrice: it.unitPrice,
-        note: it.note,
-        station: it.station,
-        sentToKitchen: false,
-      } as unknown as (typeof order.items)[number]);
-    }
-    this.recomputeTotals(order);
-    await order.save();
-    return order;
+    const nuevos: NuevoItemComanda[] = dto.items.map((it) => ({
+      productId: it.productId,
+      name: it.name,
+      qty: it.qty,
+      unitPrice: it.unitPrice,
+      note: it.note,
+      station: it.station,
+      sentToKitchen: false,
+    }));
+    const actualizada = await this.orders.agregarItems(
+      id,
+      nuevos,
+      this.totales(order, [...order.items, ...nuevos]),
+    );
+    if (!actualizada) throw new NotFoundException('Comanda no encontrada');
+    return actualizada;
   }
 
   async removeItem(
     id: string,
     itemId: string,
     user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  ): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     this.assertEditable(order);
-    // Los ítems son subdocumentos con _id propio (schema con _id:true).
-    const items = order.items as unknown as (OrderItemWithId)[];
-    const idx = items.findIndex((i) => i._id.toString() === itemId);
+    // Los ítems son subdocumentos con _id propio.
+    const idx = order.items.findIndex((i) => i._id === itemId);
     if (idx === -1) {
       throw new NotFoundException('Ítem no encontrado en la comanda');
     }
-    if (items[idx]!.sentToKitchen) {
+    if (order.items[idx]!.sentToKitchen) {
       throw new BadRequestException(
         'No se elimina un ítem ya enviado a cocina; anúlalo con autorización',
       );
     }
-    order.items.splice(idx, 1);
-    this.recomputeTotals(order);
-    await order.save();
-    return order;
+    const restantes = order.items.filter((_, i) => i !== idx);
+    const actualizada = await this.orders.quitarItem(
+      id,
+      itemId,
+      this.totales(order, restantes),
+    );
+    if (!actualizada) throw new NotFoundException('Comanda no encontrada');
+    return actualizada;
   }
 
   /** Envía a cocina: marca los ítems pendientes e imprime comanda (estado). */
-  async sendToKitchen(
-    id: string,
-    user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  async sendToKitchen(id: string, user: JwtUser): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
@@ -266,18 +249,11 @@ export class RestaurantService {
     if (pending.length === 0) {
       throw new BadRequestException('No hay ítems nuevos por enviar a cocina');
     }
-    for (const i of pending) i.sentToKitchen = true;
-    order.status = 'sent';
-    order.sentAt = new Date();
-    await order.save();
-    return order;
+    return this.guardada(await this.orders.enviarACocina(id, new Date()));
   }
 
   /** El cliente pide la cuenta. */
-  async requestBill(
-    id: string,
-    user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  async requestBill(id: string, user: JwtUser): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     if (order.items.length === 0) {
       throw new BadRequestException('La comanda no tiene ítems');
@@ -285,13 +261,12 @@ export class RestaurantService {
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
     }
-    order.status = 'billed';
-    order.billedAt = new Date();
-    await order.save();
-    await this.tables
-      .updateOne({ _id: order.tableId }, { status: 'bill_requested' })
-      .exec();
-    return order;
+    const actualizada = await this.orders.actualizar(id, {
+      status: 'billed',
+      billedAt: new Date(),
+    });
+    await this.tables.cambiarEstado(order.tableId, 'bill_requested');
+    return this.guardada(actualizada);
   }
 
   /** Ajusta la propina: rechazarla (accepted=false) la deja en 0. */
@@ -299,14 +274,18 @@ export class RestaurantService {
     id: string,
     dto: SetTipDto,
     user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  ): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     this.assertNotClosed(order);
-    if (dto.rate !== undefined) order.tipRate = dto.rate;
-    if (dto.accepted !== undefined) order.tipAccepted = dto.accepted;
-    this.recomputeTotals(order);
-    await order.save();
-    return order;
+    const tipRate = dto.rate ?? order.tipRate;
+    const tipAccepted = dto.accepted ?? order.tipAccepted;
+    return this.guardada(
+      await this.orders.actualizar(id, {
+        tipRate: dto.rate,
+        tipAccepted: dto.accepted,
+        totales: this.totales({ ...order, tipRate, tipAccepted }),
+      }),
+    );
   }
 
   /**
@@ -323,10 +302,7 @@ export class RestaurantService {
    * caja abierta y una guarda de concurrencia — y arriesga DOBLE CONTEO si la
    * comanda además se cobra por el POS. Decisión de negocio pendiente del dueño.
    */
-  async closeOrder(
-    id: string,
-    user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  async closeOrder(id: string, user: JwtUser): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
@@ -334,12 +310,13 @@ export class RestaurantService {
     if (order.items.length === 0) {
       throw new BadRequestException('No se cierra una comanda vacía');
     }
-    this.recomputeTotals(order);
-    order.status = 'closed';
-    order.closedAt = new Date();
-    await order.save();
+    const cerrada = await this.orders.actualizar(id, {
+      totales: this.totales(order),
+      status: 'closed',
+      closedAt: new Date(),
+    });
     await this.freeTable(order);
-    return order;
+    return this.guardada(cerrada);
   }
 
   /**
@@ -348,10 +325,7 @@ export class RestaurantService {
    * ítems sean productos del catálogo. Idempotente: si ya fue enviada, devuelve
    * la comanda sin duplicar la cuenta.
    */
-  async sendToCaja(
-    id: string,
-    user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  async sendToCaja(id: string, user: JwtUser): Promise<ComandaData> {
     const order = await this.getOrder(id, user); // reconcilia de paso
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
@@ -372,17 +346,17 @@ export class RestaurantService {
       );
     }
 
-    this.recomputeTotals(order);
+    const totales = this.totales(order);
     const note =
       `Restaurante · ${nombreDeMesa(order.tableName)} · Comanda ${order.number}` +
-      (order.tipAmount > 0 ? ` · Propina sugerida $${order.tipAmount}` : '');
+      (totales.tipAmount > 0 ? ` · Propina sugerida $${totales.tipAmount}` : '');
     const posOrder = await this.posOrders.open(
       {
-        sedeId: order.sedeId.toString(),
+        sedeId: order.sedeId,
         label: nombreDeMesa(order.tableName),
         note,
         lines: order.items.map((i) => ({
-          productId: i.productId!.toString(),
+          productId: i.productId!,
           qty: i.qty,
         })),
       },
@@ -390,13 +364,13 @@ export class RestaurantService {
       order.id,
     );
 
-    order.posOrderId = new Types.ObjectId(posOrder._id);
-    order.status = 'billed';
-    await order.save();
-    await this.tables
-      .updateOne({ _id: order.tableId }, { status: 'bill_requested' })
-      .exec();
-    return order;
+    const enviada = await this.orders.actualizar(id, {
+      totales,
+      posOrderId: posOrder._id,
+      status: 'billed',
+    });
+    await this.tables.cambiarEstado(order.tableId, 'bill_requested');
+    return this.guardada(enviada);
   }
 
   /**
@@ -405,25 +379,28 @@ export class RestaurantService {
    * reabre la comanda para poder reenviarla. Best-effort: si la cuenta no
    * existe o falla la consulta, la comanda queda como está.
    */
-  private async reconcileFromPos(
-    order: RestaurantOrderDocument,
-  ): Promise<RestaurantOrderDocument> {
+  private async reconcileFromPos(order: ComandaData): Promise<ComandaData> {
     if (!order.posOrderId || order.status !== 'billed') return order;
     let pos: Awaited<ReturnType<OrdersService['getOrFail']>>;
     try {
-      pos = await this.posOrders.getOrFail(order.posOrderId.toString());
+      pos = await this.posOrders.getOrFail(order.posOrderId);
     } catch {
       return order;
     }
     if (pos.status === 'closed') {
-      order.status = 'closed';
-      order.closedAt = pos.closedAt ?? new Date();
-      await order.save();
+      const cerrada = await this.orders.actualizar(order.id, {
+        status: 'closed',
+        closedAt: pos.closedAt ?? new Date(),
+      });
       await this.freeTable(order);
-    } else if (pos.status === 'void') {
-      order.set('posOrderId', undefined);
-      order.status = 'open';
-      await order.save();
+      return cerrada ?? order;
+    }
+    if (pos.status === 'void') {
+      const reabierta = await this.orders.actualizar(order.id, {
+        status: 'open',
+        posOrderId: null,
+      });
+      return reabierta ?? order;
     }
     return order;
   }
@@ -432,31 +409,37 @@ export class RestaurantService {
     id: string,
     dto: CancelOrderDto,
     user: JwtUser,
-  ): Promise<RestaurantOrderDocument> {
+  ): Promise<ComandaData> {
     const order = await this.getOrder(id, user);
     if (order.status === 'closed') {
       throw new BadRequestException('No se anula una comanda ya cerrada');
     }
-    order.status = 'cancelled';
-    order.cancelReason = dto.reason;
-    order.closedAt = new Date();
-    await order.save();
+    const anulada = await this.orders.actualizar(id, {
+      status: 'cancelled',
+      cancelReason: dto.reason,
+      closedAt: new Date(),
+    });
     await this.freeTable(order);
-    return order;
+    return this.guardada(anulada);
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────────────
 
   /** Precuenta: el INC va incluido en la carta, como lo cobra el POS. */
-  private recomputeTotals(order: RestaurantOrderDocument): void {
-    const t = totalesDeComanda(order.items, order.incRate, order.tipRate, order.tipAccepted);
-    order.subtotal = t.subtotal;
-    order.incAmount = t.incAmount;
-    order.tipAmount = t.tipAmount;
-    order.total = t.total;
+  private totales(
+    order: Pick<ComandaData, 'items' | 'incRate' | 'tipRate' | 'tipAccepted'>,
+    items: { unitPrice: number; qty: number }[] = order.items,
+  ) {
+    return totalesDeComanda(items, order.incRate, order.tipRate, order.tipAccepted);
   }
 
-  private assertEditable(order: RestaurantOrderDocument): void {
+  /** La comanda tras escribirla: si desapareció a mitad de camino, es un 404. */
+  private guardada(order: ComandaData | null): ComandaData {
+    if (!order) throw new NotFoundException('Comanda no encontrada');
+    return order;
+  }
+
+  private assertEditable(order: ComandaData): void {
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
     }
@@ -467,19 +450,14 @@ export class RestaurantService {
     }
   }
 
-  private assertNotClosed(order: RestaurantOrderDocument): void {
+  private assertNotClosed(order: ComandaData): void {
     if (order.status === 'closed' || order.status === 'cancelled') {
       throw new BadRequestException('La comanda ya está cerrada');
     }
   }
 
-  private async freeTable(order: RestaurantOrderDocument): Promise<void> {
-    await this.tables
-      .updateOne(
-        { _id: order.tableId },
-        { status: 'free', currentOrderId: null },
-      )
-      .exec();
+  private async freeTable(order: ComandaData): Promise<void> {
+    await this.tables.liberar(order.tableId);
   }
 
   /**
@@ -488,27 +466,21 @@ export class RestaurantService {
    * evitando el reuso de números al borrar docs o bajo concurrencia (unique).
    */
   private async nextNumber(): Promise<string> {
-    const counter = await this.counterModel
-      .findOneAndUpdate(
-        { _id: 'restaurant_order' },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true },
-      )
-      .exec();
-    return `CMD-${String(counter.seq).padStart(6, '0')}`;
+    const seq = await this.contadores.siguiente('restaurant_order');
+    return `CMD-${String(seq).padStart(6, '0')}`;
   }
 
-  private async tableOrFail(
-    id: string,
-    user: JwtUser,
-  ): Promise<RestaurantTableDocument> {
-    const table = await this.tables.findById(id).exec();
+  private async tableOrFail(id: string, user: JwtUser): Promise<MesaData> {
+    const table = await this.tables.buscarPorId(id);
     if (!table) throw new NotFoundException('Mesa no encontrada');
-    assertSedeAccess(user, table.sedeId.toString());
+    assertSedeAccess(user, table.sedeId);
     return table;
   }
 
-  private resolveScope(user: JwtUser, sedeId?: string): string[] | null {
+  private resolveScope(
+    user: JwtUser,
+    sedeId?: string,
+  ): readonly string[] | null {
     if (sedeId) {
       assertSedeAccess(user, sedeId);
       return [sedeId];
