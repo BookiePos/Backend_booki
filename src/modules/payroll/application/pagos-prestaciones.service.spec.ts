@@ -1,16 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: { createForClass: () => ({ index: () => undefined, pre: () => undefined }) },
-  };
-});
-
 import { PagosPrestacionesService } from './pagos-prestaciones.service';
 import { PagoPrestacionDuplicadoError } from '../domain/nomina';
 import { liquidacionesEnMemoria, nuevoIdDePrueba, pagosPrestacionEnMemoria } from '../testing/repositorios-en-memoria.test';
@@ -57,7 +47,7 @@ function armar(o: Opciones = {}, inicial: any[] = []) {
   employees.listarIdsDeSedes.mockResolvedValue([EMP]);
   const liquidaciones = liquidacionesEnMemoria();
   liquidaciones.buscarAprobadaDe.mockResolvedValue(o.liquidacion ?? null);
-  const nomina = { findOne: vi.fn(() => ({ select: () => ({ lean: () => ({ exec: async () => (o.nominaAceptada ? { _id: 'd' } : null) }) }) })) };
+  const nomina = { hayAceptadoVigente: vi.fn(async () => !!o.nominaAceptada) };
   const ledger = {
     postPagoPrestacion: vi.fn(async (_i: any) => !o.asientoFalla),
     reversePagoPrestacion: vi.fn(async () => undefined),

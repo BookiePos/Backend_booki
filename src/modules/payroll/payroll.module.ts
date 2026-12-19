@@ -29,6 +29,8 @@ import { NovedadNominaMongoRepository } from './infrastructure/mongo/novedad-nom
 import { LiquidacionMongoRepository } from './infrastructure/mongo/liquidacion.mongo-repository';
 import { QuincenaNominaMongoRepository } from './infrastructure/mongo/quincena-nomina.mongo-repository';
 import { PagoPrestacionMongoRepository } from './infrastructure/mongo/pago-prestacion.mongo-repository';
+import { DOCUMENTO_NOMINA_REPOSITORY } from '../einvoicing/domain/repositories/documento-nomina.repository';
+import { DocumentoNominaMongoRepository } from '../einvoicing/infrastructure/mongo/documento-nomina.mongo-repository';
 import {
   PayrollEDocument,
   PayrollEDocumentSchema,
@@ -86,6 +88,10 @@ import { PayrollController } from './infrastructure/payroll.controller';
     { provide: LIQUIDACION_REPOSITORY, useClass: LiquidacionMongoRepository },
     { provide: QUINCENA_NOMINA_REPOSITORY, useClass: QuincenaNominaMongoRepository },
     { provide: PAGO_PRESTACION_REPOSITORY, useClass: PagoPrestacionMongoRepository },
+    // La colilla y los pagos leen si el mes ya tiene nómina electrónica aceptada. El
+    // repositorio es de einvoicing, pero se provee aquí (con el esquema que este módulo
+    // ya registra): importar EinvoicingModule cerraría un ciclo (él importa a este).
+    { provide: DOCUMENTO_NOMINA_REPOSITORY, useClass: DocumentoNominaMongoRepository },
   ],
   // Los repositorios salen para que finanzas y nómina electrónica lean corridas, quincenas,
   // liquidaciones y pagos sin tocar los modelos.

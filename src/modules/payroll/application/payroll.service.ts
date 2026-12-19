@@ -52,17 +52,15 @@ import {
   type ParametrosNominaData,
 } from '../domain/nomina';
 import type { DeductionStatus } from '../domain/nomina.constants';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { MailService } from '../../core-auth/application/mail.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { effectiveEntitlements } from '../../control/domain/plans';
 import { PlanUpgradeRequiredException } from '../../control/domain/plan-upgrade.exception';
 import { normalizarNit } from '../../einvoicing/domain/consecutivo-unico';
 import {
-  PayrollEDocument,
-  PayrollEDocumentDocument,
-} from '../../einvoicing/infrastructure/schemas/payroll-e-document.schema';
+  DOCUMENTO_NOMINA_REPOSITORY,
+  type DocumentoNominaRepository,
+} from '../../einvoicing/domain/repositories/documento-nomina.repository';
 import {
   diasCalendario,
   liquidarAusencias,
@@ -184,9 +182,9 @@ export class PayrollService {
     private readonly mail: MailService,
     private readonly params: ParamsService,
     private readonly ledgerPosting: LedgerPostingService,
-    // Documentos de nómina electrónica: modelo de einvoicing (pendiente de su repositorio).
-    @InjectModel(PayrollEDocument.name)
-    private readonly nominaElectronica: Model<PayrollEDocumentDocument>,
+    // Documentos de nómina electrónica: repositorio de einvoicing (lo provee PayrollModule).
+    @Inject(DOCUMENTO_NOMINA_REPOSITORY)
+    private readonly nominaElectronica: DocumentoNominaRepository,
     @Inject(LIQUIDACION_REPOSITORY)
     private readonly liquidaciones: LiquidacionRepository,
     @Inject(NOVEDAD_NOMINA_REPOSITORY)
@@ -357,25 +355,16 @@ export class PayrollService {
    * Excluye lo `superado`, descarta las cadenas con un Eliminar aceptado (aunque
    * su cierre esté pendiente) y prefiere el 103 sobre el 102, desempatando por
    * `_id` descendente. No importa el servicio de nómina electrónica, solo su
-   * esquema (modelo por proxy de tenancy).
+   * repositorio de documentos (sin depender del módulo de einvoicing).
    */
   private async nominaAceptada(
     employeeId: string,
     periodo: string,
     nitNorm?: string,
   ): Promise<PayslipNominaElectronica | undefined> {
-    if (!nitNorm || !Types.ObjectId.isValid(employeeId)) return undefined;
-    const docs = await this.nominaElectronica
-      .find({
-        'empleado.employeeId': new Types.ObjectId(employeeId),
-        'emisor.nitNorm': nitNorm,
-        periodo,
-        tipoXml: { $in: ['102', '103'] },
-        dianStatus: 'accepted',
-      })
-      .select('_id tipoXml tipoNota fullNumber cune superado raizId predecesor')
-      .lean()
-      .exec();
+    // Un id que no es ObjectId no tiene documentos: el repositorio devuelve vacío.
+    if (!nitNorm) return undefined;
+    const docs = await this.nominaElectronica.aceptadosDeEmpleado(employeeId, nitNorm, periodo);
     const raizDe = (d: (typeof docs)[number]) => String(d.raizId ?? d._id);
     const eliminadas = new Set(
       docs

@@ -63,7 +63,7 @@ describe('nómina · un pago de prestaciones vivo por trabajador, prestación y 
       new PagoPrestacionMongoRepository(createModelProxy(() => modelo()) as never) as never,
       empleadosEnMemoria([empleado as never]) as never,
       liquidacionesEnMemoria() as never,
-      { findOne: () => ({ select: () => ({ lean: () => ({ exec: async () => null }) }) }) } as never,
+      { hayAceptadoVigente: async () => false } as never,
       {
         postPagoPrestacion: async (i: { pagoId: string }) => {
           asentados.push(i.pagoId);

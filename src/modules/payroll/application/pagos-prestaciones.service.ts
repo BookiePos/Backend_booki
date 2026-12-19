@@ -1,6 +1,4 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import type { EmpleadoData } from '../../employees/domain/empleado';
 import {
   EMPLEADO_REPOSITORY,
@@ -16,9 +14,9 @@ import {
 } from '../domain/repositories/pago-prestacion.repository';
 import { PagoPrestacionDuplicadoError, type PagoPrestacionData } from '../domain/nomina';
 import {
-  PayrollEDocument,
-  PayrollEDocumentDocument,
-} from '../../einvoicing/infrastructure/schemas/payroll-e-document.schema';
+  DOCUMENTO_NOMINA_REPOSITORY,
+  type DocumentoNominaRepository,
+} from '../../einvoicing/domain/repositories/documento-nomina.repository';
 import { allowedSedeIds, type SedeScopeUser } from '../../core-auth/domain/sede-access';
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
@@ -67,9 +65,9 @@ export class PagosPrestacionesService {
     private readonly employees: EmpleadoRepository,
     @Inject(LIQUIDACION_REPOSITORY)
     private readonly liquidaciones: LiquidacionRepository,
-    // Documentos de nómina electrónica: modelo de einvoicing (pendiente de su repositorio).
-    @InjectModel(PayrollEDocument.name)
-    private readonly nominaElectronica: Model<PayrollEDocumentDocument>,
+    // Documentos de nómina electrónica: repositorio de einvoicing (lo provee PayrollModule).
+    @Inject(DOCUMENTO_NOMINA_REPOSITORY)
+    private readonly nominaElectronica: DocumentoNominaRepository,
     private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
@@ -103,17 +101,7 @@ export class PagosPrestacionesService {
    */
   private async avisoNominaAceptada(employeeId: string, fechaPago: string): Promise<string[]> {
     const periodo = fechaPago.slice(0, 7);
-    const hay = await this.nominaElectronica
-      .findOne({
-        'empleado.employeeId': new Types.ObjectId(employeeId),
-        periodo,
-        tipoXml: { $in: ['102', '103'] },
-        dianStatus: 'accepted',
-        superado: { $ne: true },
-      })
-      .select('_id')
-      .lean()
-      .exec();
+    const hay = await this.nominaElectronica.hayAceptadoVigente(employeeId, periodo);
     return hay
       ? [
           `La nómina electrónica de ${periodo} de este trabajador ya fue aceptada por la DIAN. Para que refleje este cambio, corrígela en Nómina electrónica → «Corregir» (nota de ajuste que reemplaza el documento).`,
