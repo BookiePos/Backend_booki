@@ -74,6 +74,12 @@ import { TransaccionInventarioMongo } from './infrastructure/mongo/transaccion-i
   ],
   // EXISTENCIA_REPOSITORY: la lee `sales` para saber qué se puede vender.
   // PRODUCTO_REPOSITORY: lo lee finanzas (costo estándar) sin tocar el modelo.
-  exports: [ProductsService, StockService, EXISTENCIA_REPOSITORY, PRODUCTO_REPOSITORY],
+  exports: [
+    ProductsService,
+    StockService,
+    EXISTENCIA_REPOSITORY,
+    PRODUCTO_REPOSITORY,
+    CATEGORIA_PRODUCTO_REPOSITORY,
+  ],
 })
 export class InventoryModule {}

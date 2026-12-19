@@ -74,6 +74,14 @@ export class ProductoVendibleMongoRepository implements ProductoVendibleReposito
     return doc ? plano(doc) : null;
   }
 
+  async contarPorSku(patron: RegExp): Promise<number> {
+    return this.model.countDocuments({ sku: patron }).exec();
+  }
+
+  async contarSkuAjenos(patron: RegExp): Promise<number> {
+    return this.model.countDocuments({ sku: { $not: patron } }).exec();
+  }
+
   async listarVendibles(): Promise<ProductoVendibleData[]> {
     const docs = await this.model
       .find({ active: true, salePrice: { $gt: 0 } })

@@ -213,3 +213,15 @@ describe('ListaPreciosMongoRepository · renglones con ObjectId', () => {
     expect(model.findById).not.toHaveBeenCalled();
   });
 });
+
+describe('ProductoVendibleMongoRepository · conteo por SKU', () => {
+  it('contarPorSku filtra por el patrón y contarSkuAjenos con $not', async () => {
+    const countDocuments = vi.fn(() => exec(3));
+    const repo = new ProductoVendibleMongoRepository({ countDocuments } as any, {} as never, {} as never);
+    const patron = /^PL-REST-\d{2}$/;
+    expect(await repo.contarPorSku(patron)).toBe(3);
+    expect(await repo.contarSkuAjenos(patron)).toBe(3);
+    expect(countDocuments).toHaveBeenNthCalledWith(1, { sku: patron });
+    expect(countDocuments).toHaveBeenNthCalledWith(2, { sku: { $not: patron } });
+  });
+});

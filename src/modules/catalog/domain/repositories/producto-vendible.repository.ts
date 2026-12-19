@@ -30,6 +30,12 @@ export interface ProductoVendibleRepository {
    */
   listarVendibles(): Promise<ProductoVendibleData[]>;
 
+  /** Cuántos vendibles tienen un SKU que coincide con el patrón. */
+  contarPorSku(patron: RegExp): Promise<number>;
+
+  /** Cuántos vendibles tienen un SKU que NO coincide con el patrón. */
+  contarSkuAjenos(patron: RegExp): Promise<number>;
+
   /** Cuántos de esos ids (válidos) existen como vendibles. */
   contarPorIds(ids: readonly string[]): Promise<number>;
 

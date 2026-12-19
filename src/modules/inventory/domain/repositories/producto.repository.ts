@@ -21,6 +21,12 @@ export interface ProductoRepository {
 
   buscarPorIds(ids: string[]): Promise<ProductoData[]>;
 
+  /** Las fichas cuyo SKU está en la lista (ya normalizados). */
+  buscarPorSkus(skus: string[]): Promise<ProductoData[]>;
+
+  /** Cuántas fichas tienen un SKU que NO coincide con el patrón. */
+  contarSkuAjenos(patron: RegExp): Promise<number>;
+
   /** `sku` ya normalizado (mayúsculas, sin espacios). */
   buscarPorSku(sku: string): Promise<ProductoData | null>;
 

@@ -50,6 +50,15 @@ export class ProductoMongoRepository implements ProductoRepository {
     return docs.map(plano);
   }
 
+  async buscarPorSkus(skus: string[]): Promise<ProductoData[]> {
+    const docs = await this.productos.find({ sku: { $in: skus } }).exec();
+    return docs.map(plano);
+  }
+
+  async contarSkuAjenos(patron: RegExp): Promise<number> {
+    return this.productos.countDocuments({ sku: { $not: patron } }).exec();
+  }
+
   async buscarPorSku(sku: string): Promise<ProductoData | null> {
     const doc = await this.productos.findOne({ sku }).exec();
     return doc ? plano(doc) : null;

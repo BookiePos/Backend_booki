@@ -218,3 +218,16 @@ describe('TransaccionInventarioMongo', () => {
     await expect(new TransaccionInventarioMongo({ connectionFor: () => roto } as never).ejecutar(fn)).rejects.toThrow('boom');
   });
 });
+
+describe('ProductoMongoRepository · SKU en lote', () => {
+  it('buscarPorSkus usa $in y contarSkuAjenos usa $not', async () => {
+    const find = vi.fn(() => ({ exec: () => Promise.resolve([]) }));
+    const countDocuments = vi.fn(() => ({ exec: () => Promise.resolve(2) }));
+    const repo = new ProductoMongoRepository({ find, countDocuments } as any);
+    expect(await repo.buscarPorSkus(['A', 'B'])).toEqual([]);
+    expect(find).toHaveBeenCalledWith({ sku: { $in: ['A', 'B'] } });
+    const patron = /^PL-/;
+    expect(await repo.contarSkuAjenos(patron)).toBe(2);
+    expect(countDocuments).toHaveBeenCalledWith({ sku: { $not: patron } });
+  });
+});

@@ -2,19 +2,27 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { CatalogService } from '../../catalog/application/catalog.service';
-import { CatalogProduct } from '../../catalog/infrastructure/schemas/catalog-product.schema';
+import {
+  PRODUCTO_VENDIBLE_REPOSITORY,
+  type ProductoVendibleRepository,
+} from '../../catalog/domain/repositories/producto-vendible.repository';
 import { allowedSedeIds, assertSedeAccess, canViewAllSedes } from '../../core-auth/domain/sede-access';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { ProductsService } from '../../inventory/application/products.service';
 import { StockService } from '../../inventory/application/stock.service';
-import { Product } from '../../inventory/infrastructure/schemas/product.schema';
-import { ProductCategory } from '../../inventory/infrastructure/schemas/product-category.schema';
+import {
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../../inventory/domain/repositories/producto.repository';
+import {
+  CATEGORIA_PRODUCTO_REPOSITORY,
+  type CategoriaProductoRepository,
+} from '../../inventory/domain/repositories/categoria-producto.repository';
 import { RestaurantService } from '../../restaurant/application/restaurant.service';
 import { SedesService } from '../../sedes/application/sedes.service';
 import type { BusinessType } from '../../control/domain/control.constants';
@@ -114,12 +122,12 @@ function esDuplicado(err: unknown): boolean {
 @Injectable()
 export class OnboardingService {
   constructor(
-    @InjectModel(CatalogProduct.name)
-    private readonly catalogModel: Model<CatalogProduct>,
-    @InjectModel(Product.name)
-    private readonly productModel: Model<Product>,
-    @InjectModel(ProductCategory.name)
-    private readonly categoryModel: Model<ProductCategory>,
+    @Inject(PRODUCTO_VENDIBLE_REPOSITORY)
+    private readonly vendibles: ProductoVendibleRepository,
+    @Inject(PRODUCTO_REPOSITORY)
+    private readonly fichas: ProductoRepository,
+    @Inject(CATEGORIA_PRODUCTO_REPOSITORY)
+    private readonly categorias: CategoriaProductoRepository,
     private readonly catalog: CatalogService,
     private readonly products: ProductsService,
     private readonly stock: StockService,
@@ -133,12 +141,10 @@ export class OnboardingService {
    * conocidos.
    */
   private async propios(plantilla?: Plantilla): Promise<number> {
-    const filtro = {
-      sku: { $not: plantilla ? skuDe(plantilla) : REGEX_SKU_PLANTILLA },
-    };
+    const patron = plantilla ? skuDe(plantilla) : REGEX_SKU_PLANTILLA;
     const [enCatalogo, enInventario] = await Promise.all([
-      this.catalogModel.countDocuments(filtro).exec(),
-      this.productModel.countDocuments(filtro).exec(),
+      this.vendibles.contarSkuAjenos(patron),
+      this.fichas.contarSkuAjenos(patron),
     ]);
     return Math.max(enCatalogo, enInventario);
   }
@@ -157,7 +163,7 @@ export class OnboardingService {
           categorias: p.categorias.length,
           mesas: p.mesas?.cantidad ?? 0,
           ejemplos: items.slice(0, 3).map((i) => i.nombre),
-          cargados: await this.catalogModel.countDocuments({ sku: skuDe(p) }).exec(),
+          cargados: await this.vendibles.contarPorSku(skuDe(p)),
           ajenos: await this.propios(p),
           aplica: motivo === null,
           motivo,
@@ -212,7 +218,7 @@ export class OnboardingService {
         omitidosPorGiro++;
         continue;
       }
-      const yaVendible = await this.catalogModel.exists({ sku: item.sku }).exec();
+      const yaVendible = await this.vendibles.buscarPorSku(item.sku);
       if (yaVendible) {
         productos.omitidos++;
         continue;
@@ -222,7 +228,7 @@ export class OnboardingService {
         const categoryId = idCategoria.get(item.categoria);
         // Se crea sin precio: con precio, el inventario publicaría solo un
         // vendible a IVA 19 y aquí hace falta el impuesto correcto del giro.
-        const existente = await this.productModel.findOne({ sku: item.sku }).exec();
+        const existente = await this.fichas.buscarPorSku(item.sku);
         let invId: string;
         if (!existente) {
           // Sin costo: la plantilla no sabe cuánto le cuesta a esta persona.
@@ -236,10 +242,9 @@ export class OnboardingService {
         } else {
           if (!existente.active) {
             // Quedó desactivado por «quitar datos de ejemplo»: se reutiliza.
-            existente.active = true;
-            await existente.save();
+            await this.fichas.actualizar(existente.id, { active: true });
           }
-          invId = String(existente._id);
+          invId = existente.id;
         }
         // Existencias de ejemplo SIN costo (movimiento `sample`), nunca una
         // compra: no hay asiento ni valorización. Solo si aún no tiene stock.
@@ -304,25 +309,24 @@ export class OnboardingService {
     if (!plantilla) throw new BadRequestException('Tipo de plantilla desconocido');
     const skus = itemsDe(plantilla).map((i) => i.sku);
 
-    const inventario = await this.productModel.find({ sku: { $in: skus } }).exec();
+    const inventario = await this.fichas.buscarPorSkus(skus);
     const limpios = new Set(
-      await this.stock.quitarMuestras(inventario.map((p) => String(p._id))),
+      await this.stock.quitarMuestras(inventario.map((p) => p.id)),
     );
 
     let vendiblesQuitados = 0;
     for (const sku of skus) {
-      const v = await this.catalogModel.findOne({ sku }).exec();
+      const v = await this.vendibles.buscarPorSku(sku);
       const inv = inventario.find((p) => p.sku === sku);
       // Un vendible cuyo inventario ya es real (compras) lo decide la persona.
-      if (!v || (inv && !limpios.has(String(inv._id)))) continue;
-      await this.catalog.remove(String(v._id));
+      if (!v || (inv && !limpios.has(inv.id))) continue;
+      await this.catalog.remove(v.id);
       vendiblesQuitados++;
     }
     let inventarioDesactivado = 0;
     for (const p of inventario) {
-      if (!limpios.has(String(p._id)) || !p.active) continue;
-      p.active = false;
-      await p.save();
+      if (!limpios.has(p.id) || !p.active) continue;
+      await this.fichas.actualizar(p.id, { active: false });
       inventarioDesactivado++;
     }
     return {
@@ -346,22 +350,21 @@ export class OnboardingService {
   }
 
   private async categoria(nombre: string): Promise<{ id: string; creada: boolean }> {
-    const existente = await this.categoryModel.findOne({ name: nombre }).exec();
+    const existente = await this.categorias.buscarPorNombre(nombre);
     if (existente) {
       if (!existente.active) {
-        existente.active = true;
-        await existente.save();
+        await this.categorias.actualizar(existente.id, { active: true });
       }
-      return { id: String(existente._id), creada: false };
+      return { id: existente.id, creada: false };
     }
     try {
-      const nueva = await this.categoryModel.create({ name: nombre });
-      return { id: String(nueva._id), creada: true };
+      const nueva = await this.categorias.crear(nombre);
+      return { id: nueva.id, creada: true };
     } catch (err) {
       if (!esDuplicado(err)) throw err;
-      const ganadora = await this.categoryModel.findOne({ name: nombre }).exec();
+      const ganadora = await this.categorias.buscarPorNombre(nombre);
       if (!ganadora) throw err;
-      return { id: String(ganadora._id), creada: false };
+      return { id: ganadora.id, creada: false };
     }
   }
 

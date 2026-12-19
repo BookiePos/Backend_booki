@@ -27,7 +27,7 @@ import { itemsDe, plantillaDe } from '../domain/plantillas';
 
 /**
  * Servicio instanciado DIRECTAMENTE con fakes en memoria. Constructor (orden):
- *   catalogModel, productModel, categoryModel, catalog, products, stock, restaurant, sedes
+ *   vendibles, fichas, categorias, catalog, products, stock, restaurant, sedes
  */
 describe('OnboardingService.aplicar', () => {
   const sedeId = new Types.ObjectId().toString();
@@ -40,8 +40,8 @@ describe('OnboardingService.aplicar', () => {
   } as unknown as JwtUser;
 
   let catalogo: { sku: string; name: string; salePrice: number; ivaRate: number; ivaType: string; tratamientoFiscal?: string }[];
-  let inventario: { _id: Types.ObjectId; sku: string; active?: boolean; save?: () => Promise<void> }[];
-  let categorias: { _id: Types.ObjectId; name: string; active: boolean; save: () => Promise<void> }[];
+  let inventario: { _id: Types.ObjectId; id: string; sku: string; active?: boolean }[];
+  let categorias: { _id: Types.ObjectId; id: string; name: string; active: boolean }[];
   let mesas: { zone: string; name: string }[];
   let entradas: { productId: string; qty: number }[];
   let stockEntry: ReturnType<typeof vi.fn>;
@@ -59,18 +59,32 @@ describe('OnboardingService.aplicar', () => {
   const exec = <T>(v: T) => ({ exec: async () => v });
 
   function armar() {
-    const catalogModel: any = {
-      exists: (f: any) => exec(catalogo.some((c) => coincide(c.sku, f)) ? { _id: 1 } : null),
-      countDocuments: (f: any) => exec(catalogo.filter((c) => coincide(c.sku, f)).length),
+    const vendibles: any = {
+      buscarPorSku: async (sku: string) =>
+        catalogo.some((c) => c.sku === sku) ? { id: 'v-' + sku, sku } : null,
+      contarPorSku: async (p: RegExp) => catalogo.filter((c) => p.test(c.sku)).length,
+      contarSkuAjenos: async (p: RegExp) => catalogo.filter((c) => !p.test(c.sku)).length,
     };
-    const productModel: any = {
-      findOne: (f: any) => exec(inventario.find((p) => p.sku === f.sku) ?? null),
-      countDocuments: (f: any) => exec(inventario.filter((p) => coincide(p.sku, f)).length),
+    const fichas: any = {
+      buscarPorSku: async (sku: string) => inventario.find((p) => p.sku === sku) ?? null,
+      buscarPorSkus: async (skus: string[]) => inventario.filter((p) => skus.includes(p.sku)),
+      contarSkuAjenos: async (p: RegExp) => inventario.filter((i) => !p.test(i.sku)).length,
+      actualizar: async (id: string, c: { active?: boolean }) => {
+        const p = inventario.find((i) => i.id === id);
+        if (p && c.active !== undefined) p.active = c.active;
+        return p ?? null;
+      },
     };
-    const categoryModel: any = {
-      findOne: (f: any) => exec(categorias.find((c) => c.name === f.name) ?? null),
-      create: async (d: { name: string }) => {
-        const c = { _id: new Types.ObjectId(), name: d.name, active: true, save: async () => undefined };
+    const categoriasRepo: any = {
+      buscarPorNombre: async (name: string) => categorias.find((c) => c.name === name) ?? null,
+      actualizar: async (id: string, c: { active?: boolean }) => {
+        const k = categorias.find((x) => x.id === id);
+        if (k && c.active !== undefined) k.active = c.active;
+        return k ?? null;
+      },
+      crear: async (name: string) => {
+        const _id = new Types.ObjectId();
+        const c = { _id, id: String(_id), name, active: true };
         categorias.push(c);
         return c;
       },
@@ -79,7 +93,7 @@ describe('OnboardingService.aplicar', () => {
       create: vi.fn(async (d: { sku: string }) => {
         productosCreados.push(d);
         const _id = new Types.ObjectId();
-        const p = { _id, id: String(_id), sku: d.sku, active: true, save: async () => undefined };
+        const p = { _id, id: String(_id), sku: d.sku, active: true };
         inventario.push(p);
         return p;
       }),
@@ -119,9 +133,9 @@ describe('OnboardingService.aplicar', () => {
       findOrFail: vi.fn(async () => ({})),
     };
     return new OnboardingService(
-      catalogModel,
-      productModel,
-      categoryModel,
+      vendibles,
+      fichas,
+      categoriasRepo,
       catalog,
       products,
       stock,
@@ -170,7 +184,7 @@ describe('OnboardingService.aplicar', () => {
 
   it('un reintento completa lo que quedó a medias sin duplicar el inventario', async () => {
     const [primero] = itemsDe(plantillaDe('tienda')!);
-    inventario.push({ _id: new Types.ObjectId(), sku: primero!.sku, active: false, save: async () => undefined }); // sobrevivió sin su vendible
+    { const _id = new Types.ObjectId(); inventario.push({ _id, id: String(_id), sku: primero!.sku, active: false }); } // sobrevivió sin su vendible
     const r = await aplicar({ tipo: 'tienda' }, 'retail');
     expect(inventario.filter((p) => p.sku === primero!.sku)).toHaveLength(1);
     expect(catalogo.some((c) => c.sku === primero!.sku)).toBe(true);
@@ -188,7 +202,7 @@ describe('OnboardingService.aplicar', () => {
   });
 
   it('también cuenta como propio un ítem solo de inventario', async () => {
-    inventario.push({ _id: new Types.ObjectId(), sku: 'HARINA' });
+    { const _id = new Types.ObjectId(); inventario.push({ _id, id: String(_id), sku: 'HARINA' }); }
     await expect(aplicar({ tipo: 'panaderia' }, 'retail')).rejects.toBeInstanceOf(ConflictException);
   });
 
@@ -305,10 +319,6 @@ describe('OnboardingService.aplicar', () => {
     await aplicar({ tipo: 'tienda' }, 'retail');
     const total = catalogo.length;
     (svc as any).catalog.remove = vi.fn(async () => undefined);
-    (svc as any).catalogModel.findOne = (f: any) => ({
-      exec: async () => (catalogo.some((c) => c.sku === f.sku) ? { _id: new Types.ObjectId() } : null),
-    });
-    (svc as any).productModel.find = () => ({ exec: async () => inventario });
     const r = await TenantContext.run({ businessId: 'b1', dbName: 'biz_b1', tipoNegocio: 'retail' }, () =>
       svc.quitar('tienda', dueno),
     );
