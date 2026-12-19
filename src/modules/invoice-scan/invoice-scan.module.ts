@@ -15,6 +15,10 @@ import {
   SupplierItemAlias,
   SupplierItemAliasSchema,
 } from './infrastructure/schemas/supplier-item-alias.schema';
+import { FACTURA_ESCANEADA_REPOSITORY } from './domain/repositories/factura-escaneada.repository';
+import { ALIAS_PROVEEDOR_REPOSITORY } from './domain/repositories/alias-proveedor.repository';
+import { FacturaEscaneadaMongoRepository } from './infrastructure/mongo/factura-escaneada.mongo-repository';
+import { AliasProveedorMongoRepository } from './infrastructure/mongo/alias-proveedor.mongo-repository';
 import { InvoiceScanService } from './application/invoice-scan.service';
 import { InvoiceMatchingService } from './application/invoice-matching.service';
 import { QwenExtractorService } from './application/qwen-extractor.service';
@@ -53,6 +57,8 @@ import { NombresProveedorController } from './infrastructure/nombres-proveedor.c
   ],
   controllers: [InvoiceScanController, NombresProveedorController],
   providers: [
+    { provide: FACTURA_ESCANEADA_REPOSITORY, useClass: FacturaEscaneadaMongoRepository },
+    { provide: ALIAS_PROVEEDOR_REPOSITORY, useClass: AliasProveedorMongoRepository },
     InvoiceScanService,
     InvoiceMatchingService,
     QwenExtractorService,

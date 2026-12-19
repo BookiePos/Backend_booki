@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { InvoiceScanService } from './invoice-scan.service';
+import { facturasEnMemoria } from '../testing/repositorios-en-memoria.test';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
@@ -58,16 +59,7 @@ describe('InvoiceScanService · facturas en bucket privado', () => {
   }
 
   function makeService(storage: ReturnType<typeof makeStorage>, scan?: unknown) {
-    const scans = {
-      create: vi.fn(async (doc: unknown) => doc),
-      findById: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }),
-      findOneAndUpdate: vi.fn().mockReturnValue({
-        exec: vi.fn().mockResolvedValue({ extractions: 1 }),
-      }),
-      findOne: vi.fn().mockReturnValue({
-        sort: () => ({ exec: vi.fn().mockResolvedValue(null) }),
-      }),
-    };
+    const scans = facturasEnMemoria(scan ? [scan as never] : []);
     const extractor = {
       model: 'test',
       enabled: true,
@@ -104,7 +96,7 @@ describe('InvoiceScanService · facturas en bucket privado', () => {
 
     expect(storage.upload).not.toHaveBeenCalled();
     expect(storage.uploadPrivado).toHaveBeenCalledOnce();
-    const page = (scans.create.mock.calls[0]![0] as { pages: Record<string, unknown>[] })
+    const page = (scans.crear.mock.calls[0]![0] as unknown as { pages: Record<string, unknown>[] })
       .pages[0]!;
     expect(page.privada).toBe(true);
     expect(page.imagePathname).toMatch(/^facturas\/b1\//);
@@ -115,16 +107,17 @@ describe('InvoiceScanService · facturas en bucket privado', () => {
     const storage = makeStorage();
     const { service } = makeService(storage);
     const scan = {
-      toJSON: () => ({
-        id: 's1',
-        pages: [
-          { imagePathname: 'facturas/b1/nueva.jpg', privada: true },
-          { imageUrl: 'https://publica/vieja.jpg', imagePathname: 'facturas/b1/vieja.jpg' },
-        ],
-      }),
+      id: 's1',
+      pages: [
+        { imagePathname: 'facturas/b1/nueva.jpg', privada: true },
+        { imageUrl: 'https://publica/vieja.jpg', imagePathname: 'facturas/b1/vieja.jpg' },
+      ],
     };
 
     const [out] = await service.conUrlsFirmadas([scan as never]);
+
+    // No toca lo que entregó el repositorio: firma sobre copias.
+    expect(scan.pages[0]).not.toHaveProperty('imageUrl');
 
     expect(storage.firmarUrls).toHaveBeenCalledWith(['facturas/b1/nueva.jpg']);
     expect(out!.pages[0]!.imageUrl).toBe('https://firmada/facturas/b1/nueva.jpg?token=t');
@@ -135,14 +128,12 @@ describe('InvoiceScanService · facturas en bucket privado', () => {
     const storage = makeStorage();
     const scan = {
       id: new Types.ObjectId().toString(),
-      _id: new Types.ObjectId(),
+      _id: new Types.ObjectId().toString(),
       status: 'uploaded',
       pages: [{ imagePathname: 'facturas/b1/f.jpg', privada: true }],
       lineDecisions: [],
       history: [] as { detail?: string }[],
       appliedTo: { expenseIds: [], createdProductIds: [] },
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
     };
     const { service, extractor } = makeService(storage, scan);
     const fetchOriginal = globalThis.fetch;
@@ -163,17 +154,17 @@ describe('InvoiceScanService · facturas en bucket privado', () => {
   it('al descartar borra cada archivo de su bucket', async () => {
     const storage = makeStorage();
     const scan = {
+      id: new Types.ObjectId().toString(),
       status: 'extracted',
       pages: [
         { imagePathname: 'facturas/b1/nueva.jpg', privada: true },
         { imageUrl: 'https://publica/vieja.jpg', imagePathname: 'facturas/b1/vieja.jpg' },
       ],
       history: [],
-      save: vi.fn().mockResolvedValue(undefined),
     };
     const { service } = makeService(storage, scan);
 
-    await service.discard(new Types.ObjectId().toString(), user);
+    await service.discard(scan.id, user);
 
     expect(storage.remove).toHaveBeenCalledWith('facturas/b1/nueva.jpg', { privado: true });
     expect(storage.remove).toHaveBeenCalledWith('facturas/b1/vieja.jpg', { privado: false });

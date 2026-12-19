@@ -37,18 +37,11 @@ describe('InvoiceScanService · extract con tope de costo', () => {
     // Contador atómico simulado: cada $inc devuelve el valor nuevo, con una espera
     // para que dos extract concurrentes se entrelacen.
     let counter = extractions;
-    const findOneAndUpdate = vi.fn((_f: unknown, upd: { $inc: { extractions: number } }) => ({
-      exec: async () => {
-        await new Promise((r) => setTimeout(r, 5));
-        counter += upd.$inc.extractions;
-        return { extractions: counter };
-      },
-    }));
-    const updateOne = vi.fn((_f: unknown, upd: { $inc: { extractions: number } }) => ({
-      exec: async () => {
-        counter += upd.$inc.extractions;
-      },
-    }));
+    const sumarLecturas = vi.fn(async (_id: string, delta: number) => {
+      await new Promise((r) => setTimeout(r, 5));
+      counter += delta;
+      return counter;
+    });
     const result = {
       raw: {},
       model: 'm',
@@ -68,10 +61,9 @@ describe('InvoiceScanService · extract con tope de costo', () => {
       extractions,
       history: [],
       pages: [{ imageUrl: 'u', text: 'x'.repeat(INVOICE_TEXT_MAX_CHARS + 500) }],
-      save: vi.fn().mockResolvedValue(undefined),
     };
     const service = new InvoiceScanService(
-      { findOne: vi.fn().mockResolvedValue(null), findOneAndUpdate, updateOne } as never,
+      { buscarHermana: vi.fn().mockResolvedValue(null), sumarLecturas, actualizar: vi.fn() } as never,
       extractor as never,
       matching as never,
       {} as never,
@@ -82,7 +74,7 @@ describe('InvoiceScanService · extract con tope de costo', () => {
       {} as never,
     );
     vi.spyOn(service, 'getOrFail').mockResolvedValue(scan as never);
-    return { service, scan, extractor, consumeScan, findOneAndUpdate, count: () => counter };
+    return { service, scan, extractor, consumeScan, sumarLecturas, count: () => counter };
   }
 
   it('las lecturas dentro del tope no cobran otro escaneo', async () => {

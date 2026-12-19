@@ -6,8 +6,6 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import {
   IMAGE_MIMES,
@@ -29,12 +27,18 @@ import {
 } from '../../core-auth/domain/sede-access';
 import { cop, redondearA } from '../../finance/domain/money.util';
 import type { FinancePaymentMethod } from '../../finance/domain/finance.constants';
+import type {
+  BorradorProductoNuevoData,
+  CambiosFactura,
+  FacturaEscaneadaData,
+  HistorialData,
+  PaginaData,
+} from '../domain/factura-escaneada';
+import { esIdValido } from '../domain/id-valido';
 import {
-  InvoiceScan,
-  InvoiceScanDocument,
-  NewProductDraft,
-  ScanPage,
-} from '../infrastructure/schemas/invoice-scan.schema';
+  FACTURA_ESCANEADA_REPOSITORY,
+  type FacturaEscaneadaRepository,
+} from '../domain/repositories/factura-escaneada.repository';
 import {
   INVOICE_IMAGE_MAX_BYTES,
   INVOICE_FREE_EXTRACTIONS,
@@ -59,6 +63,24 @@ import { ApplyAsExpenseDto } from './dto/apply-as-expense.dto';
 import { contar } from '../../../shared/texto/contar';
 
 /** Archivo subido. Se declara aquí para no añadir `@types/multer` al proyecto. */
+/** Campos que llena el emparejamiento con proveedores y productos. */
+const CAMPOS_EMPAREJADOS = [
+  'supplierMatch',
+  'supplierId',
+  'supplierDocNumber',
+  'invoiceNumber',
+  'lineDecisions',
+] as const satisfies readonly (keyof CambiosFactura)[];
+
+/** Lo que cambia una lectura (buena o fallida) de la factura. */
+const CAMPOS_DE_LECTURA = [
+  'pages',
+  'draft',
+  'status',
+  'error',
+  ...CAMPOS_EMPAREJADOS,
+] as const satisfies readonly (keyof CambiosFactura)[];
+
 export interface UploadedInvoiceImage {
   buffer: Buffer;
   mimetype: string;
@@ -69,10 +91,12 @@ export interface UploadedInvoiceImage {
 @Injectable()
 export class InvoiceScanService {
   private readonly logger = new Logger('InvoiceScanService');
+  /** Entradas de historial agregadas en memoria que aún no se escribieron. */
+  private readonly historialNuevo = new WeakMap<FacturaEscaneadaData, HistorialData[]>();
 
   constructor(
-    @InjectModel(InvoiceScan.name)
-    private readonly scans: Model<InvoiceScanDocument>,
+    @Inject(FACTURA_ESCANEADA_REPOSITORY)
+    private readonly scans: FacturaEscaneadaRepository,
     @Inject(INVOICE_EXTRACTOR)
     private readonly extractor: InvoiceExtractor,
     private readonly matching: InvoiceMatchingService,
@@ -105,7 +129,7 @@ export class InvoiceScanService {
      * datos exactos del documento y sin pasar por la IA.
      */
     xml?: string,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     if (file.size > INVOICE_IMAGE_MAX_BYTES) {
       throw new BadRequestException(
         `La imagen supera los ${redondearA(INVOICE_IMAGE_MAX_BYTES / 1024 / 1024, 0)} MB.`,
@@ -150,7 +174,7 @@ export class InvoiceScanService {
     );
 
     const conTexto = Boolean(text && text.trim().length > 0);
-    const scan = await this.scans.create({
+    const scan = await this.scans.crear({
       // Nace con la sede de quien la sube si tiene una sola; si tiene varias se
       // elige al revisarla, y mientras tanto solo la ve su gente (ítem 3.10).
       ...this.sedeDeOrigen(user),
@@ -194,7 +218,7 @@ export class InvoiceScanService {
       'extracted',
       `Leída del XML de la factura electrónica: ${contar(fromXml.lines.length, 'renglón', 'renglones')} con los datos exactos, sin IA`,
     );
-    await scan.save();
+    await this.persistir(scan, ['pages', 'draft', 'status', ...CAMPOS_EMPAREJADOS]);
     return scan;
   }
 
@@ -207,7 +231,7 @@ export class InvoiceScanService {
    * entre peticiones: así reintentar una lectura fallida no obliga a volver a
    * fotografiar, que es justo lo que pasa cuando el modelo se atraganta.
    */
-  async extract(id: string, user: JwtUser): Promise<InvoiceScanDocument> {
+  async extract(id: string, user: JwtUser): Promise<FacturaEscaneadaData> {
     const scan = await this.getOrFail(id, user);
     if (scan.status === 'applied') {
       throw new BadRequestException('Esta factura ya se aplicó');
@@ -219,22 +243,14 @@ export class InvoiceScanService {
     // siguientes gastan cuota del plan (402 si ya no queda), antes de llamar al
     // modelo. El contador sube con un $inc atómico y se decide con el valor que
     // devuelve la base: dos extract a la vez no pueden contar una sola.
-    const bumped = await this.scans
-      .findOneAndUpdate(
-        { _id: scan._id },
-        { $inc: { extractions: 1 } },
-        { new: true },
-      )
-      .exec();
-    if ((bumped?.extractions ?? 0) > INVOICE_FREE_EXTRACTIONS) {
+    const lecturas = await this.scans.sumarLecturas(scan.id, 1);
+    if ((lecturas ?? 0) > INVOICE_FREE_EXTRACTIONS) {
       try {
         const ctx = TenantContext.currentOrThrow();
         await this.businesses.consumeScan(ctx.businessId, ctx.plan);
       } catch (err) {
         // Sin cuota no hubo lectura: se devuelve el incremento.
-        await this.scans
-          .updateOne({ _id: scan._id }, { $inc: { extractions: -1 } })
-          .exec();
+        await this.scans.sumarLecturas(scan.id, -1);
         throw err;
       }
     }
@@ -261,7 +277,7 @@ export class InvoiceScanService {
         'extracted',
         `Leída ${page.text ? 'del texto del PDF' : 'por OCR'} con ${result.model} en ${result.ms} ms`,
       );
-      await scan.save();
+      await this.persistir(scan, CAMPOS_DE_LECTURA);
     } catch (err) {
       // Decisión: NO se revierte el $inc ni se devuelve el escaneo. No existe
       // un reembolso de cuota (BusinessService solo tiene consumeScan), y
@@ -272,7 +288,7 @@ export class InvoiceScanService {
       scan.status = 'failed';
       scan.error = message;
       this.addHistory(scan, user, 'failed', message);
-      await scan.save();
+      await this.persistir(scan, CAMPOS_DE_LECTURA);
       throw err;
     }
 
@@ -285,14 +301,12 @@ export class InvoiceScanService {
 
   /** Rellena proveedor y decisiones por línea con lo que se pudo emparejar. */
   private async hydrateMatches(
-    scan: InvoiceScanDocument,
+    scan: FacturaEscaneadaData,
     draft: ExtractedInvoice,
   ): Promise<void> {
     const supplier = await this.matching.matchSupplier(draft);
     scan.supplierMatch = supplier.mode;
-    scan.supplierId = supplier.supplierId
-      ? new Types.ObjectId(supplier.supplierId)
-      : undefined;
+    scan.supplierId = supplier.supplierId || undefined;
     scan.supplierDocNumber = draft.supplier.docNumber;
     scan.invoiceNumber = draft.invoice.number;
 
@@ -325,7 +339,7 @@ export class InvoiceScanService {
     scan.lineDecisions = matches.map((m) => ({
       lineIndex: m.lineIndex,
       target: m.target,
-      productId: m.productId ? new Types.ObjectId(m.productId) : undefined,
+      productId: m.productId || undefined,
       createProduct: m.createProduct,
       categoryId: undefined,
       // Con tamaño propio del renglón ("2.5KG") la cantidad va en unidades
@@ -349,35 +363,22 @@ export class InvoiceScanService {
    * aparte y la persona une a mano desde la interfaz.
    */
   private async findSibling(
-    scan: InvoiceScanDocument,
+    scan: FacturaEscaneadaData,
     user: SedeScopeUser,
-  ): Promise<InvoiceScanDocument | null> {
+  ): Promise<FacturaEscaneadaData | null> {
     if (!scan.supplierDocNumber || !scan.invoiceNumber) return null;
-    const filtro: Record<string, unknown> = {
-      _id: { $ne: scan._id },
-      supplierDocNumber: scan.supplierDocNumber,
-      invoiceNumber: scan.invoiceNumber,
-      status: { $in: ['uploaded', 'extracted', 'failed'] },
-    };
     // Solo hermanas de la misma sede, o sin sede y a la vista de quien lee:
     // unirla con una de otra sede le devolvía a esta persona la factura ajena
     // completa (borrador, imágenes, historial) y luego le daba 404 (ítem 3.10).
-    const sedes = allowedSedeIds(user);
-    if (sedes) {
-      filtro.$or = [
-        ...(scan.sedeId ? [{ sedeId: scan.sedeId }] : []),
-        this.sinSedeVisible(sedes),
-      ];
-    }
-    return this.scans.findOne(filtro).sort({ createdAt: 1 }).exec();
+    return this.scans.buscarHermana(scan, allowedSedeIds(user));
   }
 
   /** Une `source` a `target` como página adicional y borra el sobrante. */
   private async mergeInto(
-    target: InvoiceScanDocument,
-    source: InvoiceScanDocument,
+    target: FacturaEscaneadaData,
+    source: FacturaEscaneadaData,
     user: JwtUser,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const targetDraft = normalizeDraft(target.draft);
     const sourceDraft = normalizeDraft(source.draft);
 
@@ -395,7 +396,6 @@ export class InvoiceScanService {
     // la primera página, que es donde vienen impresos.
     targetDraft.lines = [...targetDraft.lines, ...sourceDraft.lines];
     target.draft = targetDraft;
-    target.markModified('draft');
     await this.hydrateMatches(target, targetDraft);
     this.addHistory(
       target,
@@ -403,9 +403,10 @@ export class InvoiceScanService {
       'merged',
       `Se añadió una página (${sourceDraft.lines.length} líneas más)`,
     );
-    await target.save();
+    await this.scans.fijarLecturas(target.id, target.extractions);
+    await this.persistir(target, ['sedeId', 'pages', 'draft', ...CAMPOS_EMPAREJADOS]);
 
-    await source.deleteOne();
+    await this.scans.eliminar(source.id);
     return target;
   }
 
@@ -414,7 +415,7 @@ export class InvoiceScanService {
     id: string,
     sourceId: string,
     user: JwtUser,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const target = await this.getOrFail(id, user);
     const source = await this.getOrFail(sourceId, user);
     if (target.status === 'applied' || source.status === 'applied') {
@@ -428,7 +429,7 @@ export class InvoiceScanService {
     id: string,
     pageIndex: number,
     user: JwtUser,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const scan = await this.getOrFail(id, user);
     if (scan.status === 'applied') {
       throw new BadRequestException(
@@ -448,9 +449,9 @@ export class InvoiceScanService {
       'split',
       `Se separó la página ${pageIndex + 1}`,
     );
-    await scan.save();
+    await this.persistir(scan, ['pages']);
 
-    return this.scans.create({
+    return this.scans.crear({
       // Hereda la sede y las sedes de quien la subió: separar no la hace visible
       // a más gente que la original.
       sedeId: scan.sedeId,
@@ -484,7 +485,7 @@ export class InvoiceScanService {
     id: string,
     dto: UpdateInvoiceScanDto,
     user: JwtUser,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const scan = await this.getOrFail(id, user);
     if (scan.status === 'applied') {
       throw new BadRequestException('Esta factura ya se aplicó');
@@ -492,7 +493,6 @@ export class InvoiceScanService {
 
     if (dto.draft) {
       scan.draft = dto.draft as unknown as ExtractedInvoice;
-      scan.markModified('draft');
       const draft = dto.draft as unknown as ExtractedInvoice;
       scan.supplierDocNumber = draft.supplier?.docNumber;
       scan.invoiceNumber = draft.invoice?.number;
@@ -505,9 +505,7 @@ export class InvoiceScanService {
     }
     if (dto.supplierId !== undefined) {
       const previous = scan.supplierId?.toString();
-      scan.supplierId = dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined;
+      scan.supplierId = dto.supplierId || undefined;
       scan.supplierMatch = dto.supplierId ? 'manual' : 'unknown';
       if (previous !== dto.supplierId) {
         this.addHistory(scan, user, 'edited', 'Se cambió el proveedor');
@@ -523,7 +521,7 @@ export class InvoiceScanService {
           'Elige una de tus sedes para esta factura.',
         );
       }
-      scan.sedeId = dto.sedeId ? new Types.ObjectId(dto.sedeId) : undefined;
+      scan.sedeId = dto.sedeId || undefined;
       this.addHistory(scan, user, 'edited', 'Se cambió la sede de destino');
     }
     if (dto.lineDecisions) {
@@ -540,9 +538,9 @@ export class InvoiceScanService {
       scan.lineDecisions = dto.lineDecisions.map((d) => ({
         lineIndex: d.lineIndex,
         target: d.target,
-        productId: d.productId ? new Types.ObjectId(d.productId) : undefined,
+        productId: d.productId || undefined,
         createProduct: d.createProduct ?? false,
-        categoryId: d.categoryId ? new Types.ObjectId(d.categoryId) : undefined,
+        categoryId: d.categoryId || undefined,
         inPurchaseUnits: d.inPurchaseUnits ?? false,
         contenido: d.contenido,
         contenidoFuente: fuente(d.lineIndex, d.contenido),
@@ -550,9 +548,7 @@ export class InvoiceScanService {
         newProduct: d.newProduct
           ? {
               ...d.newProduct,
-              categoryId: d.newProduct.categoryId
-                ? new Types.ObjectId(d.newProduct.categoryId)
-                : undefined,
+              categoryId: d.newProduct.categoryId || undefined,
             }
           : undefined,
         // La pantalla marca 'manual' las líneas que la persona tocó; las demás
@@ -567,7 +563,16 @@ export class InvoiceScanService {
       );
     }
     scan.status = scan.status === 'failed' ? 'extracted' : scan.status;
-    await scan.save();
+    await this.persistir(scan, [
+      'draft',
+      'supplierDocNumber',
+      'invoiceNumber',
+      'supplierId',
+      'supplierMatch',
+      'sedeId',
+      'lineDecisions',
+      'status',
+    ]);
     return scan;
   }
 
@@ -585,7 +590,7 @@ export class InvoiceScanService {
     id: string,
     user: JwtUser,
     opts: { paymentMethod?: FinancePaymentMethod } = {},
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const scan = await this.getOrFail(id, user);
     if (scan.status === 'applied') return scan;
 
@@ -596,11 +601,11 @@ export class InvoiceScanService {
     // 1. Proveedor.
     if (!scan.appliedTo.supplierId) {
       const supplierId = await this.resolveSupplier(scan, draft);
-      scan.appliedTo.supplierId = new Types.ObjectId(supplierId);
+      scan.appliedTo.supplierId = supplierId;
       scan.supplierId = scan.appliedTo.supplierId;
-      await scan.save();
+      await this.persistir(scan, ['appliedTo', 'supplierId']);
     }
-    const supplierId = scan.appliedTo.supplierId.toString();
+    const supplierId = scan.appliedTo.supplierId;
     const supplierName =
       draft.supplier.name ?? (await this.suppliers.getOrFail(supplierId)).name;
 
@@ -614,7 +619,7 @@ export class InvoiceScanService {
         sku: item.sku,
         name: (nuevo.name ?? item.line.description).trim(),
         unit: nuevo.unit ?? 'und',
-        categoryId: nuevo.categoryId?.toString(),
+        categoryId: nuevo.categoryId,
         supplierId,
         supplier: supplierName,
         cost: nuevo.cost ?? item.unitCost,
@@ -629,15 +634,15 @@ export class InvoiceScanService {
         purchaseFactor: nuevo.purchaseUnit ? nuevo.purchaseFactor : undefined,
       });
       item.productId = created.id as string;
-      scan.appliedTo.createdProductIds.push(new Types.ObjectId(item.productId));
+      scan.appliedTo.createdProductIds.push(item.productId);
       const decision = scan.lineDecisions.find(
         (d) => d.lineIndex === item.lineIndex,
       );
       if (decision) {
-        decision.productId = new Types.ObjectId(item.productId);
+        decision.productId = item.productId;
         decision.createProduct = false;
       }
-      await scan.save();
+      await this.persistir(scan, ['appliedTo', 'lineDecisions']);
     }
 
     // 3. Compra: orden + recepción. Reusa todo el circuito ya probado (stock,
@@ -667,8 +672,8 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.purchaseOrderId = new Types.ObjectId(order.id);
-      await scan.save();
+      scan.appliedTo.purchaseOrderId = order.id as string;
+      await this.persistir(scan, ['appliedTo']);
     }
 
     // 3b. Recepción. Va aparte de la creación de la orden: si falló a la
@@ -679,7 +684,7 @@ export class InvoiceScanService {
     //     unos y otro falló, el reintento completa ese y no repite los demás.
     if (plan.inventory.length > 0 && scan.appliedTo.purchaseOrderId) {
       const order = await this.purchasing.get(
-        scan.appliedTo.purchaseOrderId.toString(),
+        scan.appliedTo.purchaseOrderId,
         user,
       );
       const pendientes = plan.inventory
@@ -734,9 +739,9 @@ export class InvoiceScanService {
           },
           user,
         );
-        scan.appliedTo.expenseIds.push(new Types.ObjectId(expense.id));
+        scan.appliedTo.expenseIds.push(expense.id as string);
       }
-      await scan.save();
+      await this.persistir(scan, ['appliedTo']);
     }
 
     // 5. Aprender los alias para que la próxima factura se empareje sola.
@@ -759,7 +764,7 @@ export class InvoiceScanService {
       'applied',
       `${contar(plan.inventory.length, 'línea')} al inventario y ${plan.expenses.length} a gastos`,
     );
-    await scan.save();
+    await this.persistir(scan, ['status']);
     return scan;
   }
 
@@ -779,7 +784,7 @@ export class InvoiceScanService {
     id: string,
     dto: ApplyAsExpenseDto,
     user: JwtUser,
-  ): Promise<InvoiceScanDocument> {
+  ): Promise<FacturaEscaneadaData> {
     const scan = await this.getOrFail(id, user);
     if (scan.status === 'applied') return scan;
     // Antes de crear el proveedor: la sede del gasto tiene que ser propia.
@@ -815,16 +820,16 @@ export class InvoiceScanService {
         'Elige el proveedor o completa su nombre para poder crearlo.',
       );
     }
-    scan.sedeId = new Types.ObjectId(dto.sedeId);
+    scan.sedeId = dto.sedeId;
 
     // 1. Proveedor.
     if (!scan.appliedTo.supplierId) {
       const supplierId = await this.resolveSupplier(scan, draft);
-      scan.appliedTo.supplierId = new Types.ObjectId(supplierId);
+      scan.appliedTo.supplierId = supplierId;
       scan.supplierId = scan.appliedTo.supplierId;
-      await scan.save();
+      await this.persistir(scan, ['appliedTo', 'supplierId', 'sedeId']);
     }
-    const supplierId = scan.appliedTo.supplierId.toString();
+    const supplierId = scan.appliedTo.supplierId;
     const supplierName =
       draft.supplier.name ?? (await this.suppliers.getOrFail(supplierId)).name;
     const invoiceLabel = `Factura ${draft.invoice.number ?? 'sin número'}`;
@@ -851,8 +856,8 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.expenseIds.push(new Types.ObjectId(expense.id));
-      await scan.save();
+      scan.appliedTo.expenseIds.push(expense.id as string);
+      await this.persistir(scan, ['appliedTo', 'sedeId']);
     }
 
     // 3. A crédito, la deuda con su vencimiento. Sin esto no aparecería en
@@ -873,8 +878,8 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.payableId = new Types.ObjectId(payable.id);
-      await scan.save();
+      scan.appliedTo.payableId = payable.id as string;
+      await this.persistir(scan, ['appliedTo', 'sedeId']);
     }
 
     scan.status = 'applied';
@@ -885,7 +890,7 @@ export class InvoiceScanService {
       `Registrada completa como gasto por $${total.toLocaleString('es-CO')}` +
         (dto.status === 'payable' ? ' (por pagar)' : ' (pagada)'),
     );
-    await scan.save();
+    await this.persistir(scan, ['status', 'sedeId']);
     return scan;
   }
 
@@ -918,7 +923,7 @@ export class InvoiceScanService {
     }
   }
 
-  private planApplication(scan: InvoiceScanDocument, draft: ExtractedInvoice) {
+  private planApplication(scan: FacturaEscaneadaData, draft: ExtractedInvoice) {
     const decisions = new Map(scan.lineDecisions.map((d) => [d.lineIndex, d]));
     const inventory: {
       lineIndex: number;
@@ -927,7 +932,7 @@ export class InvoiceScanService {
       unitCost: number;
       productId?: string;
       sku: string;
-      newProduct?: NewProductDraft;
+      newProduct?: BorradorProductoNuevoData;
       /** La cantidad viene en bultos/cajas y no en la unidad de consumo. */
       inPurchaseUnits: boolean;
       /** Tamaño propio de este renglón (manda sobre la ficha). */
@@ -988,7 +993,7 @@ export class InvoiceScanService {
           line,
           qty: line.qty as number,
           unitCost: cop(unitCost),
-          productId: decision?.productId?.toString(),
+          productId: decision?.productId,
           sku,
           newProduct,
           // La cantidad puede venir en bultos si hay de dónde sacar cuánto
@@ -1023,7 +1028,7 @@ export class InvoiceScanService {
         expenses.push({
           line,
           amount: cop(amount),
-          categoryId: decision.categoryId.toString(),
+          categoryId: decision.categoryId,
         });
       }
     });
@@ -1033,7 +1038,7 @@ export class InvoiceScanService {
         'No hay ninguna línea marcada para inventario ni para gastos.',
       );
     }
-    const sedeId = scan.sedeId?.toString();
+    const sedeId = scan.sedeId;
     if (!sedeId) {
       throw new BadRequestException('Elige la sede a la que entra la factura.');
     }
@@ -1047,10 +1052,10 @@ export class InvoiceScanService {
 
   /** Proveedor existente, o creado con lo leído en la factura. */
   private async resolveSupplier(
-    scan: InvoiceScanDocument,
+    scan: FacturaEscaneadaData,
     draft: ExtractedInvoice,
   ): Promise<string> {
-    if (scan.supplierId) return scan.supplierId.toString();
+    if (scan.supplierId) return scan.supplierId;
 
     const docNumber = draft.supplier.docNumber;
     const docType = draft.supplier.docType ?? 'NIT';
@@ -1081,26 +1086,16 @@ export class InvoiceScanService {
   list(
     status?: InvoiceScanStatus,
     user?: SedeScopeUser,
-  ): Promise<InvoiceScanDocument[]> {
-    const filtro: Record<string, unknown> = status ? { status } : {};
-    const sedes = user ? allowedSedeIds(user) : null;
-    if (sedes) {
-      filtro.$or = [
-        { sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) } },
-        this.sinSedeVisible(sedes),
-      ];
-    }
-    return this.scans.find(filtro).sort({ createdAt: -1 }).limit(200).exec();
+  ): Promise<FacturaEscaneadaData[]> {
+    return this.scans.listar({ status, sedeIds: user ? allowedSedeIds(user) : null });
   }
 
   /** Con `user`, la de una sede ajena da 404, igual que si no existiera. */
   async getOrFail(
     id: string,
     user?: SedeScopeUser,
-  ): Promise<InvoiceScanDocument> {
-    const scan = Types.ObjectId.isValid(id)
-      ? await this.scans.findById(id).exec()
-      : null;
+  ): Promise<FacturaEscaneadaData> {
+    const scan = await this.scans.buscarPorId(id);
     if (!scan || (user && !this.visiblePara(scan, user))) {
       throw new NotFoundException('Factura no encontrada');
     }
@@ -1112,35 +1107,22 @@ export class InvoiceScanService {
    * comparta sede con quien la subió. Las viejas, sin uploaderSedeIds, siguen
    * visibles para todos como antes.
    */
-  private visiblePara(scan: InvoiceScanDocument, user: SedeScopeUser): boolean {
-    if (scan.sedeId) return hasSedeAccess(user, scan.sedeId.toString());
+  private visiblePara(scan: FacturaEscaneadaData, user: SedeScopeUser): boolean {
+    if (scan.sedeId) return hasSedeAccess(user, scan.sedeId);
     const sedes = allowedSedeIds(user);
     if (sedes === null || !scan.uploaderSedeIds) return true;
-    return scan.uploaderSedeIds.some((id) => sedes.includes(id.toString()));
-  }
-
-  /** Filtro Mongo de las facturas sin sede que ve quien está limitado a sedes. */
-  private sinSedeVisible(sedes: string[]): Record<string, unknown> {
-    return {
-      sedeId: null,
-      $or: [
-        { uploaderSedeIds: { $exists: false } },
-        { uploaderSedeIds: { $in: sedes.map((id) => new Types.ObjectId(id)) } },
-      ],
-    };
+    return scan.uploaderSedeIds.some((id) => sedes.includes(id));
   }
 
   /** Sede inicial de una subida y las sedes de quien la sube. */
   private sedeDeOrigen(user: SedeScopeUser): {
-    sedeId?: Types.ObjectId;
-    uploaderSedeIds: Types.ObjectId[];
+    sedeId?: string;
+    uploaderSedeIds: string[];
   } {
-    const propias = (user.sedeIds ?? []).filter((id) =>
-      Types.ObjectId.isValid(id),
-    );
+    const propias = (user.sedeIds ?? []).filter(esIdValido);
     return {
-      sedeId: propias.length === 1 ? new Types.ObjectId(propias[0]) : undefined,
-      uploaderSedeIds: propias.map((id) => new Types.ObjectId(id)),
+      sedeId: propias.length === 1 ? propias[0] : undefined,
+      uploaderSedeIds: propias,
     };
   }
 
@@ -1158,7 +1140,7 @@ export class InvoiceScanService {
     }));
     scan.status = 'discarded';
     this.addHistory(scan, user, 'discarded', 'Descartada');
-    await scan.save();
+    await this.persistir(scan, ['status']);
     for (const { pathname, privado } of archivos) {
       await this.storage.remove(pathname, { privado });
     }
@@ -1170,11 +1152,10 @@ export class InvoiceScanService {
    * conservan su URL pública. Se firma todo el listado en una sola llamada.
    */
   async conUrlsFirmadas(
-    scans: InvoiceScanDocument[],
-  ): Promise<(InvoiceScan & { id?: string })[]> {
-    const planos = scans.map(
-      (s) => s.toJSON() as unknown as InvoiceScan & { id?: string },
-    );
+    scans: FacturaEscaneadaData[],
+  ): Promise<FacturaEscaneadaData[]> {
+    // Copias: la firma no debe tocar lo que entregó el repositorio.
+    const planos = scans.map((s) => ({ ...s, pages: s.pages.map((p) => ({ ...p })) }));
     const privadas = planos.flatMap((s) =>
       s.pages.filter((p) => p.privada).map((p) => p.imagePathname),
     );
@@ -1190,24 +1171,48 @@ export class InvoiceScanService {
   // ─── Utilidades ───────────────────────────────────────────────────────────
 
   private addHistory(
-    scan: InvoiceScanDocument,
+    scan: FacturaEscaneadaData,
     user: JwtUser,
     action: ScanAction,
     detail?: string,
   ): void {
-    scan.history.push({
+    const entrada: HistorialData = {
       at: new Date(),
       userEmail: user.email,
       action,
       detail,
-    });
+    };
+    scan.history.push(entrada);
+    const pendientes = this.historialNuevo.get(scan) ?? [];
+    pendientes.push(entrada);
+    this.historialNuevo.set(scan, pendientes);
+  }
+
+  /**
+   * Escribe SOLO esos campos de la factura (y el historial agregado desde el
+   * último guardado). No se reescribe el documento entero: el contador de
+   * lecturas lo sube una operación atómica aparte y un guardado completo lo
+   * pisaría con el valor viejo.
+   */
+  private async persistir(
+    scan: FacturaEscaneadaData,
+    campos: readonly (keyof CambiosFactura)[],
+  ): Promise<void> {
+    const cambios: Record<string, unknown> = {};
+    for (const campo of campos) cambios[campo] = scan[campo];
+    await this.scans.actualizar(
+      scan.id,
+      cambios as CambiosFactura,
+      this.historialNuevo.get(scan) ?? [],
+    );
+    this.historialNuevo.delete(scan);
   }
 
   /**
    * Argumentos de `extract` a partir de la imagen guardada. La privada se baja
    * con la llave del servidor; la vieja, por su URL pública.
    */
-  private async downloadArgs(page: ScanPage): Promise<[Buffer, string]> {
+  private async downloadArgs(page: PaginaData): Promise<[Buffer, string]> {
     const { buffer, mimetype } = page.privada
       ? await this.storage.descargarPrivado(page.imagePathname)
       : await this.download(page.imageUrl ?? '');

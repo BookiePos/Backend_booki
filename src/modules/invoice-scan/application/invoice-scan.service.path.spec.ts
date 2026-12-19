@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { InvoiceScanService } from './invoice-scan.service';
+import { facturasEnMemoria } from '../testing/repositorios-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -39,16 +40,15 @@ describe('InvoiceScanService · texto del PDF vs OCR', () => {
   } as unknown as JwtUser;
 
   function makeScan(text?: string) {
+    const id = new Types.ObjectId().toString();
     return {
-      id: new Types.ObjectId().toString(),
-      _id: new Types.ObjectId(),
+      id,
+      _id: id,
       status: 'uploaded',
       pages: [{ imageUrl: 'https://blob/f.jpg', imagePathname: 'f.jpg', text }],
       lineDecisions: [],
       history: [] as { detail?: string }[],
       appliedTo: { expenseIds: [], createdProductIds: [] },
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
     };
   }
 
@@ -73,13 +73,7 @@ describe('InvoiceScanService · texto del PDF vs OCR', () => {
       matchSupplier: vi.fn().mockResolvedValue({ mode: 'unknown' }),
       matchLines: vi.fn().mockResolvedValue([]),
     };
-    const scans = {
-      findById: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }),
-      findOneAndUpdate: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ extractions: 1 }) }),
-      findOne: vi.fn().mockReturnValue({
-        sort: () => ({ exec: vi.fn().mockResolvedValue(null) }),
-      }),
-    };
+    const scans = facturasEnMemoria([scan as never]);
     const service = new InvoiceScanService(
       scans as never,
       extractor as never,

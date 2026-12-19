@@ -16,6 +16,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { InvoiceScanService } from './invoice-scan.service';
+import { facturasEnMemoria } from '../testing/repositorios-en-memoria.test';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import type { ApplyAsExpenseDto } from './dto/apply-as-expense.dto';
@@ -35,7 +36,7 @@ import type { ApplyAsExpenseDto } from './dto/apply-as-expense.dto';
 describe('InvoiceScanService.applyAsExpense', () => {
   const sedeId = new Types.ObjectId().toString();
   const categoryId = new Types.ObjectId().toString();
-  const supplierId = new Types.ObjectId();
+  const supplierId = new Types.ObjectId().toString();
   const ctx = { businessId: 'b1', dbName: 'biz_b1' };
   // El Dueño: ve todas las sedes (las facturas se filtran por sede, ítem 3.10).
   const user = {
@@ -47,9 +48,10 @@ describe('InvoiceScanService.applyAsExpense', () => {
   } as unknown as JwtUser;
 
   function makeScan(overrides: Record<string, unknown> = {}) {
+    const id = new Types.ObjectId().toString();
     return {
-      id: new Types.ObjectId().toString(),
-      _id: new Types.ObjectId(),
+      id,
+      _id: id,
       status: 'extracted',
       draft: {
         supplier: { name: 'Mantenimientos Andinos', docNumber: '901234567', docType: 'NIT' },
@@ -62,18 +64,16 @@ describe('InvoiceScanService.applyAsExpense', () => {
       },
       supplierId,
       lineDecisions: [],
-      appliedTo: { expenseIds: [] as Types.ObjectId[], createdProductIds: [] },
+      appliedTo: { expenseIds: [] as string[], createdProductIds: [] },
       history: [] as unknown[],
       pages: [],
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
       ...overrides,
     } as any;
   }
 
   function makeDeps(scan: ReturnType<typeof makeScan>) {
     return {
-      scans: { findById: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }) },
+      scans: facturasEnMemoria([scan]),
       suppliers: {
         findByDocNumber: vi.fn().mockResolvedValue(null),
         create: vi.fn().mockResolvedValue({ id: supplierId.toString() }),
@@ -82,8 +82,8 @@ describe('InvoiceScanService.applyAsExpense', () => {
       products: { create: vi.fn() },
       purchasing: { create: vi.fn(), receive: vi.fn() },
       finance: {
-        createExpense: vi.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
-        createPayable: vi.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
+        createExpense: vi.fn().mockResolvedValue({ id: new Types.ObjectId().toString() }),
+        createPayable: vi.fn().mockResolvedValue({ id: new Types.ObjectId().toString() }),
       },
     };
   }
@@ -179,7 +179,7 @@ describe('InvoiceScanService.applyAsExpense', () => {
       BadRequestException,
     );
     expect(deps.finance.createExpense).not.toHaveBeenCalled();
-    expect(scan.save).not.toHaveBeenCalled();
+    expect(deps.scans.actualizar).not.toHaveBeenCalled();
   });
 
   it('rechaza retenciones mayores que el total', async () => {

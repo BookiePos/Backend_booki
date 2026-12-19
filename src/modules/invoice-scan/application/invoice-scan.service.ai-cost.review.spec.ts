@@ -23,23 +23,29 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 const user = { userId: 'u1', email: 'due@negocio.com' } as unknown as JwtUser;
 const ctx = { businessId: 'b1', dbName: 'biz_b1', plan: 'pro' } as never;
 
+let secuencia = 0;
+
 function fakeScan(extractions: number, pages = 1) {
   return {
+    id: `f${++secuencia}`,
     status: 'extracted',
     extractions,
     history: [],
     draft: { supplier: {}, invoice: {}, lines: [] },
     pages: Array.from({ length: pages }, (_, i) => ({ imageUrl: `u${i}` })),
-    markModified: vi.fn(),
-    save: vi.fn().mockResolvedValue(undefined),
-    deleteOne: vi.fn().mockResolvedValue(undefined),
   };
 }
 
 function makeService() {
   const create = vi.fn().mockImplementation(async (d: unknown) => d);
   const service = new InvoiceScanService(
-    { create } as never,
+    {
+      crear: create,
+      actualizar: vi.fn(),
+      fijarLecturas: vi.fn(),
+      eliminar: vi.fn(),
+      buscarHermana: vi.fn().mockResolvedValue(null),
+    } as never,
     {} as never,
     { matchSupplier: vi.fn().mockResolvedValue({ mode: 'none' }), matchLines: vi.fn().mockResolvedValue([]) } as never,
     {} as never,
@@ -83,14 +89,11 @@ describe('4.6 · el contador de lecturas sobrevive a merge y split', () => {
 
 describe('4.6 · modelo que falla después de cobrar', () => {
   it('no revierte el contador ni devuelve el escaneo: la lectura cobrada ya se hizo', async () => {
-    const updateOne = vi.fn();
+    const sumarLecturas = vi.fn().mockResolvedValue(INVOICE_FREE_EXTRACTIONS + 1);
     const consumeScan = vi.fn().mockResolvedValue(undefined);
     const scan = { ...fakeScan(0), pages: [{ imageUrl: 'u', text: 'hola' }] };
     const service = new InvoiceScanService(
-      {
-        findOneAndUpdate: () => ({ exec: async () => ({ extractions: INVOICE_FREE_EXTRACTIONS + 1 }) }),
-        updateOne,
-      } as never,
+      { sumarLecturas, actualizar: vi.fn(), buscarHermana: vi.fn().mockResolvedValue(null) } as never,
       { extractText: vi.fn().mockRejectedValue(new Error('modelo caído')) } as never,
       {} as never,
       {} as never,
@@ -103,7 +106,9 @@ describe('4.6 · modelo que falla después de cobrar', () => {
     vi.spyOn(service, 'getOrFail').mockResolvedValue(scan as never);
     await expect(TenantContext.run(ctx, () => service.extract('s', user))).rejects.toThrow('modelo caído');
     expect(consumeScan).toHaveBeenCalledTimes(1);
-    expect(updateOne).not.toHaveBeenCalled();
+    // Solo el +1 de la lectura: no hubo un -1 que devolviera el escaneo.
+    expect(sumarLecturas).toHaveBeenCalledTimes(1);
+    expect(sumarLecturas).toHaveBeenCalledWith(scan.id, 1);
   });
 });
 

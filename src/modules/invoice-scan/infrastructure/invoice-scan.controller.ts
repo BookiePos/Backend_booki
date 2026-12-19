@@ -24,7 +24,7 @@ import {
   SplitInvoiceScanDto,
   UpdateInvoiceScanDto,
 } from '../application/dto/invoice-scan.dto';
-import type { InvoiceScanDocument } from './schemas/invoice-scan.schema';
+import type { FacturaEscaneadaData } from '../domain/factura-escaneada';
 import { ApplyAsExpenseDto } from '../application/dto/apply-as-expense.dto';
 import {
   INVOICE_IMAGE_MAX_BYTES,
@@ -56,7 +56,7 @@ export class InvoiceScanController {
    * Toda factura sale con URL firmada en sus páginas privadas (ítem 3.8): el
    * documento crudo no trae URL que mostrar.
    */
-  private async firmada(scan: Promise<InvoiceScanDocument>) {
+  private async firmada(scan: Promise<FacturaEscaneadaData>) {
     const [firmado] = await this.scans.conUrlsFirmadas([await scan]);
     return firmado;
   }

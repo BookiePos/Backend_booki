@@ -48,7 +48,7 @@ describe('InvoiceScanService · cuota al subir', () => {
 
   /** El constructor es: (scans, extractor, matching, storage, businesses, ...). */
   function makeService(storage: unknown) {
-    const scans = { create: vi.fn().mockResolvedValue({ id: 's1' }) };
+    const scans = { crear: vi.fn().mockResolvedValue({ id: "s1" }) };
     const businesses = { consumeScan: vi.fn().mockResolvedValue(undefined) };
     const service = new InvoiceScanService(
       scans as never,
@@ -76,7 +76,7 @@ describe('InvoiceScanService · cuota al subir', () => {
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
 
     expect(businesses.consumeScan).not.toHaveBeenCalled();
-    expect(scans.create).not.toHaveBeenCalled();
+    expect(scans.crear).not.toHaveBeenCalled();
   });
 
   it('con almacenamiento configurado sí consume cuota y crea la factura', async () => {
@@ -90,7 +90,7 @@ describe('InvoiceScanService · cuota al subir', () => {
 
     expect(businesses.consumeScan).toHaveBeenCalledOnce();
     expect(storage.uploadPrivado).toHaveBeenCalledOnce();
-    expect(scans.create).toHaveBeenCalledOnce();
+    expect(scans.crear).toHaveBeenCalledOnce();
   });
 
   it("rechaza por contenido un HTML con mimetype image/png, sin cobrar ni subir", async () => {
@@ -104,7 +104,7 @@ describe('InvoiceScanService · cuota al subir', () => {
 
     expect(businesses.consumeScan).not.toHaveBeenCalled();
     expect(storage.uploadPrivado).not.toHaveBeenCalled();
-    expect(scans.create).not.toHaveBeenCalled();
+    expect(scans.crear).not.toHaveBeenCalled();
   });
 
   it("guarda con el Content-Type detectado, no con el declarado", async () => {

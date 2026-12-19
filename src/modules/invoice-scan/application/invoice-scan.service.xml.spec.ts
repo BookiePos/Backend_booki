@@ -60,6 +60,7 @@ describe('InvoiceScanService.upload · con XML de la DIAN', () => {
 
   function makeService() {
     const created = {
+      id: 's1',
       _id: 's1',
       pages: [{ imageUrl: 'https://blob/f.jpg', imagePathname: 'f.jpg' }] as {
         imageUrl: string;
@@ -71,9 +72,8 @@ describe('InvoiceScanService.upload · con XML de la DIAN', () => {
       lineDecisions: [],
       status: 'uploaded',
       draft: undefined as unknown,
-      save: vi.fn().mockResolvedValue(undefined),
     };
-    const scans = { create: vi.fn().mockResolvedValue(created) };
+    const scans = { crear: vi.fn().mockResolvedValue(created), actualizar: vi.fn() };
     const extractor = { extract: vi.fn(), extractText: vi.fn() };
     const matching = {
       matchSupplier: vi.fn().mockResolvedValue({ mode: 'new', supplierName: 'MANTENIMIENTOS ANDINOS SAS' }),

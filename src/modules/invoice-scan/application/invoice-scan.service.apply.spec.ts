@@ -21,10 +21,8 @@ import { InvoiceScanService } from './invoice-scan.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import type { ExtractedInvoice } from '../domain/invoice-extraction';
-import type {
-  AppliedRefs,
-  LineDecision,
-} from '../infrastructure/schemas/invoice-scan.schema';
+import type { AplicadoData, DecisionLineaData } from '../domain/factura-escaneada';
+import { facturasEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Aplicar una factura es la operación irreversible del módulo: crea productos,
@@ -45,9 +43,9 @@ describe('InvoiceScanService.apply', () => {
   /** Id de la orden de compra que devuelve el servicio de compras (cadena de Mongo). */
   const PO_ID = new Types.ObjectId().toString();
   const sedeId = new Types.ObjectId().toString();
-  const supplierId = new Types.ObjectId();
-  const productId = new Types.ObjectId();
-  const categoryId = new Types.ObjectId();
+  const supplierId = new Types.ObjectId().toString();
+  const productId = new Types.ObjectId().toString();
+  const categoryId = new Types.ObjectId().toString();
   const ctx = { businessId: 'b1', dbName: 'biz_b1' };
 
   // El Dueño: ve todas las sedes (las facturas se filtran por sede, ítem 3.10).
@@ -96,14 +94,15 @@ describe('InvoiceScanService.apply', () => {
   }
 
   function makeScan(overrides: Record<string, unknown> = {}) {
+    const id = new Types.ObjectId().toString();
     return {
-      id: new Types.ObjectId().toString(),
-      _id: new Types.ObjectId(),
+      id,
+      _id: id,
       status: 'extracted',
       draft: draft(),
-      supplierId: supplierId as Types.ObjectId | undefined,
-      sedeId: new Types.ObjectId(sedeId) as Types.ObjectId | undefined,
-      lineDecisions: <Partial<LineDecision>[]>[
+      supplierId: supplierId as string | undefined,
+      sedeId: sedeId as string | undefined,
+      lineDecisions: <Partial<DecisionLineaData>[]>[
         { lineIndex: 0, target: 'inventory', productId, createProduct: false },
         {
           lineIndex: 1,
@@ -114,7 +113,7 @@ describe('InvoiceScanService.apply', () => {
             itemType: 'ingredient',
             name: 'Arroz Diana 500 g',
             unit: 'und',
-            categoryId: new Types.ObjectId(),
+            categoryId: new Types.ObjectId().toString(),
             cost: 2500,
             minStock: 0,
             salePrice: 3500,
@@ -126,22 +125,16 @@ describe('InvoiceScanService.apply', () => {
       appliedTo: {
         expenseIds: [],
         createdProductIds: [],
-      } as Partial<AppliedRefs>,
+      } as Partial<AplicadoData>,
       history: [],
       pages: [],
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
       ...overrides,
     };
   }
 
   function makeDeps(scan: ReturnType<typeof makeScan>) {
     return {
-      scans: {
-        findById: vi
-          .fn()
-          .mockReturnValue({ exec: vi.fn().mockResolvedValue(scan) }),
-      },
+      scans: facturasEnMemoria([scan as never]),
       extractor: { model: 'test', enabled: true, extract: vi.fn() },
       matching: { rememberAlias: vi.fn().mockResolvedValue(undefined) },
       storage: { upload: vi.fn(), remove: vi.fn() },
@@ -170,7 +163,7 @@ describe('InvoiceScanService.apply', () => {
         receive: vi.fn().mockResolvedValue(undefined),
       },
       finance: {
-        createExpense: vi.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
+        createExpense: vi.fn().mockResolvedValue({ id: new Types.ObjectId().toString() }),
       },
     };
   }
@@ -437,9 +430,9 @@ describe('InvoiceScanService.apply', () => {
 
   it('un reintento no vuelve a crear la orden ni los gastos', async () => {
     // Estado de un intento anterior que murió después de crear la compra.
-    scan.appliedTo.purchaseOrderId = new Types.ObjectId();
+    scan.appliedTo.purchaseOrderId = new Types.ObjectId().toString();
     scan.appliedTo.supplierId = supplierId;
-    scan.lineDecisions[1]!.productId = new Types.ObjectId();
+    scan.lineDecisions[1]!.productId = new Types.ObjectId().toString();
     scan.lineDecisions[1]!.createProduct = false;
     // Las dos mercancías completas (24 gaseosas y 10 arroces).
     deps.purchasing.get.mockResolvedValue({
@@ -460,9 +453,9 @@ describe('InvoiceScanService.apply', () => {
   it('si la recepción falló, el reintento la completa sin crear otra orden', async () => {
     // Antes, con la orden ya creada, el reintento se saltaba también la
     // recepción y la factura quedaba aplicada sin entrar nada al inventario.
-    scan.appliedTo.purchaseOrderId = new Types.ObjectId();
+    scan.appliedTo.purchaseOrderId = new Types.ObjectId().toString();
     scan.appliedTo.supplierId = supplierId;
-    scan.lineDecisions[1]!.productId = new Types.ObjectId();
+    scan.lineDecisions[1]!.productId = new Types.ObjectId().toString();
     scan.lineDecisions[1]!.createProduct = false;
 
     await TenantContext.run(ctx, () => service.apply(scan.id, user));
@@ -475,9 +468,9 @@ describe('InvoiceScanService.apply', () => {
     // Dos renglones de mercancía: el primero entró en el intento anterior y el
     // segundo falló. Antes, con algo recibido, el reintento no recibía nada y
     // el segundo se quedaba fuera del inventario para siempre.
-    scan.appliedTo.purchaseOrderId = new Types.ObjectId();
+    scan.appliedTo.purchaseOrderId = new Types.ObjectId().toString();
     scan.appliedTo.supplierId = supplierId;
-    scan.lineDecisions[1]!.productId = new Types.ObjectId();
+    scan.lineDecisions[1]!.productId = new Types.ObjectId().toString();
     scan.lineDecisions[1]!.createProduct = false;
     deps.purchasing.get.mockResolvedValue({
       id: 'po1',

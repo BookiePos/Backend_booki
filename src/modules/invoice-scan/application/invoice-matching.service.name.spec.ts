@@ -31,7 +31,7 @@ describe('InvoiceMatchingService · tamaño de lo que vende el proveedor', () =>
     new InvoiceMatchingService(
       { list: vi.fn().mockResolvedValue(catalog) } as never,
       {} as never,
-      { find: vi.fn(() => ({ exec: async () => aliases })) } as never,
+      { listarDeProveedor: vi.fn(async () => aliases) } as never,
     );
 
   it('lo lee del nombre del renglón como propuesta', async () => {
@@ -50,7 +50,7 @@ describe('InvoiceMatchingService · tamaño de lo que vende el proveedor', () =>
     const [m] = await servicio([
       {
         rawText: 'azucar imperial morena',
-        productId: { toString: () => 'azucar' },
+        productId: 'azucar',
         contenido: 1000,
       },
     ]).matchLines(
@@ -77,7 +77,7 @@ describe('InvoiceMatchingService · emparejamiento por nombre', () => {
 
   beforeEach(() => {
     const products = { list: vi.fn().mockResolvedValue(catalog) };
-    const aliases = { find: vi.fn(() => ({ exec: async () => [] })) };
+    const aliases = { listarDeProveedor: vi.fn(async () => []) };
     service = new InvoiceMatchingService(
       products as never,
       {} as never,

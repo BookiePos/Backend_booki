@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { InvoiceScanService } from './invoice-scan.service';
+import { facturasEnMemoria } from '../testing/repositorios-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -39,9 +40,10 @@ describe('InvoiceScanService · agrupación de páginas', () => {
     lines: { description: string }[],
     meta: { doc?: string; number?: string } = {},
   ) {
+    const id = new Types.ObjectId().toString();
     return {
-      id: new Types.ObjectId().toString(),
-      _id: new Types.ObjectId(),
+      id,
+      _id: id,
       status: 'extracted',
       supplierDocNumber: meta.doc,
       invoiceNumber: meta.number,
@@ -55,13 +57,10 @@ describe('InvoiceScanService · agrupación de páginas', () => {
       lineDecisions: [],
       history: [],
       appliedTo: { expenseIds: [], createdProductIds: [] },
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
-      deleteOne: vi.fn().mockResolvedValue(undefined),
     };
   }
 
-  function makeService(scans: Record<string, unknown>) {
+  function makeService(scans: ReturnType<typeof facturasEnMemoria>) {
     const matching = {
       matchSupplier: vi.fn().mockResolvedValue({ mode: 'unknown' }),
       matchLines: vi.fn().mockResolvedValue([]),
@@ -90,13 +89,7 @@ describe('InvoiceScanService · agrupación de páginas', () => {
   });
 
   it('une dos páginas de la misma factura y concatena sus líneas', async () => {
-    const byId = new Map([
-      [page1.id, page1],
-      [page2.id, page2],
-    ]);
-    const scans = {
-      findById: (id: string) => ({ exec: async () => byId.get(id) ?? null }),
-    };
+    const scans = facturasEnMemoria([page1 as never, page2 as never]);
     const { service } = makeService(scans);
 
     const merged = await service.merge(page1.id, page2.id, user);
@@ -105,24 +98,19 @@ describe('InvoiceScanService · agrupación de páginas', () => {
     expect((merged.draft as { lines: unknown[] }).lines).toHaveLength(2);
     // La página absorbida desaparece: tres fotos de dos facturas dejan dos
     // documentos, no cinco.
-    expect(page2.deleteOne).toHaveBeenCalled();
+    expect(scans.eliminar).toHaveBeenCalledWith(page2.id);
     expect(merged.history.some((h) => h.action === 'merged')).toBe(true);
   });
 
   it('no une una factura ya aplicada', async () => {
     page1.status = 'applied';
-    const byId = new Map([
-      [page1.id, page1],
-      [page2.id, page2],
-    ]);
-    const { service } = makeService({
-      findById: (id: string) => ({ exec: async () => byId.get(id) ?? null }),
-    });
+    const scans = facturasEnMemoria([page1 as never, page2 as never]);
+    const { service } = makeService(scans);
 
     await expect(service.merge(page1.id, page2.id, user)).rejects.toThrow(
       /aplicada/i,
     );
-    expect(page2.deleteOne).not.toHaveBeenCalled();
+    expect(scans.eliminar).not.toHaveBeenCalled();
   });
 
   it('separa una página en una factura aparte', async () => {
@@ -131,16 +119,11 @@ describe('InvoiceScanService · agrupación de páginas', () => {
       { imageUrl: 'a', imagePathname: 'pa' },
       { imageUrl: 'b', imagePathname: 'pb' },
     ];
-    const created: Record<string, unknown>[] = [];
-    const { service } = makeService({
-      findById: () => ({ exec: async () => scan }),
-      create: async (doc: Record<string, unknown>) => {
-        created.push(doc);
-        return doc;
-      },
-    });
+    const scans = facturasEnMemoria([scan as never]);
+    const { service } = makeService(scans);
 
     await service.split(scan.id, 1, user);
+    const created = scans.crear.mock.calls.map((c) => c[0] as unknown as Record<string, unknown>);
 
     expect(scan.pages).toHaveLength(1);
     expect(scan.pages[0]?.imagePathname).toBe('pa');
@@ -149,7 +132,7 @@ describe('InvoiceScanService · agrupación de páginas', () => {
 
   it('no separa una factura de una sola página', async () => {
     const scan = makeScan([{ description: 'Gaseosa' }]);
-    const { service } = makeService({ findById: () => ({ exec: async () => scan }) });
+    const { service } = makeService(facturasEnMemoria([scan as never]));
     await expect(service.split(scan.id, 0, user)).rejects.toThrow(/una sola página/i);
   });
 });

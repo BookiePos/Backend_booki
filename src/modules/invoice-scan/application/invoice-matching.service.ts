@@ -1,18 +1,18 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { ProductsService } from '../../inventory/application/products.service';
 import { SuppliersService } from '../../suppliers/application/suppliers.service';
 import type { ProductoListado } from '../../inventory/domain/producto';
+import { esIdValido } from '../domain/id-valido';
 import {
-  SupplierItemAlias,
-  SupplierItemAliasDocument,
-} from '../infrastructure/schemas/supplier-item-alias.schema';
+  ALIAS_PROVEEDOR_REPOSITORY,
+  type AliasProveedorRepository,
+} from '../domain/repositories/alias-proveedor.repository';
 import { ExtractedInvoice, ExtractedLine } from '../domain/invoice-extraction';
 import { normalizeText } from '../domain/text-normalize';
 import { productSimilarity } from '../../inventory/domain/product-similarity';
@@ -66,8 +66,8 @@ export class InvoiceMatchingService {
   constructor(
     private readonly products: ProductsService,
     private readonly suppliers: SuppliersService,
-    @InjectModel(SupplierItemAlias.name)
-    private readonly aliases: Model<SupplierItemAliasDocument>,
+    @Inject(ALIAS_PROVEEDOR_REPOSITORY)
+    private readonly aliases: AliasProveedorRepository,
   ) {}
 
   /** Busca el proveedor por el documento leído en la factura. */
@@ -239,24 +239,15 @@ export class InvoiceMatchingService {
   ): Promise<void> {
     const normalized = normalizeText(rawText);
     if (!normalized) return;
-    const set: Record<string, unknown> = {
-      productId: new Types.ObjectId(productId),
-      lastUsedAt: new Date(),
-    };
     // Solo se guarda un contenido confirmado: un renglón sin contenido no
     // borra el que ya se había aprendido (pudo venir en unidad de consumo).
-    if (contenido && contenido > 0) set.contenido = contenido;
-    await this.aliases
-      .updateOne(
-        { supplierId: new Types.ObjectId(supplierId), rawText: normalized },
-        {
-          $set: set,
-          $setOnInsert: { textoOriginal: rawText.trim() },
-          $inc: { hits: 1 },
-        },
-        { upsert: true },
-      )
-      .exec();
+    await this.aliases.registrar({
+      supplierId,
+      rawText: normalized,
+      textoOriginal: rawText.trim(),
+      productId,
+      contenido,
+    });
   }
 
   // ─── Nombres del proveedor, a mano ─────────────────────────────────────────
@@ -268,28 +259,19 @@ export class InvoiceMatchingService {
 
   /** Nombres del proveedor, de un insumo o de un proveedor. */
   async listarNombres(filtro: { productId?: string; supplierId?: string }) {
-    const query: Record<string, unknown> = {};
-    if (filtro.productId)
-      query.productId = this.oid(filtro.productId, 'insumo');
-    if (filtro.supplierId)
-      query.supplierId = this.oid(filtro.supplierId, 'proveedor');
-    const filas = await this.aliases
-      .find(query)
-      .sort({ lastUsedAt: -1, updatedAt: -1 })
-      .limit(500)
-      .lean()
-      .exec();
+    if (filtro.productId) this.idValido(filtro.productId, 'insumo');
+    if (filtro.supplierId) this.idValido(filtro.supplierId, 'proveedor');
+    const filas = await this.aliases.listar(filtro);
     const proveedores = new Map<string, string>();
-    for (const id of new Set(filas.map((f) => f.supplierId.toString()))) {
+    for (const id of new Set(filas.map((f) => f.supplierId))) {
       const s = await this.suppliers.getOrFail(id).catch(() => null);
       if (s) proveedores.set(id, s.name);
     }
     return filas.map((f) => ({
-      id: f._id.toString(),
-      supplierId: f.supplierId.toString(),
-      supplierName:
-        proveedores.get(f.supplierId.toString()) ?? 'Proveedor borrado',
-      productId: f.productId.toString(),
+      id: f.id,
+      supplierId: f.supplierId,
+      supplierName: proveedores.get(f.supplierId) ?? 'Proveedor borrado',
+      productId: f.productId,
       texto: f.textoOriginal || f.rawText,
       contenido: f.contenido ?? null,
       veces: f.hits ?? 0,
@@ -310,68 +292,66 @@ export class InvoiceMatchingService {
       );
     await this.suppliers.getOrFail(dto.supplierId);
     await this.products.getOrFail(dto.productId);
-    const supplierId = this.oid(dto.supplierId, 'proveedor');
-    const existe = await this.aliases.findOne({ supplierId, rawText }).exec();
+    const supplierId = this.idValido(dto.supplierId, 'proveedor');
+    const existe = await this.aliases.buscarPorProveedorYTexto(supplierId, rawText);
     if (existe) {
       throw new ConflictException(
         'Ese proveedor ya tiene ese nombre enlazado a un insumo. Corrígelo en vez de crear otro.',
       );
     }
-    const creado = await this.aliases.create({
+    const creado = await this.aliases.crear({
       supplierId,
       rawText,
       textoOriginal: dto.texto.trim(),
-      productId: this.oid(dto.productId, 'insumo'),
+      productId: this.idValido(dto.productId, 'insumo'),
       contenido: dto.contenido,
-      hits: 0,
     });
-    return { id: creado.id as string };
+    return { id: creado.id };
   }
 
   async actualizarNombre(
     id: string,
     dto: { productId?: string; contenido?: number | null },
   ) {
-    const fila = await this.aliases.findById(this.oid(id, 'nombre')).exec();
-    if (!fila)
-      throw new NotFoundException('Ese nombre del proveedor ya no existe.');
+    this.idValido(id, 'nombre');
     if (dto.productId) {
       await this.products.getOrFail(dto.productId);
-      fila.productId = this.oid(dto.productId, 'insumo');
+      this.idValido(dto.productId, 'insumo');
     }
-    if (dto.contenido !== undefined)
-      fila.contenido = dto.contenido ?? undefined;
-    await fila.save();
+    const existe = await this.aliases.actualizar(id, {
+      productId: dto.productId || undefined,
+      contenido: dto.contenido,
+    });
+    if (!existe)
+      throw new NotFoundException('Ese nombre del proveedor ya no existe.');
     return { id };
   }
 
   async borrarNombre(id: string) {
-    const r = await this.aliases
-      .deleteOne({ _id: this.oid(id, 'nombre') })
-      .exec();
-    if (r.deletedCount === 0)
+    this.idValido(id, 'nombre');
+    const existia = await this.aliases.eliminar(id);
+    if (!existia)
       throw new NotFoundException('Ese nombre del proveedor ya no existe.');
     return { id };
   }
 
-  private oid(id: string, que: string): Types.ObjectId {
-    if (!Types.ObjectId.isValid(id))
+  /** Valida el formato del id y lo devuelve; 400 si no lo es. */
+  private idValido(id: string, que: string): string {
+    if (!esIdValido(id))
       throw new BadRequestException(`Identificador de ${que} inválido.`);
-    return new Types.ObjectId(id);
+    return id;
   }
 
   private async aliasMap(
     supplierId?: string,
   ): Promise<Map<string, AliasAprendido>> {
-    if (!supplierId || !Types.ObjectId.isValid(supplierId)) return new Map();
-    const rows = await this.aliases
-      .find({ supplierId: new Types.ObjectId(supplierId) })
-      .exec();
+    if (!supplierId || !esIdValido(supplierId)) return new Map();
+    const rows = await this.aliases.listarDeProveedor(supplierId);
     return new Map(
       rows.map((r) => [
         r.rawText,
         {
-          productId: r.productId.toString(),
+          productId: r.productId,
           contenido: r.contenido ?? undefined,
         },
       ]),
