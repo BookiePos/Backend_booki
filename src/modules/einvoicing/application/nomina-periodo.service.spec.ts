@@ -38,8 +38,8 @@ const run = (status: string, ids: [Types.ObjectId, string][], sedeId: Types.Obje
   slips: ids.map(([i, n]) => slip(i, n)),
 });
 const emp = (id: Types.ObjectId, doc: string) => {
-  const o = { _id: id, docNumber: doc, firstName: 'N', lastName: 'A', sedeId: SEDE };
-  return { ...o, toObject: () => o };
+  // El servicio de empleados entrega objetos planos (id y sede como cadena).
+  return { id: id.toString(), _id: id.toString(), docNumber: doc, firstName: 'N', lastName: 'A', sedeId: SEDE.toString() };
 };
 const lean = <T>(v: T) => ({ lean: () => ({ exec: async () => v }), exec: async () => v, sort: () => ({ exec: async () => v }) });
 
@@ -358,10 +358,10 @@ describe('lotes, existentes y auditoría', () => {
   });
 
   it('existentes normaliza el documento como lo guarda el 102 y se limita a las sedes del emisor', async () => {
-    const e = { _id: E1, docNumber: '1.017-123', firstName: 'N', lastName: 'A', sedeId: SEDE };
+    const e = { id: E1.toString(), _id: E1.toString(), docNumber: '1.017-123', firstName: 'N', lastName: 'A', sedeId: SEDE.toString() };
     const doc = { _id: new Types.ObjectId(), fullNumber: 'NE3', dianStatus: 'accepted', empleado: { docNumber: '1017123' } };
     const { s, consultas, emitir } = armar([run('cerrada', [[E1, 'Ana']])], [doc]);
-    (s as any).empleados = { list: async () => [{ ...e, toObject: () => e }] };
+    (s as any).empleados = { list: async () => [e] };
     const r = await dentro(() => s.emitir('2026-10', SEDE.toString(), owner));
     expect(r.resultados[0]).toMatchObject({ estado: 'existente', fullNumber: 'NE3' });
     expect(emitir).not.toHaveBeenCalled();

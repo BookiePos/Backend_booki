@@ -4,8 +4,10 @@ import type { LiquidacionBreakdown } from '../../domain/liquidacion-calc';
 
 export type PayrollLiquidacionDocument = HydratedDocument<PayrollLiquidacion>;
 
-export const LIQUIDACION_ESTADOS = ['borrador', 'aprobada', 'anulada'] as const;
-export type LiquidacionEstado = (typeof LIQUIDACION_ESTADOS)[number];
+import { LIQUIDACION_ESTADOS, type LiquidacionEstado } from '../../domain/nomina.constants';
+
+export { LIQUIDACION_ESTADOS };
+export type { LiquidacionEstado };
 
 /**
  * Liquidación definitiva de un contrato, guardada y aprobada (decisión 4 del

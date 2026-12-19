@@ -1,24 +1,27 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import type {
+  AsistenciaData,
+  SolicitudEdicionData,
+} from '../domain/asistencia';
+import type { EditRequestStatus } from '../domain/attendance.constants';
 import {
-  AttendanceRecord,
-  AttendanceRecordDocument,
-} from '../infrastructure/schemas/attendance-record.schema';
+  ASISTENCIA_REPOSITORY,
+  type AsistenciaRepository,
+} from '../domain/repositories/asistencia.repository';
 import {
-  AttendanceEditRequest,
-  AttendanceEditRequestDocument,
-  EditRequestStatus,
-} from '../infrastructure/schemas/attendance-edit-request.schema';
+  SOLICITUD_EDICION_REPOSITORY,
+  type SolicitudEdicionRepository,
+} from '../domain/repositories/solicitud-edicion.repository';
 import {
-  Employee,
-  EmployeeDocument,
-} from '../../employees/infrastructure/schemas/employee.schema';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+  EMPLEADO_REPOSITORY,
+  type EmpleadoRepository,
+} from '../../employees/domain/repositories/empleado.repository';
+import { SedesService } from '../../sedes/application/sedes.service';
 import { UpsertAttendanceDto } from './dto/upsert-attendance.dto';
 import { AdminSetAttendanceDto } from './dto/admin-set-attendance.dto';
 import {
@@ -63,24 +66,16 @@ function computeHours(checkIn?: string, checkOut?: string): number {
   return redondearA(mins / 60, 2);
 }
 
-interface SummaryAggRow {
-  _id: { employeeId: string; sedeId: Types.ObjectId };
-  employeeName: string;
-  hours: number;
-  days: number;
-}
-
 @Injectable()
 export class AttendanceService {
   constructor(
-    @InjectModel(AttendanceRecord.name)
-    private readonly model: Model<AttendanceRecordDocument>,
-    @InjectModel(AttendanceEditRequest.name)
-    private readonly editRequests: Model<AttendanceEditRequestDocument>,
-    @InjectModel(Employee.name)
-    private readonly employees: Model<EmployeeDocument>,
-    @InjectModel(Sede.name)
-    private readonly sedes: Model<SedeDocument>,
+    @Inject(ASISTENCIA_REPOSITORY)
+    private readonly asistencia: AsistenciaRepository,
+    @Inject(SOLICITUD_EDICION_REPOSITORY)
+    private readonly solicitudes: SolicitudEdicionRepository,
+    @Inject(EMPLEADO_REPOSITORY)
+    private readonly employees: EmpleadoRepository,
+    private readonly sedes: SedesService,
   ) {}
 
   /** Nombre del empleado (expediente) o el snapshot previo si no se encuentra. */
@@ -88,23 +83,14 @@ export class AttendanceService {
     employeeId: string,
     fallback = 'Empleado',
   ): Promise<string> {
-    const e = Types.ObjectId.isValid(employeeId)
-      ? await this.employees
-          .findById(employeeId)
-          .select('firstName lastName')
-          .exec()
-      : null;
+    const e = await this.employees.buscarPorId(employeeId);
     return e ? `${e.firstName} ${e.lastName}`.trim() : fallback;
   }
 
   /** Empleados (activos) asignados a la sede — del expediente de RRHH. */
   async workers(sedeId: string, user: JwtUser): Promise<WorkerView[]> {
     assertSedeAccess(user, sedeId);
-    const docs = await this.employees
-      .find({ sedeId: new Types.ObjectId(sedeId), status: 'activo' })
-      .select('firstName lastName positionName')
-      .sort({ lastName: 1, firstName: 1 })
-      .exec();
+    const docs = await this.employees.listarActivosDeSede(sedeId);
     return docs.map((e) => ({
       id: e.id,
       name: `${e.firstName} ${e.lastName}`.trim(),
@@ -113,16 +99,9 @@ export class AttendanceService {
   }
 
   /** Registros de asistencia de una sede en un día. */
-  list(
-    sedeId: string,
-    workDate: string,
-    user: JwtUser,
-  ): Promise<AttendanceRecordDocument[]> {
+  list(sedeId: string, workDate: string, user: JwtUser): Promise<AsistenciaData[]> {
     assertSedeAccess(user, sedeId);
-    return this.model
-      .find({ sedeId: new Types.ObjectId(sedeId), workDate })
-      .sort({ employeeName: 1 })
-      .exec();
+    return this.asistencia.listarDelDia(sedeId, workDate);
   }
 
   /**
@@ -137,45 +116,28 @@ export class AttendanceService {
     sedeIdParam: string | undefined,
     user: JwtUser,
   ): Promise<AttendanceSummaryRow[]> {
-    const match: Record<string, unknown> = {
-      workDate: { $gte: from, $lte: to },
-      hours: { $gt: 0 },
-    };
+    let sedeIds: string[] | null | undefined;
     if (sedeIdParam) {
       assertSedeAccess(user, sedeIdParam);
-      match.sedeId = new Types.ObjectId(sedeIdParam);
     } else {
-      const allowed = allowedSedeIds(user); // null = ve todas
-      if (allowed) {
-        match.sedeId = { $in: allowed.map((id) => new Types.ObjectId(id)) };
-      }
+      sedeIds = allowedSedeIds(user); // null = ve todas
     }
+    const rows = await this.asistencia.resumir({
+      desde: from,
+      hasta: to,
+      sedeId: sedeIdParam || undefined,
+      sedeIds,
+    });
 
-    const rows = await this.model.aggregate<SummaryAggRow>([
-      { $match: match },
-      {
-        $group: {
-          _id: { employeeId: '$employeeId', sedeId: '$sedeId' },
-          employeeName: { $last: '$employeeName' },
-          hours: { $sum: '$hours' },
-          days: { $sum: 1 },
-        },
-      },
-      { $sort: { employeeName: 1 } },
-    ]);
-
-    const sedeIds = [...new Set(rows.map((r) => String(r._id.sedeId)))];
-    const sedeDocs = await this.sedes
-      .find({ _id: { $in: sedeIds } })
-      .select('name')
-      .exec();
+    const idsDeSedes = [...new Set(rows.map((r) => r.sedeId))];
+    const sedeDocs = idsDeSedes.length > 0 ? await this.sedes.list(idsDeSedes) : [];
     const nameById = new Map(sedeDocs.map((s) => [s.id, s.name]));
 
     return rows.map((r) => ({
-      userId: r._id.employeeId,
+      userId: r.employeeId,
       userName: r.employeeName,
-      sedeId: String(r._id.sedeId),
-      sedeName: nameById.get(String(r._id.sedeId)) ?? 'Sede',
+      sedeId: r.sedeId,
+      sedeName: nameById.get(r.sedeId) ?? 'Sede',
       hours: redondearA(r.hours, 2),
       days: r.days,
     }));
@@ -189,12 +151,14 @@ export class AttendanceService {
   async upsert(
     dto: UpsertAttendanceDto,
     user: JwtUser,
-  ): Promise<AttendanceRecordDocument> {
+  ): Promise<AsistenciaData> {
     assertSedeAccess(user, dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
-    const existing = await this.model
-      .findOne({ sedeId, employeeId: dto.employeeId, workDate: dto.workDate })
-      .exec();
+    const clave = {
+      sedeId: dto.sedeId,
+      employeeId: dto.employeeId,
+      workDate: dto.workDate,
+    };
+    const existing = await this.asistencia.buscar(clave);
 
     // La hora ya registrada es inmutable: reintentar con el mismo valor es un
     // no-op, pero intentar cambiarla se rechaza.
@@ -212,32 +176,18 @@ export class AttendanceService {
     // Lo ya guardado manda; solo se rellena lo que falte.
     const checkIn = existing?.checkIn ?? dto.checkIn;
     const checkOut = existing?.checkOut ?? dto.checkOut;
-    const employee = Types.ObjectId.isValid(dto.employeeId)
-      ? await this.employees
-          .findById(dto.employeeId)
-          .select('firstName lastName')
-          .exec()
-      : null;
+    const employee = await this.employees.buscarPorId(dto.employeeId);
     const employeeName = employee
       ? `${employee.firstName} ${employee.lastName}`.trim()
       : (existing?.employeeName ?? 'Empleado');
-    const record = await this.model
-      .findOneAndUpdate(
-        { sedeId, employeeId: dto.employeeId, workDate: dto.workDate },
-        {
-          $set: {
-            checkIn,
-            checkOut,
-            hours: computeHours(checkIn, checkOut),
-            employeeName,
-            note: dto.note ?? existing?.note,
-            registeredByEmail: user.email,
-          },
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
-    return record;
+    return this.asistencia.fijar(clave, {
+      checkIn,
+      checkOut,
+      hours: computeHours(checkIn, checkOut),
+      employeeName,
+      note: dto.note ?? existing?.note,
+      registeredByEmail: user.email,
+    });
   }
 
   /**
@@ -248,12 +198,14 @@ export class AttendanceService {
   async adminSet(
     dto: AdminSetAttendanceDto,
     user: JwtUser,
-  ): Promise<AttendanceRecordDocument> {
+  ): Promise<AsistenciaData> {
     assertSedeAccess(user, dto.sedeId);
-    const sedeId = new Types.ObjectId(dto.sedeId);
-    const existing = await this.model
-      .findOne({ sedeId, employeeId: dto.employeeId, workDate: dto.workDate })
-      .exec();
+    const clave = {
+      sedeId: dto.sedeId,
+      employeeId: dto.employeeId,
+      workDate: dto.workDate,
+    };
+    const existing = await this.asistencia.buscar(clave);
 
     // undefined = no tocar; "" = limpiar; "HH:MM" = fijar.
     const checkIn =
@@ -264,22 +216,14 @@ export class AttendanceService {
       dto.employeeId,
       existing?.employeeName ?? 'Empleado',
     );
-    return this.model
-      .findOneAndUpdate(
-        { sedeId, employeeId: dto.employeeId, workDate: dto.workDate },
-        {
-          $set: {
-            checkIn,
-            checkOut,
-            hours: computeHours(checkIn, checkOut),
-            employeeName,
-            note: dto.note ?? existing?.note,
-            registeredByEmail: user.email,
-          },
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    return this.asistencia.fijar(clave, {
+      checkIn,
+      checkOut,
+      hours: computeHours(checkIn, checkOut),
+      employeeName,
+      note: dto.note ?? existing?.note,
+      registeredByEmail: user.email,
+    });
   }
 
   // ── Solicitudes de edición (trabajador → aprobación en Operación) ────────────
@@ -292,26 +236,24 @@ export class AttendanceService {
   async requestEdit(
     dto: CreateEditRequestDto,
     user: JwtUser,
-  ): Promise<AttendanceEditRequestDocument> {
+  ): Promise<SolicitudEdicionData> {
     assertSedeAccess(user, dto.sedeId);
     if (!dto.proposedCheckIn && !dto.proposedCheckOut) {
       throw new BadRequestException(
         'Indica la hora de entrada o de salida que quieres corregir.',
       );
     }
-    const sedeId = new Types.ObjectId(dto.sedeId);
-    const record = await this.model
-      .findOne({ sedeId, employeeId: dto.employeeId, workDate: dto.workDate })
-      .exec();
+    const record = await this.asistencia.buscar({
+      sedeId: dto.sedeId,
+      employeeId: dto.employeeId,
+      workDate: dto.workDate,
+    });
 
-    const dup = await this.editRequests
-      .findOne({
-        sedeId,
-        employeeId: dto.employeeId,
-        workDate: dto.workDate,
-        status: 'pending',
-      })
-      .exec();
+    const dup = await this.solicitudes.buscarPendiente(
+      dto.sedeId,
+      dto.employeeId,
+      dto.workDate,
+    );
     if (dup) {
       throw new BadRequestException(
         'Ya hay una solicitud pendiente para ese día; espera a que la revisen.',
@@ -322,8 +264,8 @@ export class AttendanceService {
       dto.employeeId,
       record?.employeeName,
     );
-    return this.editRequests.create({
-      sedeId,
+    return this.solicitudes.crear({
+      sedeId: dto.sedeId,
       employeeId: dto.employeeId,
       employeeName,
       workDate: dto.workDate,
@@ -341,19 +283,13 @@ export class AttendanceService {
   async listRequests(
     query: { status?: EditRequestStatus; sedeId?: string },
     user: JwtUser,
-  ): Promise<AttendanceEditRequestDocument[]> {
-    const filter: Record<string, unknown> = {};
-    if (query.sedeId) {
-      assertSedeAccess(user, query.sedeId);
-      filter.sedeId = new Types.ObjectId(query.sedeId);
-    } else {
-      const allowed = allowedSedeIds(user);
-      if (allowed) {
-        filter.sedeId = { $in: allowed.map((id) => new Types.ObjectId(id)) };
-      }
-    }
-    if (query.status) filter.status = query.status;
-    return this.editRequests.find(filter).sort({ createdAt: -1 }).exec();
+  ): Promise<SolicitudEdicionData[]> {
+    if (query.sedeId) assertSedeAccess(user, query.sedeId);
+    return this.solicitudes.listar({
+      sedeId: query.sedeId || undefined,
+      sedeIds: query.sedeId ? undefined : allowedSedeIds(user),
+      status: query.status,
+    });
   }
 
   /**
@@ -364,53 +300,40 @@ export class AttendanceService {
     id: string,
     dto: ResolveEditRequestDto,
     user: JwtUser,
-  ): Promise<AttendanceEditRequestDocument> {
-    const req = Types.ObjectId.isValid(id)
-      ? await this.editRequests.findById(id).exec()
-      : null;
+  ): Promise<SolicitudEdicionData> {
+    const req = await this.solicitudes.buscarPorId(id);
     if (!req) throw new NotFoundException('Solicitud no encontrada');
-    assertSedeAccess(user, req.sedeId.toString());
+    assertSedeAccess(user, req.sedeId);
     if (req.status !== 'pending') {
       throw new BadRequestException('La solicitud ya fue resuelta.');
     }
 
     if (dto.approve) {
-      const existing = await this.model
-        .findOne({
-          sedeId: req.sedeId,
-          employeeId: req.employeeId,
-          workDate: req.workDate,
-        })
-        .exec();
+      const clave = {
+        sedeId: req.sedeId,
+        employeeId: req.employeeId,
+        workDate: req.workDate,
+      };
+      const existing = await this.asistencia.buscar(clave);
       // Solo se reemplazan las horas que la solicitud propone; la otra se
       // conserva tal cual estaba.
       const checkIn = req.proposedCheckIn ?? existing?.checkIn;
       const checkOut = req.proposedCheckOut ?? existing?.checkOut;
-      await this.model
-        .findOneAndUpdate(
-          {
-            sedeId: req.sedeId,
-            employeeId: req.employeeId,
-            workDate: req.workDate,
-          },
-          {
-            $set: {
-              checkIn,
-              checkOut,
-              hours: computeHours(checkIn, checkOut),
-              employeeName: req.employeeName,
-              registeredByEmail: user.email,
-            },
-          },
-          { upsert: true, new: true },
-        )
-        .exec();
+      await this.asistencia.fijar(clave, {
+        checkIn,
+        checkOut,
+        hours: computeHours(checkIn, checkOut),
+        employeeName: req.employeeName,
+        registeredByEmail: user.email,
+      });
     }
 
-    req.status = dto.approve ? 'approved' : 'rejected';
-    req.resolvedByEmail = user.email;
-    req.resolutionNote = dto.note?.trim();
-    await req.save();
-    return req;
+    const resuelta = await this.solicitudes.resolver(id, {
+      status: dto.approve ? 'approved' : 'rejected',
+      resolvedByEmail: user.email,
+      resolutionNote: dto.note?.trim(),
+    });
+    if (!resuelta) throw new NotFoundException('Solicitud no encontrada');
+    return resuelta;
   }
 }

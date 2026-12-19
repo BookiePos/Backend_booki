@@ -2,38 +2,58 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { EmpleadoData } from '../../employees/domain/empleado';
+import {
+  EMPLEADO_REPOSITORY,
+  type EmpleadoRepository,
+} from '../../employees/domain/repositories/empleado.repository';
+import {
+  ASISTENCIA_REPOSITORY,
+  type AsistenciaRepository,
+} from '../../attendance/domain/repositories/asistencia.repository';
+import { SedesService } from '../../sedes/application/sedes.service';
+import {
+  CORRIDA_NOMINA_REPOSITORY,
+  type CorridaNominaRepository,
+} from '../domain/repositories/corrida-nomina.repository';
+import {
+  DEDUCCION_NOMINA_REPOSITORY,
+  type DeduccionNominaRepository,
+} from '../domain/repositories/deduccion-nomina.repository';
+import {
+  LIQUIDACION_REPOSITORY,
+  type LiquidacionRepository,
+} from '../domain/repositories/liquidacion.repository';
+import {
+  NOVEDAD_NOMINA_REPOSITORY,
+  type NovedadNominaRepository,
+} from '../domain/repositories/novedad-nomina.repository';
+import {
+  PARAMETROS_NOMINA_REPOSITORY,
+  type ParametrosNominaRepository,
+} from '../domain/repositories/parametros-nomina.repository';
+import {
+  QUINCENA_NOMINA_REPOSITORY,
+  type QuincenaNominaRepository,
+} from '../domain/repositories/quincena-nomina.repository';
+import {
+  LiquidacionAprobadaDuplicadaError,
+  type ColillaData,
+  type CorridaData,
+  type CorridaResumenData,
+  type DeduccionData,
+  type LiquidacionData,
+  type NovedadData,
+  type ParametrosNominaData,
+} from '../domain/nomina';
+import type { DeductionStatus } from '../domain/nomina.constants';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import {
-  PayrollSettings,
-  PayrollSettingsDocument,
-} from '../infrastructure/schemas/payroll-settings.schema';
-import {
-  PayrollRun,
-  PayrollRunDocument,
-  PayrollSlip,
-} from '../infrastructure/schemas/payroll-run.schema';
-import {
-  Employee,
-  EmployeeDocument,
-} from '../../employees/infrastructure/schemas/employee.schema';
-import {
-  PayrollDeduction,
-  PayrollDeductionDocument,
-  DeductionStatus,
-} from '../infrastructure/schemas/payroll-deduction.schema';
-import {
-  AttendanceRecord,
-  AttendanceRecordDocument,
-} from '../../attendance/infrastructure/schemas/attendance-record.schema';
-import {
-  Sede,
-  SedeDocument,
-} from '../../sedes/infrastructure/schemas/sede.schema';
 import { MailService } from '../../core-auth/application/mail.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { effectiveEntitlements } from '../../control/domain/plans';
@@ -43,18 +63,6 @@ import {
   PayrollEDocument,
   PayrollEDocumentDocument,
 } from '../../einvoicing/infrastructure/schemas/payroll-e-document.schema';
-import {
-  PayrollLiquidacion,
-  type PayrollLiquidacionDocument,
-} from '../infrastructure/schemas/payroll-liquidacion.schema';
-import {
-  PayrollQuincena,
-  PayrollQuincenaDocument,
-} from '../infrastructure/schemas/payroll-quincena.schema';
-import {
-  PayrollNovedad,
-  type PayrollNovedadDocument,
-} from '../infrastructure/schemas/payroll-novedad.schema';
 import {
   diasCalendario,
   liquidarAusencias,
@@ -81,7 +89,6 @@ import {
   fechaCorteDePeriodo,
   jornadaSemanalVigente,
   PayrollInput,
-  type PayrollBreakdown,
   SalaryType,
 } from '../domain/payroll-calc';
 import { UpdatePayrollSettingsDto } from './dto/update-settings.dto';
@@ -113,8 +120,6 @@ import {
 import { cop, redondearA, sumBy, sumCop } from '../../finance/domain/money.util';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 import { motivoPagoInvalido } from '../domain/pago-nomina';
-import { esDuplicadoEn } from '../../core-ledger/domain/journal-entry.indices';
-import { INDICE_ARRASTRE_VIVO } from '../domain/payroll-deduction.indices';
 import { diasALiquidar } from '../domain/descanso-remunerado';
 import { contar } from '../../../shared/texto/contar';
 
@@ -148,6 +153,9 @@ function fechasDe(lineas: { fechaInicio: string; fechaFin: string }[]): string[]
   return out;
 }
 
+/** Un id de Mongo (24 hex), para validar el que llega de la API antes de consultar. */
+const ID_MONGO = /^[0-9a-fA-F]{24}$/;
+
 /** Una liquidación se guarda cerca del retiro: hasta este margen hacia el futuro (preaviso corto). */
 const MARGEN_RETIRO_FUTURO_DIAS = 30;
 
@@ -157,51 +165,34 @@ function sumarDiasIso(fecha: string, dias: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/**
- * Empleados que entran en la corrida del periodo: los activos con salario y
- * los retirados cuyo retiro cae en el mes. Antes los retirados quedaban
- * fuera y su último sueldo solo aparecía como «salarios pendientes» de la
- * liquidación, sin salud ni pensión (decisión 4 del dueño, tarea 11).
- */
-export function filtroNominables(period: string): Record<string, unknown> {
-  return {
-    salary: { $gt: 0 },
-    $or: [
-      // Un activo con retiro anterior al periodo ya no se nomina (quedó activo por error).
-      { status: 'activo', terminationDate: { $not: { $lt: `${period}-01` } } },
-      { status: 'retirado', terminationDate: { $gte: `${period}-01`, $lte: fechaCorteDePeriodo(period) } },
-    ],
-  };
-}
-
 @Injectable()
 export class PayrollService {
   private readonly logger = new Logger(PayrollService.name);
 
   constructor(
-    @InjectModel(PayrollSettings.name)
-    private readonly settings: Model<PayrollSettingsDocument>,
-    @InjectModel(PayrollRun.name)
-    private readonly runs: Model<PayrollRunDocument>,
-    @InjectModel(Employee.name)
-    private readonly employees: Model<EmployeeDocument>,
-    @InjectModel(AttendanceRecord.name)
-    private readonly attendance: Model<AttendanceRecordDocument>,
-    @InjectModel(Sede.name)
-    private readonly sedes: Model<SedeDocument>,
-    @InjectModel(PayrollDeduction.name)
-    private readonly deductions: Model<PayrollDeductionDocument>,
+    @Inject(PARAMETROS_NOMINA_REPOSITORY)
+    private readonly settings: ParametrosNominaRepository,
+    @Inject(CORRIDA_NOMINA_REPOSITORY)
+    private readonly corridas: CorridaNominaRepository,
+    @Inject(EMPLEADO_REPOSITORY)
+    private readonly employees: EmpleadoRepository,
+    @Inject(ASISTENCIA_REPOSITORY)
+    private readonly attendance: AsistenciaRepository,
+    private readonly sedes: SedesService,
+    @Inject(DEDUCCION_NOMINA_REPOSITORY)
+    private readonly deductions: DeduccionNominaRepository,
     private readonly mail: MailService,
     private readonly params: ParamsService,
     private readonly ledgerPosting: LedgerPostingService,
+    // Documentos de nómina electrónica: modelo de einvoicing (pendiente de su repositorio).
     @InjectModel(PayrollEDocument.name)
     private readonly nominaElectronica: Model<PayrollEDocumentDocument>,
-    @InjectModel(PayrollLiquidacion.name)
-    private readonly liquidaciones: Model<PayrollLiquidacionDocument>,
-    @InjectModel(PayrollNovedad.name)
-    private readonly novedades: Model<PayrollNovedadDocument>,
-    @InjectModel(PayrollQuincena.name)
-    private readonly quincenas?: Model<PayrollQuincenaDocument>,
+    @Inject(LIQUIDACION_REPOSITORY)
+    private readonly liquidaciones: LiquidacionRepository,
+    @Inject(NOVEDAD_NOMINA_REPOSITORY)
+    private readonly novedades: NovedadNominaRepository,
+    @Inject(QUINCENA_NOMINA_REPOSITORY)
+    private readonly quincenas?: QuincenaNominaRepository,
   ) {}
 
   /**
@@ -211,10 +202,7 @@ export class PayrollService {
   async pagadoEnQuincena(period: string, employeeIds: string[]): Promise<Map<string, number>> {
     const porEmp = new Map<string, number>();
     if (!this.quincenas || employeeIds.length === 0) return porEmp;
-    const filas = await this.quincenas
-      .find({ period, estado: 'pagada', 'lineas.employeeId': { $in: employeeIds } })
-      .select('lineas.employeeId lineas.neto')
-      .exec();
+    const filas = await this.quincenas.listarPagadasConEmpleados(period, employeeIds);
     for (const q of filas) {
       for (const l of q.lineas) {
         if (employeeIds.includes(l.employeeId)) porEmp.set(l.employeeId, (porEmp.get(l.employeeId) ?? 0) + l.neto);
@@ -232,12 +220,9 @@ export class PayrollService {
    *   sueldo o se retiró antes): ese pago nunca se causaría como gasto ni
    *   saldría en su nómina electrónica.
    */
-  private async quincenaFueraDeNomina(run: PayrollRunDocument): Promise<string | null> {
+  private async quincenaFueraDeNomina(run: CorridaData): Promise<string | null> {
     if (!this.quincenas) return null;
-    const vivas = await this.quincenas
-      .find({ period: run.period, estado: 'pagada' })
-      .select('coverage sedeId lineas.employeeId lineas.employeeName')
-      .exec();
+    const vivas = await this.quincenas.listarPagadasDelPeriodo(run.period);
     const enNomina = new Set(run.slips.map((sl) => sl.employeeId));
     const misma = (q: { coverage: string; sedeId?: unknown }) =>
       q.coverage === run.coverage && (run.coverage === 'all' || String(q.sedeId) === String(run.sedeId));
@@ -266,11 +251,11 @@ export class PayrollService {
    * primera quincena). Lo que no se pueda recalcular vuelve como aviso.
    */
   async recalcularBorradoresDelPeriodo(period: string, user: JwtUser): Promise<string[]> {
-    const borradores = await this.runs.find({ period, status: 'borrador' }).select('_id').exec();
+    const borradores = await this.corridas.listarBorradores([period]);
     const avisos: string[] = [];
     for (const r of borradores) {
       try {
-        await this.recalcRun(String(r._id), user);
+        await this.recalcRun(r.id, user);
       } catch (err) {
         avisos.push(`No se pudo recalcular la nómina en borrador de ${period}: ${(err as Error).message}. Recalcúlala a mano.`);
       }
@@ -296,7 +281,7 @@ export class PayrollService {
       throw new NotFoundException('Desprendible no encontrado en esta nómina.');
     }
 
-    const emp = await this.employees.findById(employeeId).exec();
+    const emp = await this.employees.buscarPorId(employeeId);
     const email = emp?.email?.trim();
     if (!email) {
       return {
@@ -311,7 +296,10 @@ export class PayrollService {
     let employerAddress: string | undefined;
     let employerPhone: string | undefined;
     if (slip.sedeId) {
-      const sede = await this.sedes.findById(slip.sedeId).exec();
+      const sede = await this.sedes.findOrFail(slip.sedeId).catch((err: unknown) => {
+        if (err instanceof NotFoundException) return null;
+        throw err;
+      });
       if (sede) {
         employerName = sede.businessName || sede.name;
         employerNit = sede.nit;
@@ -416,10 +404,7 @@ export class PayrollService {
     const s = await this.parametrosEn(to);
     // Desde el lunes de la semana de `from`: el tope semanal de la jornada se
     // llena también con los días previos de esa semana.
-    const recs = await this.attendance
-      .find({ employeeId, workDate: { $gte: lunesDe(from), $lte: to } })
-      .select('workDate checkIn checkOut')
-      .exec();
+    const recs = await this.attendance.listarTurnos([employeeId], lunesDe(from), to);
     return classifyTurnos(
       recs.map((r) => ({
         workDate: r.workDate,
@@ -430,10 +415,10 @@ export class PayrollService {
     );
   }
 
-  async getSettings(): Promise<PayrollSettingsDocument> {
-    const doc = await this.settings.findOne().exec();
+  async getSettings(): Promise<ParametrosNominaData> {
+    const doc = await this.settings.obtener();
     if (doc) return doc;
-    return this.settings.create({ ...DEFAULT_PAYROLL_SETTINGS });
+    return this.settings.crear({ ...DEFAULT_PAYROLL_SETTINGS });
   }
 
   /**
@@ -443,7 +428,7 @@ export class PayrollService {
    */
   async parametrosEn(fecha?: string): Promise<PayrollSettingsData> {
     const doc = await this.getSettings();
-    const data = doc.toObject() as unknown as PayrollSettingsData;
+    const data = { ...doc } as unknown as PayrollSettingsData;
     const opts = fecha ? { date: fecha } : undefined;
 
     // Parámetros compartidos con el resto del ERP: la fuente de verdad es
@@ -494,10 +479,10 @@ export class PayrollService {
 
   async updateSettings(
     dto: UpdatePayrollSettingsDto,
-  ): Promise<PayrollSettingsDocument> {
+  ): Promise<ParametrosNominaData> {
     const doc = await this.getSettings();
     const { confirmarExoneracion, ...cambios } = dto;
-    Object.assign(doc, cambios);
+    const aplicar: Partial<PayrollSettingsData> = { ...cambios };
     // Solo la respuesta explícita a la pregunta (`PreguntaExoneracion`) deja la
     // exoneración confirmada. Que llegue `empresaExoneradaAportes` no basta: el
     // formulario de Ajustes puede mandarlo sin que nadie haya respondido.
@@ -507,10 +492,11 @@ export class PayrollService {
           'Para confirmar la exoneración de aportes indica si la empresa está exonerada.',
         );
       }
-      doc.exoneracionConfirmada = true;
+      aplicar.exoneracionConfirmada = true;
     }
-    await doc.save();
-    return doc;
+    const guardado = await this.settings.actualizar(doc.id, aplicar);
+    if (!guardado) throw new NotFoundException('Parámetros de nómina no encontrados');
+    return guardado;
   }
 
   /**
@@ -564,7 +550,7 @@ export class PayrollService {
     }
     // Un mes con la nómina cerrada ya se pagó y se reportó con sus valores:
     // abrir una vigencia dentro de él cambiaría su nómina electrónica.
-    const ultimaCerrada = await this.runs.findOne({ status: 'cerrada' }).sort({ period: -1 }).select('period').exec();
+    const ultimaCerrada = await this.corridas.ultimaCerrada();
     if (ultimaCerrada && desde <= fechaCorteDePeriodo(ultimaCerrada.period)) {
       throw new BadRequestException(
         `La nómina de ${ultimaCerrada.period} ya está cerrada: el cambio puede regir desde el ${sumarDiasIso(fechaCorteDePeriodo(ultimaCerrada.period), 1)} en adelante.`,
@@ -609,7 +595,7 @@ export class PayrollService {
     let employeeName: string | undefined;
 
     if (dto.employeeId) {
-      const emp = await this.employees.findById(dto.employeeId).exec();
+      const emp = await this.employees.buscarPorId(dto.employeeId);
       if (!emp) throw new NotFoundException('Empleado no encontrado');
       if (!emp.salary || emp.salary <= 0) {
         throw new BadRequestException(
@@ -651,7 +637,7 @@ export class PayrollService {
   async createRun(
     dto: CreateRunDto,
     user: JwtUser,
-  ): Promise<PayrollRunDocument> {
+  ): Promise<CorridaData> {
     // Quien no ve todas las sedes liquida solo la nómina de una de las suyas:
     // la consolidada lleva el salario de toda la empresa (ítem 3.9).
     if (allowedSedeIds(user) !== null) {
@@ -672,35 +658,24 @@ export class PayrollService {
       );
     }
     const coverage = dto.coverage ?? 'all';
-    const filter: Record<string, unknown> = filtroNominables(dto.period);
-    if (coverage === 'sede') {
-      if (!dto.sedeId) {
-        throw new BadRequestException('Indica la sede para la cobertura "sede".');
-      }
-      filter.sedeId = new Types.ObjectId(dto.sedeId);
+    if (coverage === 'sede' && !dto.sedeId) {
+      throw new BadRequestException('Indica la sede para la cobertura "sede".');
     }
+    const sedeDeLaCorrida = coverage === 'sede' && dto.sedeId ? dto.sedeId : null;
 
     // Evita corridas duplicadas del mismo período+cobertura(+sede): dos corridas
     // del mismo período causan doble conteo en el P&L y doble aplicación de
     // deducciones. Si ya existe una, se rechaza; para re-correr hay que eliminar
     // (o dejar en borrador y usar recalcRun) la anterior. Un índice único a
     // nivel de BD respalda esta garantía ante concurrencia.
-    const dupFilter: Record<string, unknown> = { period: dto.period, coverage };
-    dupFilter.sedeId =
-      coverage === 'sede' && dto.sedeId
-        ? new Types.ObjectId(dto.sedeId)
-        : null;
-    const existing = await this.runs.findOne(dupFilter).exec();
+    const existing = await this.corridas.buscarPorPeriodoCobertura(dto.period, coverage, sedeDeLaCorrida);
     if (existing) {
       throw new ConflictException(
         `Ya calculaste la nómina de ${dto.period} para ${coverage === 'sede' ? 'esa sede' : 'toda la empresa'}. Ábrela para recalcularla, o elimínala si sigue en borrador, antes de calcular otra.`,
       );
     }
 
-    const emps = await this.employees
-      .find(filter)
-      .sort({ lastName: 1, firstName: 1 })
-      .exec();
+    const emps = await this.employees.listarNominables(this.periodoNominable(dto.period), sedeDeLaCorrida ?? undefined);
     if (emps.length === 0) {
       throw new BadRequestException(
         'No hay empleados activos con salario para nominar en esta cobertura.',
@@ -730,16 +705,14 @@ export class PayrollService {
       dto.period,
     );
 
-    const run = await this.runs.create({
+    const run = await this.corridas.crear({
       period: dto.period,
       label: dto.label,
       coverage,
       // `null` explícito (no undefined) para cobertura 'all': el índice único
       // (period, coverage, sedeId) trata las corridas consolidadas de forma
       // consistente y evita duplicados a nivel de BD.
-      sedeId: (coverage === 'sede' && dto.sedeId
-        ? new Types.ObjectId(dto.sedeId)
-        : null) as unknown as Types.ObjectId | undefined,
+      sedeId: sedeDeLaCorrida,
       status: 'borrador',
       slips,
       totals,
@@ -747,11 +720,11 @@ export class PayrollService {
     });
 
     try {
-      await this.applyDeductionsToRun(approvedIds, run._id, dto.period);
+      await this.applyDeductionsToRun(approvedIds, run.id, dto.period);
     } catch (err) {
       // Las colillas descuentan algo que no quedó amarrado a la corrida: la
       // corrida no se deja a medias.
-      await this.runs.deleteOne({ _id: run._id }).exec();
+      await this.corridas.eliminar(run.id);
       throw err;
     }
     return run;
@@ -763,10 +736,8 @@ export class PayrollService {
    * consumo (u otro cambio) después de haber generado la corrida. Las corridas
    * cerradas no se pueden recalcular.
    */
-  async recalcRun(id: string, user: JwtUser): Promise<PayrollRunDocument> {
-    const run = Types.ObjectId.isValid(id)
-      ? await this.runs.findById(id).exec()
-      : null;
+  async recalcRun(id: string, user: JwtUser): Promise<CorridaData> {
+    const run = await this.corridas.buscarPorId(id);
     if (!run || !this.corridaEnAlcance(run, user)) {
       throw new NotFoundException('Nómina no encontrada');
     }
@@ -782,22 +753,13 @@ export class PayrollService {
 
     // Devuelve a "approved" las deducciones que esta corrida había aplicado,
     // para volver a considerarlas (junto con las aprobadas desde entonces).
-    await this.deductions
-      .updateMany(
-        { appliedRunId: run._id },
-        { $set: { status: 'approved' }, $unset: { appliedRunId: '', appliedPeriod: '' } },
-      )
-      .exec();
+    await this.deductions.soltarDeCorrida(run.id);
 
     const s = await this.parametrosEn(fechaCorteDePeriodo(run.period));
-    const filter: Record<string, unknown> = filtroNominables(run.period);
-    if (run.coverage === 'sede' && run.sedeId) {
-      filter.sedeId = run.sedeId;
-    }
-    const emps = await this.employees
-      .find(filter)
-      .sort({ lastName: 1, firstName: 1 })
-      .exec();
+    const emps = await this.employees.listarNominables(
+      this.periodoNominable(run.period),
+      run.coverage === 'sede' && run.sedeId ? run.sedeId : undefined,
+    );
 
     // Se aplica ANTES de guardar las colillas: si un consumo cambió entre la
     // lectura y la aplicación (se anuló o lo tomó otra corrida), se vuelve a
@@ -809,15 +771,14 @@ export class PayrollService {
         run.period,
       );
       try {
-        await this.applyDeductionsToRun(approvedIds, run._id, run.period);
+        await this.applyDeductionsToRun(approvedIds, run.id, run.period);
       } catch (err) {
         if (err instanceof ConflictException && intento < 3) continue;
         throw err;
       }
-      run.slips = slips;
-      run.totals = totals;
-      await run.save();
-      return run;
+      const guardada = await this.corridas.reemplazarCalculo(run.id, { slips, totals });
+      if (!guardada) throw new NotFoundException('Nómina no encontrada');
+      return guardada;
     }
   }
 
@@ -828,11 +789,11 @@ export class PayrollService {
    * aplicados. Reutilizado por crear y recalcular.
    */
   private async buildRunSlips(
-    emps: EmployeeDocument[],
+    emps: EmpleadoData[],
     s: PayrollSettingsData,
     period: string,
   ): Promise<{
-    slips: PayrollSlip[];
+    slips: ColillaData[];
     totals: {
       devengado: number;
       deducciones: number;
@@ -841,12 +802,10 @@ export class PayrollService {
       provisiones: number;
       costo: number;
     };
-    approvedIds: Types.ObjectId[];
+    approvedIds: string[];
   }> {
-    const approved = await this.deductions
-      .find({ employeeId: { $in: emps.map((e) => e.id) }, status: 'approved' })
-      .exec();
-    const dedByEmp = new Map<string, PayrollDeductionDocument[]>();
+    const approved = await this.deductions.listarAprobadasDe(emps.map((e) => e.id));
+    const dedByEmp = new Map<string, DeduccionData[]>();
     for (const d of approved) {
       const arr = dedByEmp.get(d.employeeId) ?? [];
       arr.push(d);
@@ -862,21 +821,21 @@ export class PayrollService {
     // jornada cuente los días de esa semana que cayeron en el mes anterior.
     const from = `${period}-01`;
     const to = fechaCorteDePeriodo(period);
-    const recs = await this.attendance
-      .find({
-        employeeId: { $in: emps.map((e) => e.id) },
-        workDate: { $gte: lunesDe(from), $lte: to },
-      })
-      .select('employeeId workDate checkIn checkOut')
-      .exec();
+    const recs = await this.attendance.listarTurnos(
+      emps.map((e) => e.id),
+      lunesDe(from),
+      to,
+    );
     // Vacaciones, incapacidades y licencias activas que tocan el mes (decisión 3 del dueño).
-    const novs = await this.novedades
-      .find({ employeeId: { $in: emps.map((e) => e.id) }, estado: 'activa', fechaInicio: { $lte: to }, fechaFin: { $gte: from } })
-      .exec();
+    const novs = await this.novedades.listarActivasQueTocan(
+      emps.map((e) => e.id),
+      from,
+      to,
+    );
     const novsByEmp = new Map<string, NovedadAusencia[]>();
     for (const n of novs) {
       const arr = novsByEmp.get(n.employeeId) ?? [];
-      arr.push({ id: String(n._id), tipo: n.tipo, fechaInicio: n.fechaInicio, fechaFin: n.fechaFin, diasPreviosProrroga: n.diasPreviosProrroga, diasHabiles: n.diasHabiles, salarioPromedio: n.salarioPromedio });
+      arr.push({ id: n.id, tipo: n.tipo, fechaInicio: n.fechaInicio, fechaFin: n.fechaFin, diasPreviosProrroga: n.diasPreviosProrroga, diasHabiles: n.diasHabiles, salarioPromedio: n.salarioPromedio });
       novsByEmp.set(n.employeeId, arr);
     }
     const recsByEmp = new Map<
@@ -892,7 +851,7 @@ export class PayrollService {
     const exentaLiqPorEmp = await this.exentaDeLiquidacionesDelMes(period);
     const quincenaPorEmp = await this.pagadoEnQuincena(period, emps.map((e) => e.id));
 
-    const slips: PayrollSlip[] = emps.map((e) => {
+    const slips: ColillaData[] = emps.map((e) => {
       const empDeductions = dedByEmp.get(e.id) ?? [];
       const otrasDeducciones = empDeductions.reduce((sum, d) => sum + d.amount, 0);
       // Quien se retira en el mes se liquida hasta el día del retiro, con su
@@ -1015,7 +974,7 @@ export class PayrollService {
       { devengado: 0, deducciones: 0, neto: 0, aportes: 0, provisiones: 0, costo: 0 },
     );
 
-    return { slips, totals, approvedIds: approved.map((d) => d._id) };
+    return { slips, totals, approvedIds: approved.map((d) => d.id) };
   }
 
   /**
@@ -1026,31 +985,18 @@ export class PayrollService {
    * aplicar (matchedCount = 0), evitando el doble descuento.
    */
   private async applyDeductionsToRun(
-    ids: Types.ObjectId[],
-    runId: Types.ObjectId,
+    ids: string[],
+    runId: string,
     period: string,
   ): Promise<void> {
     if (ids.length === 0) return;
-    const res = await this.deductions
-      .updateMany(
-        { _id: { $in: ids }, status: 'approved' },
-        { $set: { status: 'applied', appliedRunId: runId, appliedPeriod: period } },
-      )
-      .exec();
+    const cambiadas = await this.deductions.aplicarACorrida(ids, runId, period);
     // Alguna dejó de estar aprobada entre la lectura y aquí (se anuló con su
     // venta o la tomó otra corrida), pero las colillas sí la descuentan. Se
     // sueltan las que tomó esta corrida y quien llama decide (borrar o
     // recalcular).
-    if (res.matchedCount !== ids.length) {
-      await this.deductions
-        .updateMany(
-          { appliedRunId: runId },
-          {
-            $set: { status: 'approved' },
-            $unset: { appliedRunId: '', appliedPeriod: '' },
-          },
-        )
-        .exec();
+    if (cambiadas !== ids.length) {
+      await this.deductions.soltarDeCorrida(runId);
       throw new ConflictException(
         'Un consumo de nómina cambió mientras se calculaba la nómina (se anuló o lo tomó otra nómina). Vuelve a calcularla.',
       );
@@ -1064,7 +1010,7 @@ export class PayrollService {
    * llama ANTES de vender para no dejar una venta fiada sin deducción.
    */
   async assertEmpleadoParaConsumo(employeeId: string): Promise<void> {
-    const emp = await this.employees.findById(employeeId).select('status').exec();
+    const emp = await this.employees.buscarPorId(employeeId);
     if (!emp || emp.status !== 'activo') {
       throw new BadRequestException('El empleado seleccionado no existe o no está activo');
     }
@@ -1075,15 +1021,15 @@ export class PayrollService {
     dto: CreateDeductionDto,
     user: JwtUser,
     opts: { sinAlcanceDeSede?: boolean } = {},
-  ): Promise<PayrollDeductionDocument> {
-    const emp = await this.employees.findById(dto.employeeId).exec();
+  ): Promise<DeduccionData> {
+    const emp = await this.employees.buscarPorId(dto.employeeId);
     // `sinAlcanceDeSede` es solo para el consumo POS (ventas): el empleado
     // consumió en esta sede aunque sea de otra o no tenga sede. El endpoint
     // HTTP sí aplica el alcance de sede del usuario.
     if (!emp || (!opts.sinAlcanceDeSede && !this.sedeEnAlcance(user, emp.sedeId))) {
       throw new NotFoundException('Empleado no encontrado');
     }
-    return this.deductions.create({
+    return this.deductions.crear({
       employeeId: emp.id,
       employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
       docNumber: emp.docNumber,
@@ -1107,30 +1053,17 @@ export class PayrollService {
    * y devolverlo es un ajuste de nómina, no un cambio de estado.
    */
   async cancelSaleDeduction(saleId: string): Promise<void> {
-    const aplicada = await this.deductions
-      .findOne({ source: 'sale', sourceId: saleId, status: 'applied' })
-      .exec();
+    const aplicada = await this.deductions.buscarAplicadaDeVenta(saleId);
     if (aplicada) {
       throw new BadRequestException(
         `El consumo de esta venta ya se descontó en la nómina ${aplicada.appliedPeriod ?? ''}`.trim() +
           '. Si esa nómina sigue en borrador, elimínala, anula la venta y vuelve a generarla; si está cerrada, la venta no se puede anular: devuélvele el valor al empleado con un ajuste en la próxima nómina.',
       );
     }
-    await this.deductions
-      .updateMany(
-        {
-          source: 'sale',
-          sourceId: saleId,
-          status: { $in: ['pending', 'approved'] },
-        },
-        { $set: { status: 'cancelled' } },
-      )
-      .exec();
+    await this.deductions.cancelarDeVenta(saleId);
     // Una corrida pudo aplicarlo entre la revisión y el updateMany: entonces no
     // se canceló nada y el consumo ya está en una colilla.
-    const tomada = await this.deductions
-      .findOne({ source: 'sale', sourceId: saleId, status: 'applied' })
-      .exec();
+    const tomada = await this.deductions.buscarAplicadaDeVenta(saleId);
     if (tomada) {
       throw new BadRequestException(
         `El consumo de esta venta acaba de entrar en la nómina ${tomada.appliedPeriod ?? ''}`.trim() +
@@ -1147,12 +1080,7 @@ export class PayrollService {
    * nada que alguien haya anulado a mano.
    */
   async restoreSaleDeduction(saleId: string): Promise<void> {
-    await this.deductions
-      .updateMany(
-        { source: 'sale', sourceId: saleId, status: 'cancelled' },
-        { $set: { status: 'pending' } },
-      )
-      .exec();
+    await this.deductions.restaurarDeVenta(saleId);
   }
 
   async listDeductions(
@@ -1161,20 +1089,20 @@ export class PayrollService {
       status?: DeductionStatus;
     },
     user?: SedeScopeUser,
-  ): Promise<PayrollDeductionDocument[]> {
-    const filter: Record<string, unknown> = {};
+  ): Promise<DeduccionData[]> {
     const sedes = user ? allowedSedeIds(user) : null;
-    if (sedes) filter.sedeId = { $in: sedes.map((id) => new Types.ObjectId(id)) };
-    if (query.employeeId) filter.employeeId = query.employeeId;
-    if (query.status) filter.status = query.status;
-    return this.deductions.find(filter).sort({ createdAt: -1 }).exec();
+    return this.deductions.listar({
+      sedeIds: sedes,
+      employeeId: query.employeeId,
+      status: query.status,
+    });
   }
 
   private async deductionOrFail(
     id: string,
     user?: SedeScopeUser,
-  ): Promise<PayrollDeductionDocument> {
-    const d = await this.deductions.findById(id).exec();
+  ): Promise<DeduccionData> {
+    const d = await this.deductions.buscarPorId(id);
     if (!d || (user && !this.sedeEnAlcance(user, d.sedeId))) {
       throw new NotFoundException('Deducción no encontrada');
     }
@@ -1185,35 +1113,38 @@ export class PayrollService {
   async approveDeduction(
     id: string,
     user: JwtUser,
-  ): Promise<PayrollDeductionDocument> {
+  ): Promise<DeduccionData> {
     const d = await this.deductionOrFail(id, user);
     if (d.status !== 'pending') {
       throw new BadRequestException(
         `Solo se aprueban deducciones pendientes (estado actual: ${d.status}).`,
       );
     }
-    d.status = 'approved';
-    d.approvedByEmail = user.email;
-    await d.save();
-    return d;
+    const aprobada = await this.deductions.actualizar(id, {
+      status: 'approved',
+      approvedByEmail: user.email,
+    });
+    if (!aprobada) throw new NotFoundException('Deducción no encontrada');
+    return aprobada;
   }
 
   /** Rechaza una deducción pendiente (no se descuenta). */
   async rejectDeduction(
     id: string,
     user: JwtUser,
-  ): Promise<PayrollDeductionDocument> {
+  ): Promise<DeduccionData> {
     const d = await this.deductionOrFail(id, user);
     if (d.status !== 'pending') {
       throw new BadRequestException(
         `Solo se rechazan deducciones pendientes (estado actual: ${d.status}).`,
       );
     }
-    d.status = 'rejected';
-    d.approvedByEmail = user.email;
-    d.note = d.note ?? undefined;
-    await d.save();
-    return d;
+    const rechazada = await this.deductions.actualizar(id, {
+      status: 'rejected',
+      approvedByEmail: user.email,
+    });
+    if (!rechazada) throw new NotFoundException('Deducción no encontrada');
+    return rechazada;
   }
 
   async liquidacion(
@@ -1244,7 +1175,7 @@ export class PayrollService {
     let employeeName: string | undefined;
 
     if (dto.employeeId) {
-      const emp = await this.employees.findById(dto.employeeId).exec();
+      const emp = await this.employees.buscarPorId(dto.employeeId);
       if (!emp) throw new NotFoundException('Empleado no encontrado');
       if (!emp.salary || emp.salary <= 0) {
         throw new BadRequestException(
@@ -1322,9 +1253,7 @@ export class PayrollService {
     desde: string,
     hasta: string,
   ): Promise<{ sugerencias?: { vacacionesDisfrutadasDias: number } }> {
-    const vac = await this.novedades
-      .find({ employeeId, estado: 'activa', tipo: 'vacaciones', fechaInicio: { $gte: desde, $lte: hasta } })
-      .exec();
+    const vac = await this.novedades.listarVacaciones(employeeId, desde, hasta);
     if (vac.length === 0) return {};
     return {
       sugerencias: {
@@ -1358,13 +1287,10 @@ export class PayrollService {
 
   /** Una corrida CERRADA ya liquidó al empleado en alguno de esos meses: la novedad no se puede tocar. */
   private async assertMesesAbiertos(employeeId: string, desde: string, hasta: string): Promise<void> {
-    const cerrada = await this.runs
-      .findOne({ period: { $in: this.mesesDe(desde, hasta) }, status: 'cerrada', 'slips.employeeId': employeeId })
-      .select('period')
-      .exec();
+    const cerrada = await this.corridas.periodoCerradoConEmpleado(this.mesesDe(desde, hasta), employeeId);
     if (cerrada) {
       throw new ConflictException(
-        `La nómina de ${cerrada.period} ya está cerrada con este empleado: la novedad cambiaría lo que ya se pagó. Regístrala como ajuste con el contador.`,
+        `La nómina de ${cerrada} ya está cerrada con este empleado: la novedad cambiaría lo que ya se pagó. Regístrala como ajuste con el contador.`,
       );
     }
   }
@@ -1375,7 +1301,7 @@ export class PayrollService {
    * nómina de esos meses siga abierta. Recalcula las corridas en borrador de
    * esos meses para que la tomen.
    */
-  async crearNovedad(dto: CrearNovedadDto, user: JwtUser): Promise<ConAvisos<PayrollNovedad> & { corridasRecalculadas: string[] }> {
+  async crearNovedad(dto: CrearNovedadDto, user: JwtUser): Promise<ConAvisos<NovedadData> & { corridasRecalculadas: string[] }> {
     await this.empleadoEnAlcance(dto.employeeId, user);
     const valida = (f: string) => {
       const d = new Date(`${f}T00:00:00Z`);
@@ -1401,15 +1327,13 @@ export class PayrollService {
     if (dto.diasPreviosProrroga !== undefined && tipo !== 'incapacidad_comun') {
       throw new BadRequestException('Los días previos de prórroga solo aplican a la incapacidad común.');
     }
-    const cruce = await this.novedades
-      .findOne({ employeeId: dto.employeeId, estado: 'activa', fechaInicio: { $lte: dto.fechaFin }, fechaFin: { $gte: dto.fechaInicio } })
-      .exec();
+    const cruce = await this.novedades.buscarCruce(dto.employeeId, dto.fechaInicio, dto.fechaFin);
     if (cruce) {
       throw new ConflictException(`Se cruza con otra novedad (${cruce.tipo} del ${cruce.fechaInicio} al ${cruce.fechaFin}). Anúlala o ajusta las fechas.`);
     }
     await this.assertMesesAbiertos(dto.employeeId, dto.fechaInicio, dto.fechaFin);
-    const emp = await this.employees.findById(dto.employeeId).select('sedeId firstName lastName').exec();
-    const creada = await this.novedades.create({
+    const emp = await this.employees.buscarPorId(dto.employeeId);
+    const creada = await this.novedades.crear({
       employeeId: dto.employeeId,
       employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : undefined,
       sedeId: emp?.sedeId,
@@ -1428,17 +1352,9 @@ export class PayrollService {
     // Ventana residual (N4): sin transacción ni índice de exclusión, dos altas casi simultáneas cuyos `_id`
     // salgan en orden distinto al de inserción, o un borrado que falle tras la revisión, pueden dejar dos
     // cruzadas. El pre-vuelo y la corrida no las suman dos veces sin avisar: el tope de 30 días del mes lo limita.
-    const otras = await this.novedades
-      .find({
-        employeeId: dto.employeeId,
-        estado: 'activa',
-        _id: { $ne: creada._id },
-        fechaInicio: { $lte: dto.fechaFin },
-        fechaFin: { $gte: dto.fechaInicio },
-      })
-      .exec();
-    if (otras.some((o) => String(o._id) < String(creada._id))) {
-      await this.novedades.deleteOne({ _id: creada._id }).exec();
+    const otras = await this.novedades.listarCruzadasSalvo(creada.id, dto.employeeId, dto.fechaInicio, dto.fechaFin);
+    if (otras.some((o) => o.id < creada.id)) {
+      await this.novedades.eliminar(creada.id);
       throw new ConflictException('Otra novedad del mismo empleado se registró a la vez en esas fechas. Revisa la lista.');
     }
     const advertencias: string[] = [];
@@ -1462,16 +1378,13 @@ export class PayrollService {
     hasta: string,
     user: JwtUser,
   ): Promise<{ ids: string[]; advertencias: string[] }> {
-    const borradores = await this.runs
-      .find({ period: { $in: this.mesesDe(desde, hasta) }, status: 'borrador' })
-      .select('_id period coverage sedeId')
-      .exec();
+    const borradores = await this.corridas.listarBorradores(this.mesesDe(desde, hasta));
     const ids: string[] = [];
     const advertencias: string[] = [];
     for (const r of borradores) {
       try {
-        await this.recalcRun(String(r._id), user);
-        ids.push(String(r._id));
+        await this.recalcRun(r.id, user);
+        ids.push(r.id);
       } catch (err) {
         advertencias.push(`No se pudo recalcular la nómina en borrador de ${r.period}: ${(err as Error).message}. Recalcúlala a mano.`);
       }
@@ -1483,42 +1396,28 @@ export class PayrollService {
   async listarNovedades(
     filtros: { employeeId?: string; periodo?: string },
     user?: SedeScopeUser,
-  ): Promise<PayrollNovedadDocument[]> {
-    const filtro: Record<string, unknown> = {};
-    if (filtros.employeeId) filtro.employeeId = filtros.employeeId;
+  ): Promise<NovedadData[]> {
+    let fechaInicioHasta: string | undefined;
+    let fechaFinDesde: string | undefined;
     if (filtros.periodo) {
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(filtros.periodo)) throw new BadRequestException('periodo debe ser YYYY-MM');
-      filtro.fechaInicio = { $lte: fechaCorteDePeriodo(filtros.periodo) };
-      filtro.fechaFin = { $gte: `${filtros.periodo}-01` };
+      fechaInicioHasta = fechaCorteDePeriodo(filtros.periodo);
+      fechaFinDesde = `${filtros.periodo}-01`;
     }
-    const sedes = user ? allowedSedeIds(user) : null;
-    if (sedes) {
-      const visibles = await this.employees
-        .find({ sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) } })
-        .select('_id')
-        .exec();
-      const ids = visibles.map((e) => String(e._id));
-      filtro.employeeId = filtros.employeeId ? (ids.includes(filtros.employeeId) ? filtros.employeeId : { $in: [] }) : { $in: ids };
-    }
-    return this.novedades.find(filtro).sort({ fechaInicio: -1 }).limit(200).exec();
+    const employeeIds = await this.empleadosVisibles(filtros.employeeId, user);
+    return this.novedades.listar({ employeeIds, fechaInicioHasta, fechaFinDesde });
   }
 
   /**
    * Anula una novedad (atómico). No se puede si la nómina de esos meses ya se
    * cerró con el empleado; las corridas en borrador se recalculan.
    */
-  async anularNovedad(id: string, user: JwtUser): Promise<ConAvisos<PayrollNovedad> & { corridasRecalculadas: string[] }> {
-    const nov = Types.ObjectId.isValid(id) ? await this.novedades.findById(id).exec() : null;
+  async anularNovedad(id: string, user: JwtUser): Promise<ConAvisos<NovedadData> & { corridasRecalculadas: string[] }> {
+    const nov = await this.novedades.buscarPorId(id);
     if (!nov) throw new NotFoundException('Novedad no encontrada');
     if (user) await this.empleadoEnAlcance(nov.employeeId, user);
     await this.assertMesesAbiertos(nov.employeeId, nov.fechaInicio, nov.fechaFin);
-    const anulada = await this.novedades
-      .findOneAndUpdate(
-        { _id: nov._id, estado: 'activa' },
-        { $set: { estado: 'anulada', anuladaPor: user?.email, anuladaEn: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const anulada = await this.novedades.anular(nov.id, user?.email);
     if (!anulada) throw new ConflictException('La novedad ya está anulada.');
     const recalculo = await this.recalcularBorradores(nov.employeeId, nov.fechaInicio, nov.fechaFin, user);
     return { ...conAvisos(anulada, recalculo.advertencias), corridasRecalculadas: recalculo.ids };
@@ -1549,11 +1448,7 @@ export class PayrollService {
     const y = Number(fechaFin.slice(0, 4));
     const m = Number(fechaFin.slice(5, 7));
     const meses = Array.from({ length: 6 }, (_, i) => new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7));
-    const corridas = (await this.runs
-      .find({ period: { $in: meses }, status: 'cerrada', 'slips.employeeId': employeeId })
-      .select('period slips.employeeId slips.breakdown.devengados.total')
-      .lean()
-      .exec()) as unknown as { period: string; slips: { employeeId: string; breakdown?: PayrollBreakdown }[] }[];
+    const corridas = await this.corridas.colillasDeEmpleado({ employeeId, periodos: meses, estados: ['cerrada'] });
     const porMes = new Map<string, number>();
     for (const r of corridas) {
       for (const sl of r.slips) {
@@ -1581,11 +1476,7 @@ export class PayrollService {
    * mes la resta de su tope para que entre ambas no pasen de 790/12 UVT.
    */
   private async exentaDeLiquidacionesDelMes(period: string): Promise<Map<string, number>> {
-    const liqs = (await this.liquidaciones
-      .find({ fechaRetiro: { $gte: `${period}-01`, $lte: `${period}-31` }, estado: { $in: ['borrador', 'aprobada'] } })
-      .select('employeeId breakdown.rentaExenta25Indemnizacion')
-      .lean()
-      .exec()) as unknown as { employeeId: string; breakdown?: { rentaExenta25Indemnizacion?: number } }[];
+    const liqs = await this.liquidaciones.listarVigentesDelRetiro(`${period}-01`, `${period}-31`);
     const mapa = new Map<string, number>();
     for (const l of liqs ?? []) {
       const v = l.breakdown?.rentaExenta25Indemnizacion ?? 0;
@@ -1595,11 +1486,11 @@ export class PayrollService {
   }
 
   private async rentaExentaUsadaEnMes(employeeId: string, fechaFin: string, s: PayrollSettingsData): Promise<number> {
-    const corridas = (await this.runs
-      .find({ period: fechaFin.slice(0, 7), status: { $in: ['cerrada', 'borrador'] }, 'slips.employeeId': employeeId })
-      .select('slips.employeeId slips.breakdown')
-      .lean()
-      .exec()) as unknown as { slips: { employeeId: string; breakdown?: PayrollBreakdown }[] }[];
+    const corridas = await this.corridas.colillasDeEmpleado({
+      employeeId,
+      periodos: [fechaFin.slice(0, 7)],
+      estados: ['cerrada', 'borrador'],
+    });
     const tope = s.rentaExentaMaxUvtMes * s.uvt;
     const usado = (corridas ?? [])
       .flatMap((r) => r.slips ?? [])
@@ -1618,12 +1509,8 @@ export class PayrollService {
     const y = Number(fechaFin.slice(0, 4));
     const m = Number(fechaFin.slice(5, 7));
     const meses = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7));
-    const corridas = await this.runs
-      .find({ period: { $in: meses }, status: 'cerrada', 'slips.employeeId': employeeId })
-      .select('slips.employeeId slips.breakdown')
-      .lean()
-      .exec();
-    const variable = (corridas as unknown as { slips: { employeeId: string; breakdown?: PayrollBreakdown }[] }[])
+    const corridas = await this.corridas.colillasDeEmpleado({ employeeId, periodos: meses, estados: ['cerrada'] });
+    const variable = corridas
       .flatMap((r) => r.slips)
       .filter((sl) => sl.employeeId === employeeId)
       .reduce((t, sl) => {
@@ -1633,26 +1520,12 @@ export class PayrollService {
     return variable;
   }
 
-  listRuns(user?: SedeScopeUser): Promise<PayrollRunDocument[]> {
-    const sedes = user ? allowedSedeIds(user) : null;
-    const filter = sedes
-      ? {
-          coverage: 'sede',
-          sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) },
-        }
-      : {};
-    return this.runs
-      .find(filter)
-      .select('-slips')
-      .sort({ createdAt: -1 })
-      .limit(60)
-      .exec();
+  listRuns(user?: SedeScopeUser): Promise<CorridaResumenData[]> {
+    return this.corridas.listarResumen(user ? allowedSedeIds(user) : null);
   }
 
-  async getRun(id: string, user?: SedeScopeUser): Promise<PayrollRunDocument> {
-    const run = Types.ObjectId.isValid(id)
-      ? await this.runs.findById(id).exec()
-      : null;
+  async getRun(id: string, user?: SedeScopeUser): Promise<CorridaData> {
+    const run = await this.corridas.buscarPorId(id);
     if (!run || (user && !this.corridaEnAlcance(run, user))) {
       throw new NotFoundException('Nómina no encontrada');
     }
@@ -1664,25 +1537,40 @@ export class PayrollService {
   // que si no existiera. Lo que no tiene sede es de la empresa y solo lo ve
   // quien la ve entera.
 
-  private sedeEnAlcance(user: SedeScopeUser, sedeId?: Types.ObjectId): boolean {
+  private sedeEnAlcance(user: SedeScopeUser, sedeId?: string | null): boolean {
     const sedes = allowedSedeIds(user);
-    return sedes === null || (!!sedeId && sedes.includes(sedeId.toString()));
+    return sedes === null || (!!sedeId && sedes.includes(sedeId));
   }
 
   /** La consolidada (`all`) solo la ve quien ve todas las sedes. */
-  private corridaEnAlcance(run: PayrollRunDocument, user: SedeScopeUser): boolean {
+  private corridaEnAlcance(run: CorridaResumenData, user: SedeScopeUser): boolean {
     if (allowedSedeIds(user) === null) return true;
     return run.coverage === 'sede' && this.sedeEnAlcance(user, run.sedeId);
   }
 
   private async empleadoEnAlcance(employeeId: string, user: SedeScopeUser): Promise<void> {
     if (allowedSedeIds(user) === null) return;
-    const emp = Types.ObjectId.isValid(employeeId)
-      ? await this.employees.findById(employeeId).select('sedeId').exec()
-      : null;
+    const emp = await this.employees.buscarPorId(employeeId);
     if (!emp || !this.sedeEnAlcance(user, emp.sedeId)) {
       throw new NotFoundException('Empleado no encontrado');
     }
+  }
+
+  /** El periodo que entra en la corrida: del día 1 a la fecha de corte. */
+  private periodoNominable(period: string): { desde: string; hasta: string } {
+    return { desde: `${period}-01`, hasta: fechaCorteDePeriodo(period) };
+  }
+
+  /**
+   * Los empleados a los que se limita una consulta: el del filtro (si lo hay) y,
+   * con alcance por sede, solo los de las sedes del usuario. `undefined` = sin
+   * límite; `[]` = ninguno.
+   */
+  private async empleadosVisibles(employeeId: string | undefined, user?: SedeScopeUser): Promise<string[] | undefined> {
+    const sedes = user ? allowedSedeIds(user) : null;
+    if (!sedes) return employeeId ? [employeeId] : undefined;
+    const ids = await this.employees.listarIdsDeSedes(sedes);
+    return employeeId ? (ids.includes(employeeId) ? [employeeId] : []) : ids;
   }
 
   // ─── Liquidación de retiro guardada y aprobada (decisión 4 del dueño) ─────
@@ -1695,8 +1583,8 @@ export class PayrollService {
   async guardarLiquidacion(
     dto: LiquidacionDto,
     user: SedeScopeUser & { email?: string },
-  ): Promise<PayrollLiquidacionDocument> {
-    if (!dto.employeeId || !Types.ObjectId.isValid(dto.employeeId)) {
+  ): Promise<LiquidacionData> {
+    if (!dto.employeeId || !ID_MONGO.test(dto.employeeId)) {
       throw new BadRequestException('Para guardar la liquidación elige un empleado válido.');
     }
     const limite = sumarDiasIso(fechaColombia(new Date()), MARGEN_RETIRO_FUTURO_DIAS);
@@ -1711,8 +1599,8 @@ export class PayrollService {
       );
     }
     const { input, breakdown } = await this.liquidacion(dto, user);
-    const emp = await this.employees.findById(dto.employeeId).select('sedeId').exec();
-    return this.liquidaciones.create({
+    const emp = await this.employees.buscarPorId(dto.employeeId);
+    return this.liquidaciones.crear({
       employeeId: dto.employeeId,
       employeeName: input.employeeName,
       sedeId: emp?.sedeId,
@@ -1729,23 +1617,12 @@ export class PayrollService {
   }
 
   /** Lista por la sede ACTUAL del empleado (igual que aprobar y anular), no por la que tenía al guardarla. */
-  async listarLiquidaciones(employeeId: string | undefined, user?: SedeScopeUser): Promise<PayrollLiquidacionDocument[]> {
-    const filtro: Record<string, unknown> = {};
-    if (employeeId) filtro.employeeId = employeeId;
-    const sedes = user ? allowedSedeIds(user) : null;
-    if (sedes) {
-      const visibles = await this.employees
-        .find({ sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) } })
-        .select('_id')
-        .exec();
-      const ids = visibles.map((e) => String(e._id));
-      filtro.employeeId = employeeId ? (ids.includes(employeeId) ? employeeId : { $in: [] }) : { $in: ids };
-    }
-    return this.liquidaciones.find(filtro).sort({ createdAt: -1 }).limit(100).exec();
+  async listarLiquidaciones(employeeId: string | undefined, user?: SedeScopeUser): Promise<LiquidacionData[]> {
+    return this.liquidaciones.listar({ employeeIds: await this.empleadosVisibles(employeeId, user) });
   }
 
-  private async liquidacionEnAlcance(id: string, user?: SedeScopeUser): Promise<PayrollLiquidacionDocument> {
-    const liq = Types.ObjectId.isValid(id) ? await this.liquidaciones.findById(id).exec() : null;
+  private async liquidacionEnAlcance(id: string, user?: SedeScopeUser): Promise<LiquidacionData> {
+    const liq = await this.liquidaciones.buscarPorId(id);
     if (!liq) throw new NotFoundException('Liquidación no encontrada');
     if (user) await this.empleadoEnAlcance(liq.employeeId, user);
     return liq;
@@ -1753,12 +1630,7 @@ export class PayrollService {
 
   /** Deja el retiro en el expediente: fecha y estado `retirado` (idempotente). */
   private async marcarRetiro(liq: { employeeId: string; fechaRetiro: string }): Promise<void> {
-    await this.employees
-      .updateOne(
-        { _id: new Types.ObjectId(liq.employeeId) },
-        { $set: { terminationDate: liq.fechaRetiro, status: 'retirado' } },
-      )
-      .exec();
+    await this.employees.marcarRetiro(liq.employeeId, liq.fechaRetiro);
   }
 
   /**
@@ -1772,7 +1644,7 @@ export class PayrollService {
     id: string,
     pago: { medioPago: string; fechaPago: string },
     user?: SedeScopeUser & { email?: string },
-  ): Promise<ConAvisos<PayrollLiquidacion>> {
+  ): Promise<ConAvisos<LiquidacionData>> {
     const liq = await this.liquidacionEnAlcance(id, user);
     if (liq.estado === 'aprobada') {
       await this.marcarRetiro(liq);
@@ -1798,24 +1670,15 @@ export class PayrollService {
     }
     const motivo = motivoPagoInvalido(liq.fechaRetiro.slice(0, 7), pago.medioPago, pago.fechaPago, fechaColombia(new Date()));
     if (motivo) throw new BadRequestException(motivo);
-    let aprobada: PayrollLiquidacionDocument | null;
+    let aprobada: LiquidacionData | null;
     try {
-      aprobada = await this.liquidaciones
-        .findOneAndUpdate(
-          { _id: liq._id, estado: 'borrador' },
-          {
-            $set: {
-              estado: 'aprobada',
-              pago: { medio: pago.medioPago, fecha: pago.fechaPago },
-              aprobadaPor: user?.email,
-              aprobadaEn: new Date(),
-            },
-          },
-          { new: true },
-        )
-        .exec();
+      aprobada = await this.liquidaciones.aprobar(
+        liq.id,
+        { medio: pago.medioPago, fecha: pago.fechaPago },
+        user?.email,
+      );
     } catch (err) {
-      if ((err as { code?: number }).code === 11000) {
+      if (err instanceof LiquidacionAprobadaDuplicadaError) {
         throw new ConflictException('El empleado ya tiene una liquidación aprobada. Anúlala antes de aprobar otra.');
       }
       throw err;
@@ -1833,7 +1696,7 @@ export class PayrollService {
    * e idempotente, como el de la nómina: un fallo del ledger no tumba la aprobación.
    * Se asienta en la fecha del retiro (causación), no en la del pago.
    */
-  private async postearLiquidacion(liq: PayrollLiquidacionDocument): Promise<void> {
+  private async postearLiquidacion(liq: LiquidacionData): Promise<void> {
     const b = liq.breakdown;
     await this.ledgerPosting.postLiquidacionRetiro({
       liquidacionId: String(liq._id),
@@ -1861,17 +1724,17 @@ export class PayrollService {
    */
   private async avisoCorridaCerrada(liq: { employeeId: string; fechaRetiro: string }): Promise<string[]> {
     const periodo = liq.fechaRetiro.slice(0, 7);
-    const corridas = await this.runs
-      .find({ period: periodo, status: 'cerrada', 'slips.employeeId': liq.employeeId })
-      .select('slips.employeeId slips.diasTrabajados')
-      .lean()
-      .exec();
-    const dias = (corridas as unknown as { slips: { employeeId: string; diasTrabajados: number }[] }[])
+    const corridas = await this.corridas.colillasDeEmpleado({
+      employeeId: liq.employeeId,
+      periodos: [periodo],
+      estados: ['cerrada'],
+    });
+    const dias = corridas
       .flatMap((r) => r.slips)
       .filter((sl) => sl.employeeId === liq.employeeId)
       .reduce((t, sl) => t + (sl.diasTrabajados ?? 0), 0);
     if (dias === 0) return [];
-    const emp = await this.employees.findById(liq.employeeId).select('hireDate').exec();
+    const emp = await this.employees.buscarPorId(liq.employeeId);
     const tope = diasPagablesHastaRetiro(emp?.hireDate, liq.fechaRetiro);
     if (dias <= tope) return [];
     return [
@@ -1889,15 +1752,9 @@ export class PayrollService {
   async anularLiquidacion(
     id: string,
     user?: SedeScopeUser & { email?: string },
-  ): Promise<ConAvisos<PayrollLiquidacion>> {
+  ): Promise<ConAvisos<LiquidacionData>> {
     const liq = await this.liquidacionEnAlcance(id, user);
-    const anulada = await this.liquidaciones
-      .findOneAndUpdate(
-        { _id: liq._id, estado: { $ne: 'anulada' } },
-        { $set: { estado: 'anulada', anuladaPor: user?.email, anuladaEn: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const anulada = await this.liquidaciones.anular(liq.id, user?.email);
     if (!anulada) throw new ConflictException('La liquidación ya está anulada.');
     // Siempre se pide la reversa: no depende del estado leído antes del update atómico; sin asiento no hace nada.
     await this.ledgerPosting.reverseLiquidacionRetiro(String(liq._id), user?.email);
@@ -1915,7 +1772,7 @@ export class PayrollService {
    * electrónica del mes no se consolida sin ellos. Si ya hay documento
    * aceptado, cambiarlos exige corregirlo con la nota de ajuste (Reemplazar).
    */
-  private validarPago(run: PayrollRunDocument, medio: string, fecha: string): void {
+  private validarPago(run: CorridaData, medio: string, fecha: string): void {
     const motivo = motivoPagoInvalido(run.period, medio, fecha, fechaColombia(new Date()));
     if (motivo) throw new BadRequestException(motivo);
   }
@@ -1924,16 +1781,21 @@ export class PayrollService {
     id: string,
     pago: { medioPago: string; fechaPago: string },
     user?: SedeScopeUser & { email?: string },
-  ): Promise<PayrollRunDocument> {
+  ): Promise<CorridaData> {
     const run = await this.getRun(id, user);
     if (run.status !== 'cerrada') {
       throw new BadRequestException('El pago se declara sobre una nómina cerrada; ciérrala primero (o decláralo al cerrarla).');
     }
     this.validarPago(run, pago.medioPago, pago.fechaPago);
-    run.pago = { medio: pago.medioPago, fecha: pago.fechaPago, declaradoPor: user?.email, declaradoEn: new Date() };
-    await run.save();
-    await this.asentarPagoNomina(run, user?.email);
-    return run;
+    const declarada = await this.corridas.fijarPago(run.id, {
+      medio: pago.medioPago,
+      fecha: pago.fechaPago,
+      declaradoPor: user?.email,
+      declaradoEn: new Date(),
+    });
+    if (!declarada) throw new NotFoundException('Nómina no encontrada');
+    await this.asentarPagoNomina(declarada, user?.email);
+    return declarada;
   }
 
   /** Cierra una corrida (borrador → cerrada). Queda fija en el historial. */
@@ -1941,7 +1803,7 @@ export class PayrollService {
     id: string,
     user?: SedeScopeUser & { email?: string },
     pago?: { medioPago?: string; fechaPago?: string },
-  ): Promise<PayrollRunDocument> {
+  ): Promise<CorridaData> {
     const run = await this.getRun(id, user);
     if (run.status === 'cerrada') {
       throw new BadRequestException('La nómina ya está cerrada.');
@@ -1957,10 +1819,7 @@ export class PayrollService {
     // dejó las colillas viejas: cerrar así descontaría algo que la próxima
     // corrida volvería a descontar.
     const esperadas = run.slips.flatMap((sl) => sl.otrasDeduccionesDetalle ?? []);
-    const aplicadas = await this.deductions
-      .find({ appliedRunId: run._id, status: 'applied' })
-      .select('amount source')
-      .exec();
+    const aplicadas = await this.deductions.listarAplicadasDe(run.id);
     if (
       aplicadas.length !== esperadas.length ||
       sumBy(aplicadas, (d) => d.amount) !== sumBy(esperadas, (d) => d.amount)
@@ -2034,12 +1893,14 @@ export class PayrollService {
     // corrida sigue en borrador y se puede volver a cerrar (es idempotente).
     await this.crearArrastres(run);
 
-    run.status = 'cerrada';
-    run.closedAt = new Date();
-    if (pago?.medioPago && pago.fechaPago) {
-      run.pago = { medio: pago.medioPago, fecha: pago.fechaPago, declaradoPor: user?.email, declaradoEn: run.closedAt };
-    }
-    await run.save();
+    const closedAt = new Date();
+    const cerrada = await this.corridas.cerrar(run.id, {
+      closedAt,
+      ...(pago?.medioPago && pago.fechaPago
+        ? { pago: { medio: pago.medioPago, fecha: pago.fechaPago, declaradoPor: user?.email, declaradoEn: closedAt } }
+        : {}),
+    });
+    if (!cerrada) throw new NotFoundException('Nómina no encontrada');
 
     // Escribe primero y comprueba después: si mientras cerraba se pagó o se
     // anuló una primera quincena, el cierre no la descontó bien y la 2505
@@ -2051,10 +1912,7 @@ export class PayrollService {
       run.slips.some((sl) => (sl.pagadoQuincena ?? 0) !== (quincenaAlCerrar.get(sl.employeeId) ?? 0)) ||
       (await this.quincenaFueraDeNomina(run)) !== null;
     if (cambio) {
-      run.status = 'borrador';
-      run.closedAt = undefined;
-      run.pago = undefined;
-      await run.save();
+      await this.corridas.reabrir(run.id);
       await this.anularArrastresDe(run);
       throw new BadRequestException(
         'Se pagó o anuló una primera quincena mientras cerrabas el mes. Recalcula la nómina y vuelve a cerrarla.',
@@ -2065,16 +1923,16 @@ export class PayrollService {
     // de ventas, un fallo del ledger NO tumba el cierre de la corrida (la
     // corrida es la fuente de verdad y el asiento puede reconstruirse).
     await this.ledgerPosting.postPayrollRun({
-      runId: run._id.toString(),
-      date: fechaColombia(run.closedAt ?? new Date()),
-      sedeId: run.sedeId ? run.sedeId.toString() : undefined,
-      period: run.period,
+      runId: cerrada.id,
+      date: fechaColombia(cerrada.closedAt ?? new Date()),
+      sedeId: cerrada.sedeId ? cerrada.sedeId : undefined,
+      period: cerrada.period,
       partes,
-      userEmail: run.createdByEmail,
+      userEmail: cerrada.createdByEmail,
     });
-    if (run.pago) await this.asentarPagoNomina(run, user?.email);
+    if (cerrada.pago) await this.asentarPagoNomina(cerrada, user?.email);
 
-    return run;
+    return cerrada;
   }
 
   /**
@@ -2083,15 +1941,15 @@ export class PayrollService {
    * Si el pago se vuelve a declarar (otro medio u otra fecha), el asiento
    * anterior se reversa y se postea el nuevo.
    */
-  private async asentarPagoNomina(run: PayrollRunDocument, userEmail?: string): Promise<void> {
+  private async asentarPagoNomina(run: CorridaData, userEmail?: string): Promise<void> {
     if (!run.pago) return;
-    const runId = run._id.toString();
+    const runId = run.id;
     await this.ledgerPosting.reversePagoSalarios('pago_nomina', runId, userEmail);
     await this.ledgerPosting.postPagoSalarios({
       sourceType: 'pago_nomina',
       sourceId: runId,
       date: run.pago.fecha,
-      sedeId: run.sedeId ? run.sedeId.toString() : undefined,
+      sedeId: run.sedeId ? run.sedeId : undefined,
       monto: sumBy(run.slips, (sl) => Math.max(0, sl.netoPagar ?? 0)),
       medio: run.pago.medio,
       memo: `Pago de la nómina ${run.period}`,
@@ -2108,16 +1966,8 @@ export class PayrollService {
     }
     await this.anularArrastresDe(run);
     // Devuelve las deducciones aplicadas a 'approved' para poder re-nominarlas.
-    await this.deductions
-      .updateMany(
-        { appliedRunId: run._id },
-        {
-          $set: { status: 'approved' },
-          $unset: { appliedRunId: '', appliedPeriod: '' },
-        },
-      )
-      .exec();
-    await run.deleteOne();
+    await this.deductions.soltarDeCorrida(run.id);
+    await this.corridas.eliminar(run.id);
   }
 
   // ── Arrastre del saldo a cargo del empleado (ítem 1.9) ─────────────────────
@@ -2133,36 +1983,24 @@ export class PayrollService {
    * pierde recibe E11000 y lo toma como «ya existe». No se aplica el tope del
    * art. 149 CST: la nómina no lo aplica a ninguna deducción hoy.
    */
-  private async crearArrastres(run: PayrollRunDocument): Promise<void> {
-    const runId = run._id.toString();
+  private async crearArrastres(run: CorridaData): Promise<void> {
+    const runId = run.id;
     const siguiente = periodoSiguiente(run.period);
     for (const sl of run.slips) {
       const saldo = cop(-(sl.netoPagar ?? 0));
       if (saldo <= 0) continue;
-      try {
-        await this.deductions
-          .updateOne(
-            // Los anulados ya no tienen `sourceId` (ver anularArrastresDe).
-            { source: 'arrastre', sourceId: runId, employeeId: sl.employeeId },
-            {
-              $setOnInsert: {
-                employeeName: sl.employeeName,
-                docNumber: sl.docNumber,
-                sedeId: sl.sedeId,
-                concept: `Saldo a cargo de nómina ${run.period}`,
-                amount: saldo,
-                date: `${siguiente}-01`,
-                status: 'approved',
-                note: `Neto negativo de la nómina ${run.period}; se descuenta en la siguiente.`,
-                createdByEmail: run.createdByEmail,
-              },
-            },
-            { upsert: true },
-          )
-          .exec();
-      } catch (err) {
-        if (!esDuplicadoEn(err, INDICE_ARRASTRE_VIVO)) throw err;
-      }
+      await this.deductions.crearArrastreSiNoExiste({
+        corridaId: runId,
+        employeeId: sl.employeeId,
+        employeeName: sl.employeeName,
+        docNumber: sl.docNumber,
+        sedeId: sl.sedeId,
+        concept: `Saldo a cargo de nómina ${run.period}`,
+        amount: saldo,
+        date: `${siguiente}-01`,
+        note: `Neto negativo de la nómina ${run.period}; se descuenta en la siguiente.`,
+        createdByEmail: run.createdByEmail,
+      });
     }
   }
 
@@ -2173,28 +2011,17 @@ export class PayrollService {
    * nómina siguiente ya lo descontó, no se anula a escondidas: hay que borrar
    * o recalcular esa primero.
    */
-  async anularArrastresDe(run: PayrollRunDocument): Promise<void> {
-    const runId = run._id.toString();
-    const aplicado = await this.deductions
-      .findOne({ source: 'arrastre', sourceId: runId, status: 'applied' })
-      .exec();
+  async anularArrastresDe(run: Pick<CorridaData, 'id'>): Promise<void> {
+    const runId = run.id;
+    const aplicado = await this.deductions.buscarArrastreAplicado(runId);
     if (aplicado) {
       throw new BadRequestException(
         `El saldo a cargo de ${aplicado.employeeName} de esta nómina ya se descontó en la nómina ${aplicado.appliedPeriod ?? ''}`.trim() +
           '. Elimina o recalcula esa nómina primero.',
       );
     }
-    await this.deductions
-      .updateMany(
-        {
-          source: 'arrastre',
-          sourceId: runId,
-          status: { $in: ['pending', 'approved'] },
-        },
-        // Sale del índice único: un nuevo cierre puede crear el vigente.
-        { $set: { status: 'cancelled' }, $rename: { sourceId: 'sourceIdAnulado' } },
-      )
-      .exec();
+    // Sale del índice único: un nuevo cierre puede crear el vigente.
+    await this.deductions.anularArrastres(runId);
   }
 }
 

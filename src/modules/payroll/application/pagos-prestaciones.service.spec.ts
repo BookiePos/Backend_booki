@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -13,13 +12,16 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PagosPrestacionesService } from './pagos-prestaciones.service';
+import { PagoPrestacionDuplicadoError } from '../domain/nomina';
+import { liquidacionesEnMemoria, nuevoIdDePrueba, pagosPrestacionEnMemoria } from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 
 /** Registro del pago de prima, cesantías e intereses (decisión 2 del dueño, Fase 8). */
-const SEDE = new Types.ObjectId();
-const EMP = new Types.ObjectId().toString();
+const SEDE = nuevoIdDePrueba();
+const EMP = nuevoIdDePrueba();
 const owner = { role: 'owner', permissions: [], sedeIds: [], email: 'o@x.co' } as any;
-const otraSede = { role: 'cashier', permissions: [], sedeIds: [new Types.ObjectId().toString()], email: 'c@x.co' } as any;
-const deLaSede = { role: 'cashier', permissions: [], sedeIds: [SEDE.toString()], email: 's@x.co' } as any;
+const otraSede = { role: 'cashier', permissions: [], sedeIds: [nuevoIdDePrueba()], email: 'c@x.co' } as any;
+const deLaSede = { role: 'cashier', permissions: [], sedeIds: [SEDE], email: 's@x.co' } as any;
 
 const DTO = {
   employeeId: EMP,
@@ -41,44 +43,20 @@ interface Opciones {
 }
 
 function armar(o: Opciones = {}, inicial: any[] = []) {
-  // Almacén en memoria con lo mínimo de Mongo que usa el servicio.
-  const filas: any[] = inicial.map((f) => ({ ...f }));
-  const cumple = (f: any, d: any) =>
-    Object.entries(f).every(([k, v]: [string, any]) => {
-      const val = d[k];
-      if (v && typeof v === 'object' && !(v instanceof Types.ObjectId)) {
-        if ('$lte' in v && !(val <= v.$lte)) return false;
-        if ('$gte' in v && !(val >= v.$gte)) return false;
-        return true;
-      }
-      return String(val) === String(v);
+  // Pagos en memoria con las mismas transiciones que el repositorio de Mongo.
+  const pagos = pagosPrestacionEnMemoria(inicial);
+  const filas = pagos.filas;
+  if (o.carrera) {
+    pagos.crear.mockImplementationOnce(async () => {
+      filas.push({ ...o.carrera, id: o.carrera.id, _id: o.carrera.id });
+      throw new PagoPrestacionDuplicadoError();
     });
-  const q = <T>(v: T) => ({ lean: () => ({ exec: async () => v }), exec: async () => v });
-  const pagos = {
-    findOne: vi.fn((f: any) => q(filas.find((d) => cumple(f, d)) ?? null)),
-    findById: vi.fn((id: any) => q(filas.find((d) => String(d._id) === String(id)) ?? null)),
-    create: vi.fn(async (d: any) => {
-      if (o.carrera) {
-        filas.push({ ...o.carrera });
-        throw Object.assign(new Error('E11000'), { code: 11000 });
-      }
-      const doc = { _id: new Types.ObjectId(), ...d };
-      filas.push(doc);
-      return doc;
-    }),
-    findOneAndUpdate: vi.fn((f: any, u: any) => {
-      const d = filas.find((x) => cumple(f, x));
-      if (d) Object.assign(d, u.$set);
-      return q(d ? { ...d } : null);
-    }),
-    find: vi.fn(() => ({ sort: () => ({ limit: () => ({ lean: () => ({ exec: async () => filas }) }) }) })),
-  };
+  }
   const emp = 'empleado' in o ? o.empleado : { firstName: 'Ana', lastName: 'Pérez', sedeId: SEDE, contractType: 'indefinido', salaryType: 'ordinario', hireDate: '2024-02-01' };
-  const employees = {
-    findById: vi.fn(() => ({ select: () => ({ exec: async () => emp }) })),
-    find: vi.fn(() => ({ select: () => ({ exec: async () => [{ _id: EMP }] }) })),
-  };
-  const liquidaciones = { findOne: vi.fn(() => ({ select: () => ({ lean: () => ({ exec: async () => o.liquidacion ?? null }) }) })) };
+  const employees = empleadosEnMemoria(emp ? [{ id: EMP, ...emp }] : []);
+  employees.listarIdsDeSedes.mockResolvedValue([EMP]);
+  const liquidaciones = liquidacionesEnMemoria();
+  liquidaciones.buscarAprobadaDe.mockResolvedValue(o.liquidacion ?? null);
   const nomina = { findOne: vi.fn(() => ({ select: () => ({ lean: () => ({ exec: async () => (o.nominaAceptada ? { _id: 'd' } : null) }) }) })) };
   const ledger = {
     postPagoPrestacion: vi.fn(async (_i: any) => !o.asientoFalla),
@@ -109,7 +87,7 @@ describe('PagosPrestacionesService.registrar', () => {
       expect.objectContaining({
         pagoId: String(r._id),
         date: '2026-06-15',
-        sedeId: SEDE.toString(),
+        sedeId: SEDE,
         partes: { monto: 750_000, retencionFuente: 0, medio: '47' },
       }),
     );
@@ -129,7 +107,7 @@ describe('PagosPrestacionesService.registrar', () => {
     const a = await t.service.registrar(DTO as any, owner);
     const b = await t.service.registrar(DTO as any, owner);
     expect(String(b._id)).toBe(String(a._id));
-    expect(t.pagos.create).toHaveBeenCalledTimes(1);
+    expect(t.pagos.crear).toHaveBeenCalledTimes(1);
     expect(t.filas).toHaveLength(1);
     expect(b.advertencias.join()).toMatch(/ya estaba registrado/);
     expect(t.ledger.postPagoPrestacion).toHaveBeenCalledTimes(2);
@@ -155,10 +133,10 @@ describe('PagosPrestacionesService.registrar', () => {
   });
 
   it('carrera: si el índice único rechaza el create, responde con el pago que ganó', async () => {
-    const ganador = { _id: new Types.ObjectId(), ...DTO, retencionFuente: 0, pago: { medio: '47', fecha: '2026-06-15' }, estado: 'registrado' };
+    const ganador = { id: nuevoIdDePrueba(), ...DTO, retencionFuente: 0, pago: { medio: '47', fecha: '2026-06-15' }, estado: 'registrado' };
     const t = armar({ carrera: ganador });
     const r = await t.service.registrar(DTO as any, owner);
-    expect(String(r._id)).toBe(String(ganador._id));
+    expect(String(r._id)).toBe(String(ganador.id));
     expect(t.filas).toHaveLength(1);
   });
 
@@ -171,7 +149,7 @@ describe('PagosPrestacionesService.registrar', () => {
     const contratista = armar({ empleado: { sedeId: SEDE, contractType: 'prestacion_servicios' } });
     await expect(contratista.service.registrar(DTO as any, owner)).rejects.toBeInstanceOf(BadRequestException);
     for (const x of [t, integral, contratista]) {
-      expect(x.pagos.create).not.toHaveBeenCalled();
+      expect(x.pagos.crear).not.toHaveBeenCalled();
       expect(x.ledger.postPagoPrestacion).not.toHaveBeenCalled();
     }
   });
@@ -224,7 +202,7 @@ describe('PagosPrestacionesService.anular', () => {
 
   it('404 si no existe o si el empleado es de otra sede; avisa si la nómina electrónica ya fue aceptada', async () => {
     const t = armar({ nominaAceptada: true });
-    await expect(t.service.anular(new Types.ObjectId().toString(), undefined, owner)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(t.service.anular(nuevoIdDePrueba(), undefined, owner)).rejects.toBeInstanceOf(NotFoundException);
     await expect(t.service.anular('xyz', undefined, owner)).rejects.toBeInstanceOf(NotFoundException);
     const p = await t.service.registrar(DTO as any, owner);
     await expect(t.service.anular(String(p._id), undefined, otraSede)).rejects.toBeInstanceOf(NotFoundException);
@@ -238,9 +216,9 @@ describe('PagosPrestacionesService.listar', () => {
   it('filtra por año del pago y oculta los anulados salvo que se pidan; valida los filtros', async () => {
     const t = armar();
     await t.service.listar({ anio: '2026' }, owner);
-    expect(t.pagos.find).toHaveBeenLastCalledWith({ 'pago.fecha': { $gte: '2026-01-01', $lte: '2026-12-31' }, estado: 'registrado' });
+    expect(t.pagos.listar).toHaveBeenLastCalledWith({ employeeIds: undefined, anio: '2026', incluirAnulados: undefined });
     await t.service.listar({ employeeId: EMP, incluirAnulados: true }, owner);
-    expect(t.pagos.find).toHaveBeenLastCalledWith({ employeeId: EMP });
+    expect(t.pagos.listar).toHaveBeenLastCalledWith({ employeeIds: [EMP], anio: undefined, incluirAnulados: true });
     await expect(t.service.listar({ anio: '26' }, owner)).rejects.toBeInstanceOf(BadRequestException);
     await expect(t.service.listar({ employeeId: 'x' }, owner)).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -248,8 +226,8 @@ describe('PagosPrestacionesService.listar', () => {
   it('quien está limitado a sedes solo ve los pagos de sus empleados', async () => {
     const t = armar();
     await t.service.listar({}, deLaSede);
-    expect(t.pagos.find).toHaveBeenLastCalledWith({ estado: 'registrado', employeeId: { $in: [EMP] } });
-    await t.service.listar({ employeeId: new Types.ObjectId().toString() }, deLaSede);
-    expect(t.pagos.find).toHaveBeenLastCalledWith({ estado: 'registrado', employeeId: { $in: [] } });
+    expect(t.pagos.listar).toHaveBeenLastCalledWith(expect.objectContaining({ employeeIds: [EMP] }));
+    await t.service.listar({ employeeId: nuevoIdDePrueba() }, deLaSede);
+    expect(t.pagos.listar).toHaveBeenLastCalledWith(expect.objectContaining({ employeeIds: [] }));
   });
 });

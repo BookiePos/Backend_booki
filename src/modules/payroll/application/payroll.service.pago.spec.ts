@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
+// El servicio aún importa el esquema de nómina electrónica (einvoicing): SWC emite `Object` como
+// metadata de los @Prop() con uniones de literales y @nestjs/mongoose revienta al importarlo.
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
   return {
@@ -13,19 +14,12 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PayrollService } from './payroll.service';
+import { corridasEnMemoria, deduccionesEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /** Medio y fecha real del pago de la corrida (nómina electrónica, decisión 1 del dueño). */
 function armar(status: string) {
-  const run: any = {
-    _id: new Types.ObjectId(),
-    period: '2026-10',
-    coverage: 'all',
-    status,
-    slips: [],
-    save: vi.fn(async () => run),
-  };
-  const runs = { findById: () => ({ exec: async () => run }) };
-  const deductions = { find: () => ({ select: () => ({ exec: async () => [] }) }), updateMany: () => ({ exec: async () => ({}) }) };
+  const corridas = corridasEnMemoria([{ period: '2026-10', coverage: 'all', status, slips: [] }]);
+  const run: any = corridas.filas[0];
   const ledgerPosting = {
     postPayrollRun: vi.fn(async () => undefined),
     postPagoSalarios: vi.fn(async () => true),
@@ -33,28 +27,29 @@ function armar(status: string) {
   };
   const service = new PayrollService(
     {} as any,
-    runs as any,
+    corridas as any,
     {} as any,
     {} as any,
     {} as any,
-    deductions as any,
+    deduccionesEnMemoria() as any,
     {} as any,
     {} as any,
     ledgerPosting as any,
-    {} as any, {} as any,
-    { find: () => ({ exec: async () => [] }) } as any,
+    {} as any,
+    {} as any,
+    {} as any,
   );
-  return { service, run };
+  return { service, run, corridas };
 }
 const owner = { role: 'owner', permissions: [], sedeIds: [], email: 'o@x.co' } as any;
-const id = (run: any) => String(run._id);
+const id = (run: any) => run.id as string;
 
 describe('PayrollService: pago de la nómina', () => {
   it('declararPago guarda medio, fecha y quién lo declaró en una corrida cerrada', async () => {
-    const { service, run } = armar('cerrada');
+    const { service, run, corridas } = armar('cerrada');
     await service.declararPago(id(run), { medioPago: '47', fechaPago: '2026-10-31' }, owner);
     expect(run.pago).toMatchObject({ medio: '47', fecha: '2026-10-31', declaradoPor: 'o@x.co' });
-    expect(run.save).toHaveBeenCalled();
+    expect(corridas.fijarPago).toHaveBeenCalled();
   });
 
   it('declararPago sobre un borrador o con datos inválidos: 400 sin guardar', async () => {
@@ -63,7 +58,7 @@ describe('PayrollService: pago de la nómina', () => {
     const c = armar('cerrada');
     await expect(c.service.declararPago(id(c.run), { medioPago: '10', fechaPago: '2026-09-30' }, owner)).rejects.toThrow(/anterior al mes/);
     await expect(c.service.declararPago(id(c.run), { medioPago: '10', fechaPago: '2999-01-01' }, owner)).rejects.toThrow(/futura/);
-    expect(c.run.save).not.toHaveBeenCalled();
+    expect(c.corridas.fijarPago).not.toHaveBeenCalled();
   });
 
   it('closeRun con el pago lo guarda; sin pago cierra igual (se declara después)', async () => {

@@ -1,23 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Types } from 'mongoose';
-
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
 
 import { EmployeesService, enmascararCuenta } from './employees.service';
+import { EmpleadoDuplicadoError } from '../domain/empleado';
+import { cargosEnMemoria, empleadosEnMemoria, nuevoIdDePrueba } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Expediente del empleado.
@@ -32,20 +18,22 @@ import { EmployeesService, enmascararCuenta } from './employees.service';
  * consultar la tabla de cargos. Esa copia tiene que refrescarse al cambiar de
  * cargo, o el listado seguiría mostrando el anterior.
  *
- * El servicio se instancia DIRECTAMENTE con dependencias mockeadas. El
- * constructor es: (model, positions).
+ * El servicio se instancia DIRECTAMENTE con repositorios en memoria. El
+ * constructor es: (empleados, cargos).
  */
 describe('EmployeesService', () => {
-  const CARGO = new Types.ObjectId();
+  const CARGO = nuevoIdDePrueba();
 
-  let model: any;
-  let positions: any;
+  let repo: ReturnType<typeof empleadosEnMemoria>;
+  let cargos: ReturnType<typeof cargosEnMemoria>;
   let service: EmployeesService;
 
-  /** Documento de empleado con lo mínimo para las pruebas. */
+  /** Expediente con lo mínimo para las pruebas. */
   function empleado(over: Record<string, unknown> = {}) {
+    const id = nuevoIdDePrueba();
     return {
-      _id: new Types.ObjectId(),
+      id,
+      _id: id,
       docType: 'CC',
       docNumber: '1020304050',
       firstName: 'Ana',
@@ -54,37 +42,22 @@ describe('EmployeesService', () => {
       phone: '3001234567',
       status: 'activo',
       // El cargo y su nombre copiado se declaran para poder comprobarlos.
-      positionId: undefined as Types.ObjectId | undefined,
+      positionId: undefined as string | undefined,
       positionName: undefined as string | undefined,
-      save: vi.fn().mockResolvedValue(undefined),
-      set: vi.fn(),
-      deleteOne: vi.fn().mockResolvedValue(undefined),
       ...over,
-    };
+    } as any;
   }
 
+  /** Devuelve la fila sembrada (la misma que muta el repositorio en memoria). */
   function build(existente: any = null) {
-    const creado = empleado();
-    model = Object.assign(
-      function () {
-        return creado;
-      },
-      {
-        findById: vi.fn(() => ({ exec: () => Promise.resolve(existente) })),
-        find: vi.fn(() => ({
-          select: () => ({ sort: () => ({ exec: () => Promise.resolve([]) }) }),
-          sort: () => ({ exec: () => Promise.resolve([]) }),
-        })),
-      },
-    );
-    positions = {
-      findById: vi.fn(() => ({
-        select: () => ({ exec: () => Promise.resolve({ name: 'Cajero' }) }),
-      })),
-    };
-    service = new EmployeesService(model as never, positions as never);
-    return creado;
+    repo = empleadosEnMemoria(existente ? [existente] : []);
+    cargos = cargosEnMemoria([{ id: CARGO, name: 'Cajero' }]);
+    service = new EmployeesService(repo as never, cargos as never);
+    return repo.filas[0] as any;
   }
+
+  /** El expediente recién creado. */
+  const creado = () => repo.filas[repo.filas.length - 1] as any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -92,7 +65,7 @@ describe('EmployeesService', () => {
 
   describe('alta', () => {
     it('guarda la identificación y el salario', async () => {
-      const emp = build();
+      build();
 
       await service.create({
         docType: 'CC',
@@ -102,13 +75,13 @@ describe('EmployeesService', () => {
         salary: 2_500_000,
       } as never);
 
-      expect(emp.salary).toBe(2_500_000);
-      expect(emp.save).toHaveBeenCalledOnce();
+      expect(creado().salary).toBe(2_500_000);
+      expect(repo.crear).toHaveBeenCalledOnce();
     });
 
     it('un documento repetido da un error claro, no un fallo de base', async () => {
-      const emp = build();
-      emp.save.mockRejectedValue({ code: 11000 });
+      build();
+      repo.crear.mockRejectedValue(new EmpleadoDuplicadoError('CC', '1020304050'));
 
       await expect(
         service.create({
@@ -120,8 +93,8 @@ describe('EmployeesService', () => {
     });
 
     it('un fallo distinto de duplicado se propaga tal cual', async () => {
-      const emp = build();
-      emp.save.mockRejectedValue(new Error('sin conexión a la base'));
+      build();
+      repo.crear.mockRejectedValue(new Error('sin conexión a la base'));
 
       await expect(
         service.create({ docNumber: '1', firstName: 'A', lastName: 'B' } as never),
@@ -134,7 +107,7 @@ describe('EmployeesService', () => {
       const emp = empleado();
       build(emp);
 
-      await service.update(emp._id.toString(), { phone: '3009999999' } as never);
+      await service.update(emp.id, { phone: '3009999999' } as never);
 
       expect(emp.phone).toBe('3009999999');
       expect(emp.salary).toBe(2_000_000);
@@ -145,7 +118,7 @@ describe('EmployeesService', () => {
       const emp = empleado();
       build(emp);
 
-      await service.update(emp._id.toString(), { phone: '' } as never);
+      await service.update(emp.id, { phone: '' } as never);
 
       expect(emp.phone).toBeUndefined();
     });
@@ -154,7 +127,7 @@ describe('EmployeesService', () => {
       const emp = empleado();
       build(emp);
 
-      await service.update(emp._id.toString(), { salary: 0 } as never);
+      await service.update(emp.id, { salary: 0 } as never);
 
       expect(emp.salary).toBe(0);
     });
@@ -163,7 +136,7 @@ describe('EmployeesService', () => {
       build(null);
 
       await expect(
-        service.update(new Types.ObjectId().toString(), { phone: '1' } as never),
+        service.update(nuevoIdDePrueba(), { phone: '1' } as never),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -173,7 +146,7 @@ describe('EmployeesService', () => {
       await expect(
         service.update('no-es-un-id', { phone: '1' } as never),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(model.findById).not.toHaveBeenCalled();
+      expect(repo.actualizar).not.toHaveBeenCalled();
     });
   });
 
@@ -182,19 +155,19 @@ describe('EmployeesService', () => {
       const emp = empleado();
       build(emp);
 
-      await service.update(emp._id.toString(), {
-        positionId: CARGO.toString(),
+      await service.update(emp.id, {
+        positionId: CARGO,
       } as never);
 
       expect(emp.positionName).toBe('Cajero');
-      expect(String(emp.positionId)).toBe(CARGO.toString());
+      expect(emp.positionId).toBe(CARGO);
     });
 
     it('al quitar el cargo borra también el nombre copiado', async () => {
       const emp = empleado({ positionId: CARGO, positionName: 'Cajero' });
       build(emp);
 
-      await service.update(emp._id.toString(), { positionId: '' } as never);
+      await service.update(emp.id, { positionId: '' } as never);
 
       expect(emp.positionId).toBeUndefined();
       expect(emp.positionName).toBeUndefined();
@@ -203,12 +176,10 @@ describe('EmployeesService', () => {
     it('un cargo que ya no existe deja el nombre vacío, no el anterior', async () => {
       const emp = empleado({ positionName: 'Cajero' });
       build(emp);
-      positions.findById.mockReturnValue({
-        select: () => ({ exec: () => Promise.resolve(null) }),
-      });
+      cargos.buscarPorId.mockResolvedValue(null);
 
-      await service.update(emp._id.toString(), {
-        positionId: CARGO.toString(),
+      await service.update(emp.id, {
+        positionId: CARGO,
       } as never);
 
       expect(emp.positionName).toBeUndefined();
@@ -233,7 +204,7 @@ describe('EmployeesService', () => {
       const emp = empleado({ ...dian });
       build(emp);
 
-      await service.update(emp._id.toString(), { tipoTrabajador: '02' } as never);
+      await service.update(emp.id, { tipoTrabajador: '02' } as never);
 
       expect(emp).toMatchObject({ ...dian, tipoTrabajador: '02' });
     });
@@ -242,7 +213,7 @@ describe('EmployeesService', () => {
       const emp: any = empleado({ altoRiesgoPension: true });
       build(emp);
 
-      await service.update(emp._id.toString(), { altoRiesgoPension: false } as never);
+      await service.update(emp.id, { altoRiesgoPension: false } as never);
 
       expect(emp.altoRiesgoPension).toBe(false);
     });
@@ -251,7 +222,7 @@ describe('EmployeesService', () => {
       const emp: any = empleado({ ...dian });
       build(emp);
 
-      await service.update(emp._id.toString(), {
+      await service.update(emp.id, {
         docTypeDian: '',
         tipoTrabajador: '',
         subTipoTrabajador: '',
@@ -270,7 +241,7 @@ describe('EmployeesService', () => {
     });
 
     it("en el alta, '' se trata como ausente", async () => {
-      const emp: any = build();
+      build();
 
       await service.create({
         docNumber: '1',
@@ -280,7 +251,8 @@ describe('EmployeesService', () => {
         medioPago: '',
       } as never);
 
-      expect(emp.save).toHaveBeenCalledOnce();
+      const emp = creado();
+      expect(repo.crear).toHaveBeenCalledOnce();
       expect(emp.docTypeDian).toBeUndefined();
       expect(emp.medioPago).toBeUndefined();
     });
@@ -319,14 +291,14 @@ describe('EmployeesService', () => {
     it('el servicio sigue entregando el número completo para la nómina', async () => {
       const emp = empleado({ accountNumber: '10012345601' });
       build(emp);
-      expect(((await service.getOrFail(emp._id.toString())) as any).accountNumber).toBe('10012345601');
+      expect(((await service.getOrFail(emp.id)) as any).accountNumber).toBe('10012345601');
     });
 
     it('un update que reenvía el valor enmascarado NO pisa el número real', async () => {
       const emp: any = empleado({ accountNumber: '10012345601' });
       build(emp);
 
-      await service.update(emp._id.toString(), { accountNumber: '••••5601', phone: '1' } as never);
+      await service.update(emp.id, { accountNumber: '••••5601', phone: '1' } as never);
 
       expect(emp.accountNumber).toBe('10012345601');
       expect(emp.phone).toBe('1');
@@ -337,25 +309,25 @@ describe('EmployeesService', () => {
       build(emp);
 
       await expect(
-        service.update(emp._id.toString(), { accountNumber: '••••56019' } as never),
+        service.update(emp.id, { accountNumber: '••••56019' } as never),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(emp.accountNumber).toBe('10012345601');
-      expect(emp.save).not.toHaveBeenCalled();
+      expect(repo.actualizar).not.toHaveBeenCalled();
     });
 
     it('la máscara se reconoce tras recortar espacios', async () => {
       const emp: any = empleado({ accountNumber: '10012345601' });
       build(emp);
-      await service.update(emp._id.toString(), { accountNumber: ' ••••5601 ' } as never);
+      await service.update(emp.id, { accountNumber: ' ••••5601 ' } as never);
       expect(emp.accountNumber).toBe('10012345601');
     });
 
     it('un número nuevo lo reemplaza y "" lo limpia', async () => {
       const emp: any = empleado({ accountNumber: '10012345601' });
       build(emp);
-      await service.update(emp._id.toString(), { accountNumber: '999' } as never);
+      await service.update(emp.id, { accountNumber: '999' } as never);
       expect(emp.accountNumber).toBe('999');
-      await service.update(emp._id.toString(), { accountNumber: '' } as never);
+      await service.update(emp.id, { accountNumber: '' } as never);
       expect(emp.accountNumber).toBeUndefined();
     });
   });

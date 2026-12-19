@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 // Mismo patrón que las pruebas de ventas: se neutralizan los decoradores de
 // @nestjs/mongoose porque los modelos van mockeados.
@@ -17,7 +16,15 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PayrollService } from './payroll.service';
-import { DEFAULT_PAYROLL_SETTINGS } from '../domain/payroll.constants';
+import {
+  corridasEnMemoria,
+  deduccionesEnMemoria,
+  liquidacionesEnMemoria,
+  nuevoIdDePrueba,
+  novedadesEnMemoria,
+  parametrosEnMemoria,
+} from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 
 /**
  * Ítem 1.18: la corrida REAL paga los recargos y las extras que salen de
@@ -26,10 +33,9 @@ import { DEFAULT_PAYROLL_SETTINGS } from '../domain/payroll.constants';
  * amarrados a ella.
  *
  * Constructor (orden):
- *   settings, runs, employees, attendance, sedes, deductions, mail, params,
+ *   settings, corridas, employees, attendance, sedes, deductions, mail, params,
  *   ledgerPosting
  */
-const exec = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
 const SALARIO = 2_100_000;
 const EMP = {
   id: 'e1',
@@ -49,36 +55,13 @@ function armar(opts: {
   exoneracionConfirmada?: boolean;
   novedades?: Record<string, unknown>[];
 }) {
-  const settings = {
-    findOne: () =>
-      exec({
-        toObject: () => ({
-          ...structuredClone(DEFAULT_PAYROLL_SETTINGS),
-          exoneracionConfirmada: opts.exoneracionConfirmada ?? true,
-        }),
-      }),
-  };
-  const created: Record<string, unknown>[] = [];
-  const runs = {
-    findOne: () => exec(null),
-    findById: () => exec(opts.run ?? null),
-    create: vi.fn(async (doc: Record<string, unknown>) => {
-      created.push(doc);
-      return { ...doc, _id: new Types.ObjectId() };
-    }),
-  };
-  const employees = { find: () => ({ sort: () => exec([opts.empleado ?? EMP]) }) };
-  const attendance = {
-    find: vi.fn((_filtro: unknown) => ({ select: () => exec(opts.turnos ?? []) })),
-  };
-  const deductions = {
-    find: vi.fn(() => ({
-      exec: () => Promise.resolve([]),
-      select: () => exec(opts.aplicadas ?? []),
-    })),
-    updateMany: () => exec({ matchedCount: 0 }),
-    updateOne: () => exec({ matchedCount: 0, upsertedCount: 1 }),
-  };
+  const settings = parametrosEnMemoria({ exoneracionConfirmada: opts.exoneracionConfirmada ?? true });
+  const runs = corridasEnMemoria(opts.run ? [opts.run as never] : []);
+  const created = runs.filas;
+  const employees = empleadosEnMemoria([{ ...(opts.empleado ?? EMP) } as never]);
+  const attendance = { listarTurnos: vi.fn(async (..._args: unknown[]) => opts.turnos ?? []) };
+  const deductions = deduccionesEnMemoria();
+  deductions.listarAplicadasDe.mockResolvedValue((opts.aplicadas ?? []) as never);
   const params = {
     number: async (_k: string, fb: number) => fb,
     resolve: vi.fn(async (key: string) => {
@@ -99,10 +82,11 @@ function armar(opts: {
     {} as any,
     params as any,
     ledgerPosting as any,
-    {} as any, { find: () => ({ select: () => ({ lean: () => ({ exec: async () => [] }) }) }) } as any,
-    { find: () => ({ exec: async () => opts.novedades ?? [] }) } as any,
+    {} as any,
+    liquidacionesEnMemoria() as any,
+    novedadesEnMemoria((opts.novedades ?? []) as never) as any,
   );
-  return { service, created, attendance, ledgerPosting };
+  return { service, created, attendance, ledgerPosting, runs };
 }
 
 const USER = { email: 'dueno@x.co', role: 'owner', permissions: [], sedeIds: [] } as any;
@@ -124,9 +108,9 @@ describe('PayrollService.createRun · recargos de Turnos', () => {
 
     await service.createRun({ period: '2026-10' } as any, USER);
 
-    const filtro = attendance.find.mock.calls[0]![0] as any;
-    expect(filtro.workDate.$gte).toBe('2026-09-28');
-    expect(filtro.workDate.$lte).toBe('2026-10-31');
+    const [, desde, hasta] = attendance.listarTurnos.mock.calls[0]!;
+    expect(desde).toBe('2026-09-28');
+    expect(hasta).toBe('2026-10-31');
   });
 
   it('un dominical pactado en Parámetros por encima del legal se paga', async () => {
@@ -173,21 +157,20 @@ describe('PayrollService.createRun · salario integral', () => {
 describe('PayrollService.closeRun · deducciones amarradas', () => {
   function corrida(detalle: { concept: string; amount: number }[]) {
     return {
-      _id: new Types.ObjectId(),
+      id: nuevoIdDePrueba(),
       status: 'borrador',
       period: '2026-09',
       totals: { costo: 1 },
       slips: [{ employeeId: 'e1', otrasDeduccionesDetalle: detalle }],
-      save: vi.fn(async () => undefined),
     };
   }
 
   it('no cierra si las colillas descuentan consumos que no quedaron aplicados a la corrida', async () => {
     const run = corrida([{ concept: 'Consumo POS', amount: 16_900 }]);
-    const { service, ledgerPosting } = armar({ run, aplicadas: [] });
+    const { service, ledgerPosting, runs } = armar({ run, aplicadas: [] });
 
-    await expect(service.closeRun(String(run._id))).rejects.toBeInstanceOf(BadRequestException);
-    expect(run.save).not.toHaveBeenCalled();
+    await expect(service.closeRun(run.id)).rejects.toBeInstanceOf(BadRequestException);
+    expect(runs.cerrar).not.toHaveBeenCalled();
     expect(ledgerPosting.postPayrollRun).not.toHaveBeenCalled();
   });
 
@@ -195,7 +178,7 @@ describe('PayrollService.closeRun · deducciones amarradas', () => {
     const run = corrida([{ concept: 'Consumo POS', amount: 16_900 }]);
     const { service } = armar({ run, aplicadas: [{ amount: 16_900 }] });
 
-    await service.closeRun(String(run._id));
+    await service.closeRun(run.id);
 
     expect(run.status).toBe('cerrada');
   });
@@ -220,7 +203,7 @@ describe('PayrollService.closeRun · deducciones amarradas', () => {
       aplicadas: [{ amount: 16_900, source: 'sale' }],
     });
 
-    await service.closeRun(String(run._id));
+    await service.closeRun(run.id);
 
     expect(ledgerPosting.postPayrollRun).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -263,7 +246,7 @@ describe('PayrollService.closeRun · deducciones amarradas', () => {
       ],
     });
 
-    await service.closeRun(String(run._id));
+    await service.closeRun(run.id);
 
     const partes = (ledgerPosting.postPayrollRun.mock.calls[0] as any)[0].partes;
     expect(partes.fiado).toBe(16_900);
@@ -287,7 +270,7 @@ describe('PayrollService.closeRun · deducciones amarradas', () => {
       aplicadas: [{ amount: 150_000, source: 'manual' }],
     });
 
-    await service.closeRun(String(run._id));
+    await service.closeRun(run.id);
 
     const partes = (ledgerPosting.postPayrollRun.mock.calls[0] as any)[0].partes;
     expect(partes.neto).toBe(1_000_000);
@@ -311,11 +294,11 @@ describe('PayrollService.closeRun · deducciones amarradas', () => {
         },
       ],
     };
-    const { service, ledgerPosting } = armar({ run, aplicadas: [] });
+    const { service, ledgerPosting, runs } = armar({ run, aplicadas: [] });
 
-    await expect(service.closeRun(String(run._id))).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.closeRun(run.id)).rejects.toBeInstanceOf(BadRequestException);
     expect(run.status).toBe('borrador');
-    expect(run.save).not.toHaveBeenCalled();
+    expect(runs.cerrar).not.toHaveBeenCalled();
     expect(ledgerPosting.postPayrollRun).not.toHaveBeenCalled();
   });
 });
@@ -424,7 +407,7 @@ describe('PayrollService.createRun · novedades (decisión 3 del dueño)', () =>
       if (new Date(`${fecha}T12:00:00Z`).getUTCDay() === 0) continue;
       turnos.push({ employeeId: 'e1', workDate: fecha, checkIn: '08:00', checkOut: '15:00' });
     }
-    const novedades = [{ _id: 'n1', employeeId: 'e1', tipo: 'vacaciones', fechaInicio: '2026-09-01', fechaFin: '2026-09-15', diasHabiles: 13, estado: 'activa' }];
+    const novedades = [{ id: 'n1', employeeId: 'e1', tipo: 'vacaciones', fechaInicio: '2026-09-01', fechaFin: '2026-09-15', diasHabiles: 13, estado: 'activa' }];
     const { service, created } = armar({ turnos, novedades });
     await service.createRun({ period: '2026-09' } as any, USER);
     const slip = (created[0]!.slips as any[])[0];

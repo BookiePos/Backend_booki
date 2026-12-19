@@ -1,39 +1,37 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  PayrollQuincena,
-  PayrollQuincenaDocument,
-} from '../infrastructure/schemas/payroll-quincena.schema';
+  EMPLEADO_REPOSITORY,
+  type EmpleadoRepository,
+} from '../../employees/domain/repositories/empleado.repository';
 import {
-  PayrollRun,
-  PayrollRunDocument,
-} from '../infrastructure/schemas/payroll-run.schema';
+  ASISTENCIA_REPOSITORY,
+  type AsistenciaRepository,
+} from '../../attendance/domain/repositories/asistencia.repository';
 import {
-  Employee,
-  EmployeeDocument,
-} from '../../employees/infrastructure/schemas/employee.schema';
+  CORRIDA_NOMINA_REPOSITORY,
+  type CorridaNominaRepository,
+} from '../domain/repositories/corrida-nomina.repository';
 import {
-  PayrollNovedad,
-  PayrollNovedadDocument,
-} from '../infrastructure/schemas/payroll-novedad.schema';
+  NOVEDAD_NOMINA_REPOSITORY,
+  type NovedadNominaRepository,
+} from '../domain/repositories/novedad-nomina.repository';
 import {
-  AttendanceRecord,
-  AttendanceRecordDocument,
-} from '../../attendance/infrastructure/schemas/attendance-record.schema';
+  QUINCENA_NOMINA_REPOSITORY,
+  type QuincenaNominaRepository,
+} from '../domain/repositories/quincena-nomina.repository';
+import { QuincenaDuplicadaError, type QuincenaData } from '../domain/nomina';
 import { diasALiquidar } from '../domain/descanso-remunerado';
 import { classifyTurnos, lunesDe } from '../domain/turnos-classify';
-import { jornadaSemanalVigente, type NovedadHoras } from '../domain/payroll-calc';
+import { fechaCorteDePeriodo, jornadaSemanalVigente, type NovedadHoras } from '../domain/payroll-calc';
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 import { sumBy } from '../../finance/domain/money.util';
-import { esDuplicadoEn } from '../../core-ledger/domain/journal-entry.indices';
-import { INDICE_QUINCENA_VIVA } from '../domain/payroll-quincena.indices';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { allowedSedeIds, assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { motivoPagoInvalido } from '../domain/pago-nomina';
@@ -43,7 +41,7 @@ import {
   diasPrimeraQuincena,
   DIA_CORTE_QUINCENA,
 } from '../domain/quincena-calc';
-import { filtroNominables, PayrollService } from './payroll.service';
+import { PayrollService } from './payroll.service';
 import { RegistrarQuincenaDto } from './dto/quincena.dto';
 import { contar } from '../../../shared/texto/contar';
 
@@ -78,16 +76,16 @@ export interface PropuestaQuincena {
 @Injectable()
 export class QuincenaService {
   constructor(
-    @InjectModel(PayrollQuincena.name)
-    private readonly quincenas: Model<PayrollQuincenaDocument>,
-    @InjectModel(PayrollRun.name)
-    private readonly runs: Model<PayrollRunDocument>,
-    @InjectModel(Employee.name)
-    private readonly employees: Model<EmployeeDocument>,
-    @InjectModel(PayrollNovedad.name)
-    private readonly novedades: Model<PayrollNovedadDocument>,
-    @InjectModel(AttendanceRecord.name)
-    private readonly asistencia: Model<AttendanceRecordDocument>,
+    @Inject(QUINCENA_NOMINA_REPOSITORY)
+    private readonly quincenas: QuincenaNominaRepository,
+    @Inject(CORRIDA_NOMINA_REPOSITORY)
+    private readonly runs: CorridaNominaRepository,
+    @Inject(EMPLEADO_REPOSITORY)
+    private readonly employees: EmpleadoRepository,
+    @Inject(NOVEDAD_NOMINA_REPOSITORY)
+    private readonly novedades: NovedadNominaRepository,
+    @Inject(ASISTENCIA_REPOSITORY)
+    private readonly asistencia: AsistenciaRepository,
     private readonly payroll: PayrollService,
     private readonly ledgerPosting: LedgerPostingService,
   ) {}
@@ -114,29 +112,21 @@ export class QuincenaService {
   ): Promise<{ period: string; corte: string; lineas: PropuestaQuincena[]; yaPagados: string[]; cerrada: boolean }> {
     this.alcance(user, coverage, sedeId);
     const corte = `${period}-${String(DIA_CORTE_QUINCENA).padStart(2, '0')}`;
-    const filtro: Record<string, unknown> = filtroNominables(period);
-    if (coverage === 'sede') filtro.sedeId = new Types.ObjectId(sedeId);
-    const emps = await this.employees.find(filtro).sort({ lastName: 1, firstName: 1 }).exec();
-    const ids = emps.map((e) => e.id as string);
+    const emps = await this.employees.listarNominables(
+      { desde: `${period}-01`, hasta: fechaCorteDePeriodo(period) },
+      coverage === 'sede' ? sedeId : undefined,
+    );
+    const ids = emps.map((e) => e.id);
 
     const yaPagado = await this.payroll.pagadoEnQuincena(period, ids);
-    const cerradas = await this.runs
-      .find({ period, status: 'cerrada', 'slips.employeeId': { $in: ids } })
-      .select('_id')
-      .exec();
-    const novs = await this.novedades
-      .find({ employeeId: { $in: ids }, estado: 'activa', fechaInicio: { $lte: corte }, fechaFin: { $gte: `${period}-01` } })
-      .select('employeeId fechaInicio fechaFin')
-      .exec();
+    const cerrada = await this.runs.hayCerradaConEmpleados(period, ids);
+    const novs = await this.novedades.listarActivasQueTocan(ids, `${period}-01`, corte);
     const s = await this.payroll.parametrosEn(corte);
     // Los días se cuentan como en la nómina del mes: por los turnos registrados
     // (más los descansos que se ganan). Si no, la quincena pagaría días que el
     // cierre después no reconoce y el trabajador quedaría debiendo.
     const desde = `${period}-01`;
-    const turnos = await this.asistencia
-      .find({ employeeId: { $in: ids }, workDate: { $gte: lunesDe(desde), $lte: corte } })
-      .select('employeeId workDate checkIn checkOut')
-      .exec();
+    const turnos = await this.asistencia.listarTurnos(ids, lunesDe(desde), corte);
 
     const lineas: PropuestaQuincena[] = [];
     for (const e of emps) {
@@ -241,7 +231,7 @@ export class QuincenaService {
       corte,
       lineas,
       yaPagados: [...yaPagado.keys()],
-      cerrada: cerradas.length > 0,
+      cerrada,
     };
   }
 
@@ -253,7 +243,7 @@ export class QuincenaService {
   async registrar(
     dto: RegistrarQuincenaDto,
     user: JwtUser,
-  ): Promise<{ quincena: PayrollQuincenaDocument; avisos: string[] }> {
+  ): Promise<{ quincena: QuincenaData; avisos: string[] }> {
     this.alcance(user, dto.coverage, dto.sedeId);
     const motivo = motivoPagoInvalido(dto.period, dto.medioPago, dto.fechaPago, fechaColombia(new Date()));
     if (motivo) throw new BadRequestException(motivo);
@@ -270,10 +260,7 @@ export class QuincenaService {
     // quincena debita la 2505 en la sede (o sin sede) y el cierre la vuelve a
     // acreditar en la suya. Si no coinciden, la 2505 queda con saldo por sede.
     const ids = dto.lineas.map((l) => l.employeeId);
-    const nominas = await this.runs
-      .find({ period: dto.period, 'slips.employeeId': { $in: ids } })
-      .select('coverage sedeId')
-      .exec();
+    const nominas = await this.runs.listarDelPeriodoConEmpleados(dto.period, ids);
     const distinta = nominas.find(
       (r) => r.coverage !== dto.coverage || (dto.coverage === 'sede' && String(r.sedeId) !== dto.sedeId),
     );
@@ -309,7 +296,7 @@ export class QuincenaService {
       return {
         employeeId: l.employeeId,
         employeeName: l.employeeName,
-        ...(l.sedeId ? { sedeId: new Types.ObjectId(l.sedeId) } : {}),
+        ...(l.sedeId ? { sedeId: l.sedeId } : {}),
         dias: l.dias,
         sueldo: l.sueldo,
         auxilioTransporte: l.auxilioTransporte,
@@ -322,12 +309,12 @@ export class QuincenaService {
       };
     });
     const total = sumBy(lineas, (l) => l.neto);
-    let quincena: PayrollQuincenaDocument;
+    let quincena: QuincenaData;
     try {
-      quincena = await this.quincenas.create({
+      quincena = await this.quincenas.crear({
         period: dto.period,
         coverage: dto.coverage,
-        sedeId: dto.coverage === 'sede' ? new Types.ObjectId(dto.sedeId) : null,
+        sedeId: dto.coverage === 'sede' && dto.sedeId ? dto.sedeId : null,
         estado: 'pagada',
         pago: { medio: dto.medioPago, fecha: dto.fechaPago },
         lineas,
@@ -336,25 +323,23 @@ export class QuincenaService {
       });
     } catch (err) {
       // Dos pagos a la vez (doble clic): el índice deja pasar solo uno.
-      if (esDuplicadoEn(err, INDICE_QUINCENA_VIVA)) {
+      if (err instanceof QuincenaDuplicadaError) {
         throw new BadRequestException('A uno de los trabajadores ya se le pagó la primera quincena de este mes.');
       }
       throw err;
     }
     // Si el mes se cerró mientras se registraba, el cierre no descontó esta
     // quincena: se deshace antes de asentar nada y el trabajador no cobra doble.
-    const cerroEntreTanto = await this.runs
-      .exists({ period: dto.period, status: 'cerrada', 'slips.employeeId': { $in: ids } })
-      .exec();
+    const cerroEntreTanto = await this.runs.hayCerradaConEmpleados(dto.period, ids);
     if (cerroEntreTanto) {
-      await this.quincenas.deleteOne({ _id: quincena._id }).exec();
+      await this.quincenas.eliminar(quincena.id);
       throw new BadRequestException(
         `La nómina de ${dto.period} se cerró mientras registrabas la quincena: lo que se pague va en la nómina del mes siguiente.`,
       );
     }
     await this.ledgerPosting.postPagoSalarios({
       sourceType: 'pago_quincena',
-      sourceId: quincena._id.toString(),
+      sourceId: quincena.id,
       date: dto.fechaPago,
       sedeId: dto.coverage === 'sede' ? dto.sedeId : undefined,
       monto: total,
@@ -366,14 +351,8 @@ export class QuincenaService {
     return { quincena, avisos };
   }
 
-  async listar(period: string | undefined, user: JwtUser): Promise<PayrollQuincenaDocument[]> {
-    const filtro: Record<string, unknown> = period ? { period } : {};
-    const sedes = allowedSedeIds(user);
-    if (sedes !== null) {
-      filtro.coverage = 'sede';
-      filtro.sedeId = { $in: sedes.map((id) => new Types.ObjectId(id)) };
-    }
-    return this.quincenas.find(filtro).sort({ createdAt: -1 }).limit(50).exec();
+  async listar(period: string | undefined, user: JwtUser): Promise<QuincenaData[]> {
+    return this.quincenas.listar({ period, sedeIds: allowedSedeIds(user) });
   }
 
   /**
@@ -381,44 +360,36 @@ export class QuincenaService {
    * nóminas en borrador del mes vuelven a no descontarlo. No se puede si la
    * nómina del mes ya se cerró: el cierre ya lo descontó.
    */
-  async anular(id: string, motivo: string | undefined, user: JwtUser): Promise<{ quincena: PayrollQuincenaDocument; avisos: string[] }> {
-    if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Pago de quincena no encontrado.');
-    const q = await this.quincenas.findById(id).exec();
+  async anular(id: string, motivo: string | undefined, user: JwtUser): Promise<{ quincena: QuincenaData; avisos: string[] }> {
+    const q = await this.quincenas.buscarPorId(id);
     if (!q) throw new NotFoundException('Pago de quincena no encontrado.');
     this.alcance(user, q.coverage, q.sedeId ? String(q.sedeId) : undefined);
     if (q.estado === 'anulada') throw new BadRequestException('Este pago ya está anulado.');
-    const cerrada = await this.runs
-      .exists({ period: q.period, status: 'cerrada', 'slips.employeeId': { $in: q.lineas.map((l) => l.employeeId) } })
-      .exec();
+    const cerrada = await this.runs.hayCerradaConEmpleados(q.period, q.lineas.map((l) => l.employeeId));
     if (cerrada) {
       throw new BadRequestException(
         `La nómina de ${q.period} ya se cerró y descontó esta quincena. Corrígelo con tu contador en la nómina siguiente.`,
       );
     }
-    q.estado = 'anulada';
-    q.anuladaPor = user.email;
-    q.anuladaEn = new Date();
-    q.motivoAnulacion = motivo?.trim() || undefined;
-    await q.save();
+    const anulada = await this.quincenas.anular(id, {
+      anuladaPor: user.email,
+      anuladaEn: new Date(),
+      motivoAnulacion: motivo?.trim() || undefined,
+    });
+    if (!anulada) throw new NotFoundException('Pago de quincena no encontrado.');
     // Escribe primero y comprueba después (igual que `closeRun`): si el mes se
     // cerró mientras se anulaba, el cierre ya descontó esta quincena y
     // reversarla le quitaría esa plata al trabajador.
-    const cerroEntreTanto = await this.runs
-      .exists({ period: q.period, status: 'cerrada', 'slips.employeeId': { $in: q.lineas.map((l) => l.employeeId) } })
-      .exec();
+    const cerroEntreTanto = await this.runs.hayCerradaConEmpleados(q.period, q.lineas.map((l) => l.employeeId));
     if (cerroEntreTanto) {
-      q.estado = 'pagada';
-      q.anuladaPor = undefined;
-      q.anuladaEn = undefined;
-      q.motivoAnulacion = undefined;
-      await q.save();
+      await this.quincenas.restaurar(id);
       throw new BadRequestException(
         `La nómina de ${q.period} se cerró mientras anulabas la quincena y ya la descontó. Corrígelo con tu contador en la nómina siguiente.`,
       );
     }
-    await this.ledgerPosting.reversePagoSalarios('pago_quincena', q._id.toString(), user.email);
+    await this.ledgerPosting.reversePagoSalarios('pago_quincena', q.id, user.email);
     const avisos = await this.payroll.recalcularBorradoresDelPeriodo(q.period, user);
-    return { quincena: q, avisos };
+    return { quincena: anulada, avisos };
   }
 }
 

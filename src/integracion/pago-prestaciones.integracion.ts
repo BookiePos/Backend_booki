@@ -10,6 +10,9 @@ import {
   PayrollPagoPrestacionSchema,
 } from '../modules/payroll/infrastructure/schemas/payroll-pago-prestacion.schema';
 import { PagosPrestacionesService } from '../modules/payroll/application/pagos-prestaciones.service';
+import { PagoPrestacionMongoRepository } from '../modules/payroll/infrastructure/mongo/pago-prestacion.mongo-repository';
+import { liquidacionesEnMemoria } from '../modules/payroll/testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../modules/employees/testing/repositorios-en-memoria.test';
 import { levantarMongod } from './mongo-real';
 
 /**
@@ -22,7 +25,7 @@ describe('nómina · un pago de prestaciones vivo por trabajador, prestación y 
   const EMPRESA = 'eeeeeeeeeeeeeeeeeeeeeeee';
   const OTRA = 'ffffffffffffffffffffffff';
   const EMP = new Types.ObjectId().toString();
-  const SEDE = new Types.ObjectId();
+  const SEDE = new Types.ObjectId().toString();
   let mongod: MongoMemoryServer;
   let root: Connection;
   let registry: TenantModelRegistry;
@@ -54,11 +57,12 @@ describe('nómina · un pago de prestaciones vivo por trabajador, prestación y 
     mongod = await levantarMongod();
     root = await mongoose.createConnection(mongod.getUri()).asPromise();
     registry = new TenantModelRegistry(root);
-    const empleado = { firstName: 'Ana', lastName: 'Ruiz', sedeId: SEDE, contractType: 'indefinido', salaryType: 'ordinario' };
+    const empleado = { id: EMP, firstName: 'Ana', lastName: 'Ruiz', sedeId: SEDE, contractType: 'indefinido', salaryType: 'ordinario' };
+    // Los pagos van contra el Mongo real (con su índice único); empleados y liquidaciones, en memoria.
     service = new PagosPrestacionesService(
-      createModelProxy(() => modelo()) as never,
-      { findById: () => ({ select: () => ({ exec: async () => empleado }) }) } as never,
-      { findOne: () => ({ select: () => ({ lean: () => ({ exec: async () => null }) }) }) } as never,
+      new PagoPrestacionMongoRepository(createModelProxy(() => modelo()) as never) as never,
+      empleadosEnMemoria([empleado as never]) as never,
+      liquidacionesEnMemoria() as never,
       { findOne: () => ({ select: () => ({ lean: () => ({ exec: async () => null }) }) }) } as never,
       {
         postPagoPrestacion: async (i: { pagoId: string }) => {

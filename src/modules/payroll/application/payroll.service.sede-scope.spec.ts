@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -15,6 +14,13 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PayrollService } from './payroll.service';
+import {
+  corridasEnMemoria,
+  deduccionesEnMemoria,
+  nuevoIdDePrueba,
+  parametrosEnMemoria,
+} from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -24,47 +30,26 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * empleados y con los consumos de ellos.
  */
 describe('PayrollService · alcance por sede', () => {
-  const sedeA = new Types.ObjectId();
-  const sedeB = new Types.ObjectId();
+  const sedeA = nuevoIdDePrueba();
+  const sedeB = nuevoIdDePrueba();
   const adminA = {
     userId: 'u1',
     email: 'admin@a.co',
     role: 'admin',
     permissions: ['payroll.view', 'payroll.manage'],
-    sedeIds: [sedeA.toString()],
+    sedeIds: [sedeA],
   } as unknown as JwtUser;
-
-  const q = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
 
   function makeService(opts: {
     run?: Record<string, unknown>;
     empleado?: Record<string, unknown>;
     deduccion?: Record<string, unknown>;
   } = {}) {
-    const runs = {
-      find: vi.fn().mockReturnValue({
-        select: () => ({ sort: () => ({ limit: () => q([]) }) }),
-      }),
-      findById: vi.fn().mockReturnValue(q(opts.run ?? null)),
-      findOne: vi.fn(),
-    };
-    const employees = {
-      findById: vi.fn().mockReturnValue({
-        ...q(opts.empleado ?? null),
-        select: () => q(opts.empleado ?? null),
-      }),
-      find: vi.fn(),
-    };
-    const deductions = {
-      find: vi.fn().mockReturnValue({ sort: () => q([]) }),
-      findById: vi.fn().mockReturnValue(q(opts.deduccion ?? null)),
-      create: vi.fn(),
-    };
-    const settings = {
-      findOne: vi.fn().mockReturnValue(q({ toObject: () => ({ exoneracionConfirmada: true }) })),
-    };
+    const runs = corridasEnMemoria(opts.run ? [opts.run as never] : []);
+    const employees = empleadosEnMemoria(opts.empleado ? [opts.empleado as never] : []);
+    const deductions = deduccionesEnMemoria(opts.deduccion ? [opts.deduccion as never] : []);
     const service = new PayrollService(
-      settings as never,
+      parametrosEnMemoria() as never,
       runs as never,
       employees as never,
       {} as never,
@@ -73,8 +58,9 @@ describe('PayrollService · alcance por sede', () => {
       {} as never,
       {} as never,
       {} as never,
-      {} as never, {} as any,
-    { find: () => ({ exec: async () => [] }) } as any,
+      {} as never,
+      {} as never,
+      {} as never,
     );
     return { service, runs, deductions, employees };
   }
@@ -82,12 +68,7 @@ describe('PayrollService · alcance por sede', () => {
   it('lista solo las corridas de sus sedes', async () => {
     const { service, runs } = makeService();
     await service.listRuns(adminA);
-    const filtro = runs.find.mock.calls[0]![0] as {
-      coverage: string;
-      sedeId: { $in: Types.ObjectId[] };
-    };
-    expect(filtro.coverage).toBe('sede');
-    expect(filtro.sedeId.$in.map(String)).toEqual([sedeA.toString()]);
+    expect(runs.listarResumen).toHaveBeenCalledWith([sedeA]);
   });
 
   it('una corrida de otra sede o de toda la empresa da 404', async () => {
@@ -96,7 +77,7 @@ describe('PayrollService · alcance por sede', () => {
       { coverage: 'all', status: 'borrador', slips: [] },
     ]) {
       const { service } = makeService({ run });
-      const id = new Types.ObjectId().toString();
+      const id = (run as { id?: string }).id ?? '';
       await expect(service.getRun(id, adminA)).rejects.toBeInstanceOf(NotFoundException);
       await expect(service.closeRun(id, adminA)).rejects.toBeInstanceOf(NotFoundException);
       await expect(service.removeRun(id, adminA)).rejects.toBeInstanceOf(NotFoundException);
@@ -116,13 +97,13 @@ describe('PayrollService · alcance por sede', () => {
         adminA,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(runs.findOne).not.toHaveBeenCalled();
+    expect(runs.buscarPorPeriodoCobertura).not.toHaveBeenCalled();
   });
 
   it('no simula, liquida ni descuenta a un empleado de otra sede', async () => {
-    const empleado = { id: 'e1', sedeId: sedeB, salary: 2_000_000, firstName: 'A', lastName: 'B' };
+    const empleado = { id: nuevoIdDePrueba(), sedeId: sedeB, salary: 2_000_000, firstName: 'A', lastName: 'B' };
     const { service, deductions } = makeService({ empleado });
-    const employeeId = new Types.ObjectId().toString();
+    const employeeId = empleado.id;
     await expect(service.preview({ employeeId } as never, adminA)).rejects.toBeInstanceOf(
       NotFoundException,
     );
@@ -138,41 +119,43 @@ describe('PayrollService · alcance por sede', () => {
     await expect(
       service.createDeduction({ employeeId, concept: 'x', amount: 1000 } as never, adminA),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(deductions.create).not.toHaveBeenCalled();
+    expect(deductions.crear).not.toHaveBeenCalled();
   });
 
   it('el consumo POS (sinAlcanceDeSede) acepta un empleado de otra sede o sin sede', async () => {
     for (const sedeId of [sedeB, undefined]) {
+      const employeeId = nuevoIdDePrueba();
       const { service, deductions } = makeService({
-        empleado: { id: 'e1', firstName: 'A', lastName: 'B', docNumber: '1', sedeId },
+        empleado: { id: employeeId, firstName: 'A', lastName: 'B', docNumber: '1', sedeId },
       });
       await service.createDeduction(
-        { employeeId: 'e1', concept: 'x', amount: 1000, source: 'sale' } as never,
+        { employeeId, concept: 'x', amount: 1000, source: 'sale' } as never,
         adminA,
         { sinAlcanceDeSede: true },
       );
-      expect(deductions.create).toHaveBeenCalledTimes(1);
+      expect(deductions.crear).toHaveBeenCalledTimes(1);
     }
   });
 
   it('assertEmpleadoParaConsumo: rechaza al inexistente y al inactivo', async () => {
     const inexistente = makeService().service;
-    await expect(inexistente.assertEmpleadoParaConsumo('x')).rejects.toThrow();
-    const inactivo = makeService({ empleado: { status: 'retirado' } }).service;
-    await expect(inactivo.assertEmpleadoParaConsumo('x')).rejects.toThrow();
-    const activo = makeService({ empleado: { status: 'activo' } }).service;
-    await expect(activo.assertEmpleadoParaConsumo('x')).resolves.toBeUndefined();
+    await expect(inexistente.assertEmpleadoParaConsumo(nuevoIdDePrueba())).rejects.toThrow();
+    const retirado = nuevoIdDePrueba();
+    const inactivo = makeService({ empleado: { id: retirado, status: 'retirado' } }).service;
+    await expect(inactivo.assertEmpleadoParaConsumo(retirado)).rejects.toThrow();
+    const vigente = nuevoIdDePrueba();
+    const activo = makeService({ empleado: { id: vigente, status: 'activo' } }).service;
+    await expect(activo.assertEmpleadoParaConsumo(vigente)).resolves.toBeUndefined();
   });
 
   it('los consumos: lista los de sus sedes y no aprueba los de otra', async () => {
+    const id = nuevoIdDePrueba();
     const { service, deductions } = makeService({
-      deduccion: { status: 'pending', sedeId: sedeB, save: vi.fn() },
+      deduccion: { id, status: 'pending', sedeId: sedeB },
     });
     await service.listDeductions({}, adminA);
-    const filtro = deductions.find.mock.calls[0]![0] as { sedeId: { $in: Types.ObjectId[] } };
-    expect(filtro.sedeId.$in.map(String)).toEqual([sedeA.toString()]);
+    expect(deductions.listar).toHaveBeenCalledWith(expect.objectContaining({ sedeIds: [sedeA] }));
 
-    const id = new Types.ObjectId().toString();
     await expect(service.approveDeduction(id, adminA)).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.rejectDeduction(id, adminA)).rejects.toBeInstanceOf(NotFoundException);
   });

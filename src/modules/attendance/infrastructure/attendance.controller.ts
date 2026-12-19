@@ -14,7 +14,7 @@ import {
   CreateEditRequestDto,
   ResolveEditRequestDto,
 } from '../application/dto/edit-request.dto';
-import { EditRequestStatus } from '../infrastructure/schemas/attendance-edit-request.schema';
+import type { EditRequestStatus } from '../domain/attendance.constants';
 import { RequirePermissions } from '../../core-auth/infrastructure/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core-auth/infrastructure/decorators/current-user.decorator';
 import { PERMISSIONS } from '../../core-auth/domain/permissions';
