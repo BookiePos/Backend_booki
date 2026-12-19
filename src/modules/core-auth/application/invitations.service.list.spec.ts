@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mismo mock que `invitations.service.tenant.spec.ts`: SWC emite `Object` como
 // metadata para los @Prop() con uniones de literales y @nestjs/mongoose revienta
@@ -27,7 +27,15 @@ describe('InvitationsService · listado', () => {
   const ahora = new Date('2026-12-13T10:00:00Z');
   let service: InvitationsService;
 
+  // El servicio decide «vencida» contra el reloj real: sin fijarlo, la prueba
+  // empezó a fallar en cuanto pasó el día de vigencia de la invitación.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ahora);
     const invitationRepo = {
       listRecent: vi.fn().mockResolvedValue([
         {
