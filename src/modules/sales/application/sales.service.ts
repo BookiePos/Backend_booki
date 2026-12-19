@@ -57,7 +57,7 @@ import {
   resolveDelivery,
 } from '../../delivery/domain/delivery.constants';
 import { CustomersService } from '../../customers/application/customers.service';
-import type { CustomerDocument } from '../../customers/infrastructure/schemas/customer.schema';
+import type { ClienteData } from '../../customers/domain/customer';
 import { PayrollService } from '../../payroll/application/payroll.service';
 import { ParamsService } from '../../core-params/application/params.service';
 import { PEDIDO_DUPLICADO_CODE, fechaContablePedido } from '../domain/platform-orders';
@@ -461,7 +461,7 @@ export class SalesService {
     const idCliente = dto.customerId ?? credito?.customerId;
     // Ficha del cliente registrado: de ahí salen los datos fiscales del
     // adquiriente que se congelan en la venta para la factura electrónica.
-    let clienteFiscal: CustomerDocument | undefined;
+    let clienteFiscal: ClienteData | undefined;
     if (priceListId) {
       if (!user.permissions.includes(PERMISSIONS.POS_DISCOUNT_AUTHORIZE)) {
         throw new ForbiddenException(
@@ -1077,7 +1077,7 @@ export class SalesService {
     dto: CreateSaleDto;
     user: JwtUser;
     /** Ficha del cliente registrado, si la venta es a uno. */
-    clienteFiscal?: CustomerDocument;
+    clienteFiscal?: ClienteData;
     orderId?: string;
     openCaja: SesionCaja;
     components: {
@@ -1544,7 +1544,7 @@ export class SalesService {
    */
   private cleanCustomer(
     customer?: CreateSaleDto['customer'],
-    ficha?: CustomerDocument,
+    ficha?: ClienteData,
   ) {
     const entries: Array<readonly [string, unknown]> = (
       ['name', 'idNumber', 'phone', 'email', 'docType', 'nitDv'] as const

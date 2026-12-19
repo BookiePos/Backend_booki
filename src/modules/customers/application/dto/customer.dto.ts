@@ -15,7 +15,7 @@ import {
 import {
   CUSTOMER_DOC_TYPES,
   CustomerDocType,
-} from '../../infrastructure/schemas/customer.schema';
+} from '../../domain/customer.constants';
 
 import {
   DIAN_DOC_TYPE_CODES,
