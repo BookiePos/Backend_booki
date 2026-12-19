@@ -18,6 +18,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { SuppliersService } from './suppliers.service';
+import { ProveedorDuplicadoError } from '../domain/supplier';
 
 /**
  * Reconocimiento del proveedor por su documento.
@@ -31,20 +32,21 @@ import { SuppliersService } from './suppliers.service';
  * de compras se parte en varias fichas y los precios que se comparan dejan de
  * ser del mismo tercero.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado.
+ * El servicio se instancia DIRECTAMENTE con un repositorio simulado.
  */
 describe('SuppliersService.findByDocNumber', () => {
-  let supplierModel: any;
+  let repo: any;
   let service: SuppliersService;
 
   /** Proveedores en la base, con el documento tal cual se guardó. */
   function build(guardados: { docNumber: string }[], doc: any = null) {
-    supplierModel = {
-      find: vi.fn(() => ({ exec: () => Promise.resolve(guardados) })),
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(doc) })),
-      create: vi.fn((d: unknown) => Promise.resolve(d)),
+    repo = {
+      listarPorTipoDocumento: vi.fn(async () => guardados),
+      buscarPorId: vi.fn(async () => doc),
+      crear: vi.fn(async (d: unknown) => d),
+      actualizar: vi.fn(async (_id: string, cambios: any) => ({ ...doc, ...cambios })),
     };
-    service = new SuppliersService(supplierModel as never);
+    service = new SuppliersService(repo as never);
   }
 
   beforeEach(() => {
@@ -89,7 +91,7 @@ describe('SuppliersService.findByDocNumber', () => {
     const s = await service.findByDocNumber('NIT' as never, '   ');
 
     expect(s).toBeNull();
-    expect(supplierModel.find).not.toHaveBeenCalled();
+    expect(repo.listarPorTipoDocumento).not.toHaveBeenCalled();
   });
 
   it('un documento sin dígitos tampoco', async () => {
@@ -105,7 +107,7 @@ describe('SuppliersService.findByDocNumber', () => {
 
     await service.findByDocNumber('CC' as never, '900123456');
 
-    expect(supplierModel.find).toHaveBeenCalledWith({ docType: 'CC' });
+    expect(repo.listarPorTipoDocumento).toHaveBeenCalledWith('CC');
   });
 
   it('sin proveedores cargados devuelve nulo, no revienta', async () => {
@@ -119,7 +121,7 @@ describe('SuppliersService.findByDocNumber', () => {
   describe('alta y estado', () => {
     it('un documento repetido da un error claro', async () => {
       build([]);
-      supplierModel.create.mockRejectedValue({ code: 11000 });
+      repo.crear.mockRejectedValue(new ProveedorDuplicadoError());
 
       await expect(
         service.create({ name: 'Distribuidora', docNumber: '900123456' } as never),
@@ -129,16 +131,13 @@ describe('SuppliersService.findByDocNumber', () => {
     it('desactivar conserva la ficha en vez de borrarla', async () => {
       // El histórico de compras apunta al proveedor: borrarlo dejaría huérfanas
       // las facturas ya cargadas.
-      const proveedor = {
-        active: true,
-        save: vi.fn().mockResolvedValue(undefined),
-      };
+      const proveedor = { id: 'p1', active: true };
       build([], proveedor);
 
-      await service.setStatus(new Types.ObjectId().toString(), false);
+      const r = await service.setStatus(new Types.ObjectId().toString(), false);
 
-      expect(proveedor.active).toBe(false);
-      expect(proveedor.save).toHaveBeenCalledOnce();
+      expect(repo.actualizar).toHaveBeenCalledWith(expect.any(String), { active: false });
+      expect(r.active).toBe(false);
     });
 
     it('un proveedor inexistente falla claro', async () => {

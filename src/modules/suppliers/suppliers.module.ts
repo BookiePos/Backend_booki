@@ -7,6 +7,9 @@ import {
 import { SuppliersService } from './application/suppliers.service';
 import { SuppliersController } from './infrastructure/suppliers.controller';
 
+import { PROVEEDOR_REPOSITORY } from './domain/repositories/proveedor.repository';
+import { ProveedorMongoRepository } from './infrastructure/mongo/proveedor.mongo-repository';
+
 @Module({
   imports: [
     TenantMongooseModule.forFeature([
@@ -14,7 +17,10 @@ import { SuppliersController } from './infrastructure/suppliers.controller';
     ]),
   ],
   controllers: [SuppliersController],
-  providers: [SuppliersService],
+  providers: [
+    SuppliersService,
+    { provide: PROVEEDOR_REPOSITORY, useClass: ProveedorMongoRepository },
+  ],
   exports: [SuppliersService],
 })
 export class SuppliersModule {}

@@ -2,15 +2,16 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Types } from 'mongoose';
+import { ClienteDuplicadoError, type CambiosCliente, type ClienteData } from '../domain/customer';
 import {
-  Customer,
-  CustomerDocument,
-} from '../infrastructure/schemas/customer.schema';
+  CLIENTE_REPOSITORY,
+  type ClienteRepository,
+} from '../domain/repositories/cliente.repository';
 import { CreateCustomerDto, UpdateCustomerDto } from './dto/customer.dto';
 import { PERMISSIONS } from '../../core-auth/domain/permissions';
 import { errorDvCliente } from '../domain/datos-fiscales';
@@ -23,11 +24,11 @@ import { errorDvCliente } from '../domain/datos-fiscales';
  * Quitarla (volver a precio de mostrador) no lo pide.
  */
 function assertPuedeAsignarLista(
-  nueva: Types.ObjectId | undefined,
-  actual: Types.ObjectId | undefined,
+  nueva: string | undefined,
+  actual: string | undefined,
   permisos: string[],
 ): void {
-  if (!nueva || (actual && nueva.equals(actual))) return;
+  if (!nueva || (actual && nueva === actual)) return;
   if (!permisos.includes(PERMISSIONS.POS_DISCOUNT_AUTHORIZE)) {
     throw new ForbiddenException(
       'Asignar una lista de precios requiere permiso para autorizar descuentos',
@@ -42,12 +43,12 @@ function assertPuedeAsignarLista(
  * otra cosa tiene que ser un id de verdad: dejar pasar basura reventaría más
  * tarde como un 500 de Mongoose, lejos del formulario que la mandó.
  */
-function parsePriceListId(raw?: string): Types.ObjectId | undefined {
+function parsePriceListId(raw?: string): string | undefined {
   if (!raw) return undefined;
   if (!Types.ObjectId.isValid(raw)) {
     throw new BadRequestException('Lista de precios inválida');
   }
-  return new Types.ObjectId(raw);
+  return String(new Types.ObjectId(raw));
 }
 
 /** Rechaza un NIT cuyo DV no cuadra, diciendo qué campo corregir. */
@@ -61,41 +62,25 @@ function assertDvValido(c: {
   if (error) throw new BadRequestException(error);
 }
 
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === 11000
-  );
-}
-
 @Injectable()
 export class CustomersService {
   constructor(
-    @InjectModel(Customer.name)
-    private readonly customers: Model<CustomerDocument>,
+    @Inject(CLIENTE_REPOSITORY)
+    private readonly clientes: ClienteRepository,
   ) {}
 
   async list(query: {
     search?: string;
     includeInactive?: boolean;
-  }): Promise<CustomerDocument[]> {
-    const filter: Record<string, unknown> = {};
-    if (!query.includeInactive) filter.active = true;
-    if (query.search) {
-      // Escapa los metacaracteres del input del usuario antes de construir la
-      // regex: evita ReDoS (un patrón malicioso bloquearía el event loop).
-      const escaped = query.search
-        .trim()
-        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const rx = new RegExp(escaped, 'i');
-      filter.$or = [{ name: rx }, { docNumber: rx }, { phone: rx }];
-    }
-    return this.customers.find(filter).sort({ name: 1 }).limit(200).exec();
+  }): Promise<ClienteData[]> {
+    return this.clientes.listar(
+      { busqueda: query.search, incluirInactivos: Boolean(query.includeInactive) },
+      200,
+    );
   }
 
-  async getOrFail(id: string): Promise<CustomerDocument> {
-    const c = await this.customers.findById(id).exec();
+  async getOrFail(id: string): Promise<ClienteData> {
+    const c = await this.clientes.buscarPorId(id);
     if (!c) throw new NotFoundException('Cliente no encontrado');
     return c;
   }
@@ -104,7 +89,7 @@ export class CustomersService {
     dto: CreateCustomerDto,
     userEmail?: string,
     permisos: string[] = [],
-  ): Promise<CustomerDocument> {
+  ): Promise<ClienteData> {
     const priceListId = parsePriceListId(dto.priceListId);
     assertPuedeAsignarLista(priceListId, undefined, permisos);
     assertDvValido({
@@ -114,7 +99,7 @@ export class CustomersService {
       nitDv: dto.nitDv,
     });
     try {
-      return await this.customers.create({
+      return await this.clientes.crear({
         name: dto.name.trim(),
         docType: dto.docType ?? 'CC',
         docNumber: dto.docNumber.trim(),
@@ -136,7 +121,7 @@ export class CustomersService {
         createdByEmail: userEmail,
       });
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
+      if (err instanceof ClienteDuplicadoError) {
         throw new ConflictException(
           `Ya existe un cliente con el documento ${dto.docType ?? 'CC'} ${dto.docNumber}`,
         );
@@ -149,39 +134,46 @@ export class CustomersService {
     id: string,
     dto: UpdateCustomerDto,
     permisos: string[] = [],
-  ): Promise<CustomerDocument> {
+  ): Promise<ClienteData> {
     const c = await this.getOrFail(id);
-    if (dto.name !== undefined) c.name = dto.name.trim();
-    if (dto.phone !== undefined) c.phone = dto.phone.trim() || undefined;
-    if (dto.email !== undefined) c.email = dto.email.trim() || undefined;
-    if (dto.address !== undefined) c.address = dto.address.trim() || undefined;
-    if (dto.city !== undefined) c.city = dto.city.trim() || undefined;
-    if (dto.creditLimit !== undefined) c.creditLimit = dto.creditLimit;
+    // Texto vacío = quitar el campo (`null`); `undefined` = no tocarlo.
+    const texto = (v: string | undefined): string | null | undefined =>
+      v === undefined ? undefined : v.trim() || null;
+    const cambios: CambiosCliente = {
+      name: dto.name?.trim(),
+      phone: texto(dto.phone),
+      email: texto(dto.email),
+      address: texto(dto.address),
+      city: texto(dto.city),
+      creditLimit: dto.creditLimit,
+      dianDocType: dto.dianDocType === undefined ? undefined : dto.dianDocType || null,
+      nitDv: texto(dto.nitDv),
+      tipoPersona: dto.tipoPersona === undefined ? undefined : dto.tipoPersona || null,
+      responsabilidadesFiscales: dto.responsabilidadesFiscales,
+      regimen: dto.regimen === undefined ? undefined : dto.regimen || null,
+      municipioDane: texto(dto.municipioDane),
+      emailFacturacion: texto(dto.emailFacturacion),
+      notes: texto(dto.notes),
+      active: dto.active,
+    };
     // Cadena vacía = quitarle la lista y volver a cobrarle de mostrador.
     if (dto.priceListId !== undefined) {
       const nueva = parsePriceListId(dto.priceListId);
-      assertPuedeAsignarLista(nueva, c.priceListId ?? undefined, permisos);
-      c.priceListId = nueva;
-    }
-    if (dto.dianDocType !== undefined) c.dianDocType = dto.dianDocType || undefined;
-    if (dto.nitDv !== undefined) c.nitDv = dto.nitDv.trim() || undefined;
-    if (dto.tipoPersona !== undefined) c.tipoPersona = dto.tipoPersona || undefined;
-    if (dto.responsabilidadesFiscales !== undefined) {
-      c.responsabilidadesFiscales = dto.responsabilidadesFiscales;
-    }
-    if (dto.regimen !== undefined) c.regimen = dto.regimen || undefined;
-    if (dto.municipioDane !== undefined) {
-      c.municipioDane = dto.municipioDane.trim() || undefined;
-    }
-    if (dto.emailFacturacion !== undefined) {
-      c.emailFacturacion = dto.emailFacturacion.trim() || undefined;
+      assertPuedeAsignarLista(nueva, c.priceListId, permisos);
+      cambios.priceListId = nueva ?? null;
     }
     // Solo si se tocó el tipo o el DV: un cliente viejo con el DV mal escrito no
     // debe quedar bloqueado para cambiar su teléfono.
-    if (dto.dianDocType !== undefined || dto.nitDv !== undefined) assertDvValido(c);
-    if (dto.notes !== undefined) c.notes = dto.notes.trim() || undefined;
-    if (dto.active !== undefined) c.active = dto.active;
-    await c.save();
-    return c;
+    if (dto.dianDocType !== undefined || dto.nitDv !== undefined) {
+      assertDvValido({
+        dianDocType: cambios.dianDocType === undefined ? c.dianDocType : (cambios.dianDocType ?? undefined),
+        docType: c.docType,
+        docNumber: c.docNumber,
+        nitDv: cambios.nitDv === undefined ? c.nitDv : (cambios.nitDv ?? undefined),
+      });
+    }
+    const actualizado = await this.clientes.actualizar(id, cambios);
+    if (!actualizado) throw new NotFoundException('Cliente no encontrado');
+    return actualizado;
   }
 }

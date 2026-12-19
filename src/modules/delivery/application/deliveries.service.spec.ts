@@ -56,9 +56,9 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
     fee?: number;
   }) {
     return {
-      _id: new Types.ObjectId(),
+      id: new Types.ObjectId().toString(),
       saleNumber: opts.saleNumber,
-      sedeId,
+      sedeId: sedeId.toString(),
       status: 'completed',
       orderType: 'domicilio',
       total: opts.total ?? 30_000,
@@ -73,8 +73,6 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
         courier: opts.courier,
         status: opts.status ?? 'pendiente',
       } as Partial<SaleDelivery>,
-      markModified: vi.fn(),
-      save: vi.fn().mockResolvedValue(undefined),
     };
   }
 
@@ -85,23 +83,25 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
   function build(docs: any[]) {
     ventas = docs;
     filtroUsado = undefined;
-    const saleModel = {
-      find: vi.fn((filtro: any) => {
+    const repo = {
+      listarDelRango: vi.fn(async (filtro: any) => {
         filtroUsado = filtro;
-        return {
-          sort: () => ({
-            limit: () => ({ exec: () => Promise.resolve(ventas) }),
-          }),
-        };
+        return ventas;
       }),
-      findById: vi.fn((id: string) => ({
-        exec: () =>
-          Promise.resolve(
-            ventas.find((v) => v._id.toString() === id.toString()) ?? null,
-          ),
-      })),
+      buscarVenta: vi.fn(async (id: string) => ventas.find((v) => v.id === id) ?? null),
+      // Como el repositorio real: solo toca el bloque `delivery`; null quita el campo.
+      actualizarEntrega: vi.fn(async (id: string, cambios: any) => {
+        const v = ventas.find((x) => x.id === id);
+        if (!v) return null;
+        for (const [k, val] of Object.entries(cambios)) {
+          if (val === undefined) continue;
+          if (val === null) delete v.delivery[k];
+          else v.delivery[k] = val;
+        }
+        return v;
+      }),
     };
-    service = new DeliveriesService(saleModel as never);
+    service = new DeliveriesService(repo as never);
   }
 
   beforeEach(() => {
@@ -112,8 +112,8 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
     build([venta({ saleNumber: 'FV-1' })]);
     const filas = await service.list({ sedeId: sedeId.toString() }, user);
 
-    expect(filtroUsado.orderType).toBe('domicilio');
-    expect(filtroUsado.status).toEqual({ $ne: 'void' });
+    expect(filtroUsado.sedeId).toBe(sedeId.toString());
+    expect(filtroUsado.desde).toBeInstanceOf(Date);
     expect(filas).toHaveLength(1);
     // Lo que el cliente pagó: la venta más el domicilio.
     expect(filas[0]!.grandTotal).toBe(35_000);
@@ -124,7 +124,7 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
     build([v]);
 
     await service.updateStatus(
-      v._id.toString(),
+      v.id,
       { status: 'en_camino', courier: 'Andrés' } as never,
       user,
     );
@@ -141,7 +141,7 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
     build([v]);
 
     await service.updateStatus(
-      v._id.toString(),
+      v.id,
       { status: 'entregado' } as never,
       user,
     );
@@ -158,7 +158,7 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
 
     await expect(
       service.updateStatus(
-        v._id.toString(),
+        v.id,
         { status: 'en_camino' } as never,
         user,
       ),
@@ -173,14 +173,14 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
 
     await expect(
       service.updateStatus(
-        v._id.toString(),
+        v.id,
         { status: 'fallido' } as never,
         user,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     await service.updateStatus(
-      v._id.toString(),
+      v.id,
       { status: 'fallido', failureReason: 'Nadie contestó' } as never,
       user,
     );
@@ -194,7 +194,7 @@ describe('DeliveriesService · seguimiento y cuadre', () => {
 
     await expect(
       service.updateStatus(
-        v._id.toString(),
+        v.id,
         { status: 'en_camino' } as never,
         user,
       ),

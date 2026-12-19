@@ -9,8 +9,7 @@ import {
 
 export type CustomerDocument = HydratedDocument<Customer>;
 
-export const CUSTOMER_DOC_TYPES = ['CC', 'NIT', 'CE', 'PAS'] as const;
-export type CustomerDocType = (typeof CUSTOMER_DOC_TYPES)[number];
+import { CUSTOMER_DOC_TYPES, CustomerDocType } from '../../domain/customer.constants';
 
 /**
  * Cliente registrado (directorio para facturación y cuentas por cobrar). Una

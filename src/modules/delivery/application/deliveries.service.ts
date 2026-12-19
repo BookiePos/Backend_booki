@@ -1,11 +1,9 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale } from '../../sales/infrastructure/schemas/sale.schema';
 import { cashAmountOf } from '../../sales/domain/sale-payments';
 import {
   DELIVERY_STATUS_LABELS,
@@ -16,6 +14,11 @@ import { UpdateDeliveryStatusDto } from './dto/delivery-status.dto';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { cop } from '../../finance/domain/money.util';
+import {
+  DOMICILIO_REPOSITORY,
+  type CambiosEntrega,
+  type DomicilioRepository,
+} from '../domain/repositories/domicilio.repository';
 
 /** Un domicilio en la lista del día. */
 export interface DeliveryRow {
@@ -67,17 +70,17 @@ export interface CourierSettlement {
 @Injectable()
 export class DeliveriesService {
   constructor(
-    @InjectModel(Sale.name)
-    private readonly saleModel: Model<Sale>,
+    @Inject(DOMICILIO_REPOSITORY)
+    private readonly domicilios: DomicilioRepository,
   ) {}
 
-  private rangoDelDia(date?: string): { $gte: Date; $lte: Date } {
+  private rangoDelDia(date?: string): { desde: Date; hasta: Date } {
     const base = date ? new Date(`${date}T00:00:00`) : new Date();
     const desde = new Date(base);
     desde.setHours(0, 0, 0, 0);
     const hasta = new Date(base);
     hasta.setHours(23, 59, 59, 999);
-    return { $gte: desde, $lte: hasta };
+    return { desde, hasta };
   }
 
   /**
@@ -93,29 +96,19 @@ export class DeliveriesService {
   ): Promise<DeliveryRow[]> {
     assertSedeAccess(user, query.sedeId);
 
-    const filtro: Record<string, unknown> = {
-      sedeId: new Types.ObjectId(query.sedeId),
-      orderType: 'domicilio',
-      status: { $ne: 'void' },
-      createdAt: this.rangoDelDia(query.date),
-    };
-    if (query.status) filtro['delivery.status'] = query.status;
-
-    const ventas = await this.saleModel
-      .find(filtro)
-      .sort({ createdAt: 1 })
-      .limit(500)
-      .exec();
+    const ventas = await this.domicilios.listarDelRango(
+      { sedeId: query.sedeId, ...this.rangoDelDia(query.date), estado: query.status },
+      500,
+    );
 
     return ventas.flatMap((v) => {
       const d = v.delivery;
       if (!d) return [];
-      const doc = v as unknown as { _id: Types.ObjectId; createdAt?: Date };
       return [
         {
-          saleId: doc._id.toString(),
+          saleId: v.id,
           saleNumber: v.saleNumber,
-          createdAt: (doc.createdAt ?? new Date()).toISOString(),
+          createdAt: (v.createdAt ?? new Date()).toISOString(),
           status: d.status ?? 'pendiente',
           address: d.address,
           phone: d.phone,
@@ -151,12 +144,9 @@ export class DeliveriesService {
     dto: UpdateDeliveryStatusDto,
     user: JwtUser,
   ) {
-    if (!Types.ObjectId.isValid(saleId)) {
-      throw new NotFoundException('Venta no encontrada');
-    }
-    const venta = await this.saleModel.findById(saleId).exec();
+    const venta = await this.domicilios.buscarVenta(saleId);
     if (!venta) throw new NotFoundException('Venta no encontrada');
-    assertSedeAccess(user, venta.sedeId.toString());
+    assertSedeAccess(user, venta.sedeId);
 
     if (venta.orderType !== 'domicilio' || !venta.delivery) {
       throw new BadRequestException('Esta venta no es un domicilio');
@@ -177,31 +167,31 @@ export class DeliveriesService {
       );
     }
 
-    venta.delivery.status = dto.status;
+    const cambios: CambiosEntrega = { status: dto.status };
     if (dto.courier !== undefined) {
-      venta.delivery.courier = dto.courier.trim() || undefined;
+      cambios.courier = dto.courier.trim() || null;
     }
     if (dto.status === 'en_camino' && !venta.delivery.dispatchedAt) {
-      venta.delivery.dispatchedAt = new Date();
+      cambios.dispatchedAt = new Date();
     }
     if (dto.status === 'entregado') {
-      venta.delivery.deliveredAt = new Date();
+      cambios.deliveredAt = new Date();
       // Marcar entregado sin haber pasado por "en camino" es lo normal cuando
       // el repartidor vuelve y registra todo de una: la hora de salida se
       // completa para que el tiempo de entrega no quede vacío.
       if (!venta.delivery.dispatchedAt) {
-        venta.delivery.dispatchedAt = new Date();
+        cambios.dispatchedAt = new Date();
       }
-      venta.delivery.failureReason = undefined;
+      cambios.failureReason = null;
     }
     if (dto.status === 'fallido') {
-      venta.delivery.failureReason = dto.failureReason?.trim();
-      venta.delivery.deliveredAt = undefined;
+      cambios.failureReason = dto.failureReason?.trim() ?? null;
+      cambios.deliveredAt = null;
     }
 
-    venta.markModified('delivery');
-    await venta.save();
-    return venta;
+    const actualizada = await this.domicilios.actualizarEntrega(saleId, cambios);
+    if (!actualizada) throw new NotFoundException('Venta no encontrada');
+    return actualizada;
   }
 
   /**

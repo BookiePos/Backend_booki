@@ -106,7 +106,7 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
   beforeEach(() => {
     createdSale = undefined;
     discountModelRef = {
-      find: vi.fn().mockReturnValue({ exec: () => Promise.resolve([]) }),
+      activosDeSede: vi.fn().mockResolvedValue([]),
     };
     ventas = {
       crear: vi.fn().mockImplementation((doc: any) => {
@@ -566,12 +566,9 @@ describe('SalesService.create (IVA incluido + prorrateo de descuento)', () => {
     });
 
     it('descuento por línea porcentual que deja fracción: se guarda en pesos', async () => {
-      discountModelRef.find.mockReturnValue({
-        exec: () =>
-          Promise.resolve([
-            { id: DESC_ID.toString(), type: 'percent', value: 7, name: '7 %' },
-          ]),
-      });
+      discountModelRef.activosDeSede.mockResolvedValue([
+        { id: DESC_ID.toString(), type: 'percent', value: 7, name: '7 %' },
+      ]);
       await service.create(
         {
           sedeId: sedeId.toString(),

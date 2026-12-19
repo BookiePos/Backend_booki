@@ -30,7 +30,7 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * descuento en la sede vecina, o editar el de allá para llevarlo al cien por
  * ciento.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado.
+ * El servicio se instancia DIRECTAMENTE con un repositorio simulado.
  */
 describe('DiscountsService · aislamiento por sede', () => {
   const MI_SEDE = new Types.ObjectId();
@@ -48,32 +48,29 @@ describe('DiscountsService · aislamiento por sede', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  let model: any;
+  let repo: any;
   let service: DiscountsService;
 
   function build(doc: any = null) {
-    const query: any = {
-      sort: vi.fn(() => query),
-      exec: vi.fn().mockResolvedValue([]),
+    repo = {
+      listarDeSede: vi.fn().mockResolvedValue([]),
+      buscarPorId: vi.fn().mockResolvedValue(doc),
+      crear: vi.fn((d: unknown) => Promise.resolve(d)),
+      actualizar: vi.fn((_id: string, cambios: any) => Promise.resolve({ ...doc, ...Object.fromEntries(Object.entries(cambios).filter(([, v]) => v !== undefined)) })),
+      eliminar: vi.fn().mockResolvedValue(undefined),
     };
-    model = {
-      find: vi.fn(() => query),
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(doc) })),
-      create: vi.fn((d: unknown) => Promise.resolve(d)),
-    };
-    service = new DiscountsService(model as never);
+    service = new DiscountsService(repo as never);
   }
 
   /** Descuento existente en la sede indicada. */
   function descuento(sedeId: Types.ObjectId) {
     return {
-      sedeId,
+      id: ID,
+      sedeId: sedeId.toString(),
       name: 'Cliente frecuente',
       type: 'percent',
       value: 10,
       active: true,
-      save: vi.fn().mockResolvedValue(undefined),
-      deleteOne: vi.fn().mockResolvedValue(undefined),
     };
   }
 
@@ -87,9 +84,7 @@ describe('DiscountsService · aislamiento por sede', () => {
 
       await service.list(MI_SEDE.toString(), cajero);
 
-      expect(model.find.mock.calls[0][0].sedeId.toString()).toBe(
-        MI_SEDE.toString(),
-      );
+      expect(repo.listarDeSede).toHaveBeenCalledWith(MI_SEDE.toString());
     });
 
     it('no deja listar los de otra sede', async () => {
@@ -98,15 +93,7 @@ describe('DiscountsService · aislamiento por sede', () => {
       expect(() => service.list(OTRA_SEDE.toString(), cajero)).toThrow(
         ForbiddenException,
       );
-      expect(model.find).not.toHaveBeenCalled();
-    });
-
-    it('muestra primero los activos, luego por nombre', async () => {
-      build();
-
-      await service.list(MI_SEDE.toString(), cajero);
-
-      expect(model.find().sort).toHaveBeenCalledWith({ active: -1, name: 1 });
+      expect(repo.listarDeSede).not.toHaveBeenCalled();
     });
   });
 
@@ -124,7 +111,7 @@ describe('DiscountsService · aislamiento por sede', () => {
         cajero,
       );
 
-      expect(model.create.mock.calls[0][0]).toMatchObject({
+      expect(repo.crear.mock.calls[0][0]).toMatchObject({
         name: 'Cliente frecuente',
         active: true,
       });
@@ -144,7 +131,7 @@ describe('DiscountsService · aislamiento por sede', () => {
           cajero,
         ),
       ).toThrow(ForbiddenException);
-      expect(model.create).not.toHaveBeenCalled();
+      expect(repo.crear).not.toHaveBeenCalled();
     });
   });
 
@@ -153,11 +140,12 @@ describe('DiscountsService · aislamiento por sede', () => {
       const d = descuento(MI_SEDE);
       build(d);
 
-      await service.update(ID, { value: 15 } as never, cajero);
+      const r = await service.update(ID, { value: 15 } as never, cajero);
 
-      expect(d.value).toBe(15);
-      expect(d.name).toBe('Cliente frecuente');
-      expect(d.save).toHaveBeenCalledOnce();
+      expect(repo.actualizar).toHaveBeenCalledOnce();
+      expect(repo.actualizar.mock.calls[0][1]).toMatchObject({ value: 15 });
+      expect(r.value).toBe(15);
+      expect(r.name).toBe('Cliente frecuente');
     });
 
     it('no deja editar el descuento de otra sede', async () => {
@@ -167,8 +155,7 @@ describe('DiscountsService · aislamiento por sede', () => {
       await expect(
         service.update(ID, { value: 100 } as never, cajero),
       ).rejects.toBeInstanceOf(ForbiddenException);
-      expect(ajeno.save).not.toHaveBeenCalled();
-      expect(ajeno.value).toBe(10);
+      expect(repo.actualizar).not.toHaveBeenCalled();
     });
 
     it('no deja borrar el descuento de otra sede', async () => {
@@ -178,7 +165,7 @@ describe('DiscountsService · aislamiento por sede', () => {
       await expect(service.remove(ID, cajero)).rejects.toBeInstanceOf(
         ForbiddenException,
       );
-      expect(ajeno.deleteOne).not.toHaveBeenCalled();
+      expect(repo.eliminar).not.toHaveBeenCalled();
     });
 
     it('un descuento inexistente falla claro', async () => {
@@ -195,7 +182,7 @@ describe('DiscountsService · aislamiento por sede', () => {
       await expect(service.remove('no-es-un-id', cajero)).rejects.toBeInstanceOf(
         NotFoundException,
       );
-      expect(model.findById).not.toHaveBeenCalled();
+      expect(repo.eliminar).not.toHaveBeenCalled();
     });
   });
 
@@ -213,6 +200,6 @@ describe('DiscountsService · aislamiento por sede', () => {
 
     await service.list(OTRA_SEDE.toString(), duena);
 
-    expect(model.find).toHaveBeenCalledOnce();
+    expect(repo.listarDeSede).toHaveBeenCalledOnce();
   });
 });

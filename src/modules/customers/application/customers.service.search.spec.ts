@@ -17,41 +17,28 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { CustomersService } from './customers.service';
+import { ClienteDuplicadoError } from '../domain/customer';
+import { clientesEnMemoria } from '../testing/repositorios-en-memoria.test';
 
 /**
  * Búsqueda y alta de clientes.
  *
- * Lo delicado no es el CRUD sino el buscador: arma una expresión regular con
- * texto que teclea el usuario. Sin escapar los metacaracteres, una cadena como
- * `(a+)+$` bloquea el hilo del servidor entero y tumba la API para todas las
- * empresas a la vez. Es barato de disparar y difícil de diagnosticar después.
+ * El armado de la búsqueda (regex escapada contra ReDoS) vive en el repositorio
+ * de Mongo y se prueba en `cliente.mongo-repository`; aquí se protege lo que el
+ * servicio decide: el tope de 200, qué se manda a buscar y cómo se da de alta.
  *
- * Lo segundo es el documento duplicado: dos fichas del mismo cliente parten su
+ * El documento duplicado importa: dos fichas del mismo cliente parten su
  * cartera en dos y ninguna muestra lo que debe de verdad.
  *
- * El servicio se instancia DIRECTAMENTE con el modelo mockeado.
+ * El servicio se instancia DIRECTAMENTE con un repositorio en memoria.
  */
 describe('CustomersService', () => {
-  let customers: any;
+  let customers: ReturnType<typeof clientesEnMemoria>;
   let service: CustomersService;
 
-  function build(doc: any = null) {
-    const query: any = {
-      sort: vi.fn(() => query),
-      limit: vi.fn(() => query),
-      exec: vi.fn().mockResolvedValue([]),
-    };
-    customers = {
-      find: vi.fn(() => query),
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(doc) })),
-      create: vi.fn((d: unknown) => Promise.resolve(d)),
-    };
+  function build(iniciales: Parameters<typeof clientesEnMemoria>[0] = []) {
+    customers = clientesEnMemoria(iniciales);
     service = new CustomersService(customers as never);
-  }
-
-  /** Filtro con el que se consultó la colección. */
-  function filtro(): any {
-    return customers.find.mock.calls[0][0];
   }
 
   beforeEach(() => {
@@ -60,61 +47,25 @@ describe('CustomersService', () => {
   });
 
   describe('búsqueda', () => {
-    it('sin texto solo filtra por activos', async () => {
+    it('sin texto solo filtra por activos, con tope de 200', async () => {
       await service.list({});
 
-      expect(filtro()).toEqual({ active: true });
+      expect(customers.listar).toHaveBeenCalledWith(
+        { busqueda: undefined, incluirInactivos: false },
+        200,
+      );
     });
 
     it('puede incluir los inactivos cuando se pide', async () => {
       await service.list({ includeInactive: true });
 
-      expect(filtro().active).toBeUndefined();
+      expect(customers.listar.mock.calls[0]![0].incluirInactivos).toBe(true);
     });
 
-    it('busca por nombre, documento y teléfono a la vez', async () => {
+    it('manda el texto tal cual al repositorio', async () => {
       await service.list({ search: 'ana' });
 
-      expect(filtro().$or.map((c: any) => Object.keys(c)[0])).toEqual([
-        'name',
-        'docNumber',
-        'phone',
-      ]);
-    });
-
-    it('la búsqueda no distingue mayúsculas', async () => {
-      await service.list({ search: 'ana' });
-
-      expect(filtro().$or[0].name.flags).toContain('i');
-    });
-
-    it('escapa los metacaracteres: el texto se busca literal', async () => {
-      // Un cliente llamado "Pérez (h)" tiene que encontrarse por su nombre,
-      // no interpretarse como un grupo de captura.
-      await service.list({ search: 'Pérez (h)' });
-
-      const rx: RegExp = filtro().$or[0].name;
-      expect(rx.test('Comercial Pérez (h) SAS')).toBe(true);
-      expect(rx.test('Pérez h')).toBe(false);
-    });
-
-    it('un patrón que colgaría el servidor se trata como texto plano', async () => {
-      // Sin escapar, este patrón dispara retroceso exponencial y bloquea el
-      // hilo. Escapado es una cadena literal que no encuentra nada.
-      const malicioso = '(a+)+$';
-      await service.list({ search: malicioso });
-
-      const rx: RegExp = filtro().$or[0].name;
-      const inicio = Date.now();
-      expect(rx.test('a'.repeat(40))).toBe(false);
-      expect(Date.now() - inicio).toBeLessThan(1_000);
-      expect(rx.test(`Cliente ${malicioso}`)).toBe(true);
-    });
-
-    it('recorta los espacios sobrantes del texto buscado', async () => {
-      await service.list({ search: '  ana  ' });
-
-      expect(filtro().$or[0].name.source).toBe('ana');
+      expect(customers.listar.mock.calls[0]![0].busqueda).toBe('ana');
     });
   });
 
@@ -126,7 +77,7 @@ describe('CustomersService', () => {
         phone: ' 3001234567 ',
       } as never);
 
-      expect(customers.create.mock.calls[0][0]).toMatchObject({
+      expect(customers.crear.mock.calls[0]![0]).toMatchObject({
         name: 'Ana Pérez',
         docNumber: '1020304050',
         phone: '3001234567',
@@ -136,21 +87,20 @@ describe('CustomersService', () => {
     it('sin tipo de documento asume cédula', async () => {
       await service.create({ name: 'Ana', docNumber: '1' } as never);
 
-      expect(customers.create.mock.calls[0][0].docType).toBe('CC');
+      expect(customers.crear.mock.calls[0]![0].docType).toBe('CC');
     });
 
     it('nace activo y sin cupo de crédito', async () => {
       await service.create({ name: 'Ana', docNumber: '1' } as never);
 
-      expect(customers.create.mock.calls[0][0]).toMatchObject({
+      expect(customers.crear.mock.calls[0]![0]).toMatchObject({
         active: true,
         creditLimit: 0,
       });
     });
 
     it('un documento repetido da un error claro, no un fallo de base', async () => {
-      build();
-      customers.create.mockRejectedValue({ code: 11000 });
+      customers.crear.mockRejectedValue(new ClienteDuplicadoError());
 
       await expect(
         service.create({ name: 'Ana', docNumber: '1020304050' } as never),
@@ -158,8 +108,7 @@ describe('CustomersService', () => {
     });
 
     it('un fallo distinto de duplicado se propaga tal cual', async () => {
-      build();
-      customers.create.mockRejectedValue(new Error('sin conexión a la base'));
+      customers.crear.mockRejectedValue(new Error('sin conexión a la base'));
 
       await expect(
         service.create({ name: 'Ana', docNumber: '1' } as never),
@@ -169,37 +118,25 @@ describe('CustomersService', () => {
 
   describe('edición', () => {
     it('solo toca los campos enviados', async () => {
-      const cliente = {
-        name: 'Ana',
-        phone: '3001234567',
-        creditLimit: 500_000,
-        active: true,
-        save: vi.fn().mockResolvedValue(undefined),
-      };
-      build(cliente);
+      build([{ id: 'c1', name: 'Ana', phone: '3001234567', creditLimit: 500_000, active: true }]);
 
       await service.update('c1', { name: 'Ana María' } as never);
 
+      const cliente = customers.filas[0]!;
       expect(cliente.name).toBe('Ana María');
       expect(cliente.phone).toBe('3001234567');
       expect(cliente.creditLimit).toBe(500_000);
     });
 
     it('una cadena vacía limpia el campo', async () => {
-      const cliente = {
-        phone: '3001234567',
-        save: vi.fn().mockResolvedValue(undefined),
-      };
-      build(cliente);
+      build([{ id: 'c1', phone: '3001234567' }]);
 
       await service.update('c1', { phone: '' } as never);
 
-      expect(cliente.phone).toBeUndefined();
+      expect(customers.filas[0]!.phone).toBeUndefined();
     });
 
     it('un cliente inexistente falla claro', async () => {
-      build(null);
-
       await expect(
         service.update('c1', { name: 'Ana' } as never),
       ).rejects.toBeInstanceOf(NotFoundException);

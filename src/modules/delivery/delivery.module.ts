@@ -7,6 +7,10 @@ import {
 import { Sale, SaleSchema } from '../sales/infrastructure/schemas/sale.schema';
 import { DeliveryZonesService } from './application/delivery-zones.service';
 import { DeliveriesService } from './application/deliveries.service';
+import { ZONA_DOMICILIO_REPOSITORY } from './domain/repositories/zona-domicilio.repository';
+import { DOMICILIO_REPOSITORY } from './domain/repositories/domicilio.repository';
+import { ZonaDomicilioMongoRepository } from './infrastructure/mongo/zona-domicilio.mongo-repository';
+import { DomicilioMongoRepository } from './infrastructure/mongo/domicilio.mongo-repository';
 import { DeliveryController } from './infrastructure/delivery.controller';
 import { DeliveriesController } from './infrastructure/deliveries.controller';
 
@@ -21,7 +25,12 @@ import { DeliveriesController } from './infrastructure/deliveries.controller';
     ]),
   ],
   controllers: [DeliveryController, DeliveriesController],
-  providers: [DeliveryZonesService, DeliveriesService],
+  providers: [
+    DeliveryZonesService,
+    DeliveriesService,
+    { provide: ZONA_DOMICILIO_REPOSITORY, useClass: ZonaDomicilioMongoRepository },
+    { provide: DOMICILIO_REPOSITORY, useClass: DomicilioMongoRepository },
+  ],
   // Lo exporta para que la venta pueda resolver la tarifa de la zona: el
   // precio del domicilio SIEMPRE sale del servidor, nunca del navegador.
   exports: [DeliveryZonesService, DeliveriesService],

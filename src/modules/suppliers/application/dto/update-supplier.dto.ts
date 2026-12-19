@@ -9,7 +9,7 @@ import { IsEmail } from 'class-validator';
 import {
   SUPPLIER_DOC_TYPES,
   SupplierDocType,
-} from '../../infrastructure/schemas/supplier.schema';
+} from '../../domain/supplier.constants';
 
 export class UpdateSupplierDto {
   @IsOptional()

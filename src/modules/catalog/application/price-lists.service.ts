@@ -1,23 +1,23 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import {
-  PriceList,
-  PriceListDocument,
-} from '../infrastructure/schemas/price-list.schema';
-import {
-  CatalogProduct,
-  CatalogProductDocument,
-} from '../infrastructure/schemas/catalog-product.schema';
 import {
   CreatePriceListDto,
   UpdatePriceListDto,
 } from './dto/price-list.dto';
 import { PriceListRules, resolveUnitPrice } from '../domain/price-list';
+import type { ListaPreciosData } from '../domain/producto-vendible';
+import {
+  LISTA_PRECIOS_REPOSITORY,
+  type ListaPreciosRepository,
+} from '../domain/repositories/lista-precios.repository';
+import {
+  PRODUCTO_VENDIBLE_REPOSITORY,
+  type ProductoVendibleRepository,
+} from '../domain/repositories/producto-vendible.repository';
 
 /**
  * Listas de precios: mayorista, detal, distribuidor.
@@ -33,21 +33,18 @@ import { PriceListRules, resolveUnitPrice } from '../domain/price-list';
 @Injectable()
 export class PriceListsService {
   constructor(
-    @InjectModel(PriceList.name)
-    private readonly model: Model<PriceListDocument>,
-    @InjectModel(CatalogProduct.name)
-    private readonly catalogModel: Model<CatalogProductDocument>,
+    @Inject(LISTA_PRECIOS_REPOSITORY)
+    private readonly listas: ListaPreciosRepository,
+    @Inject(PRODUCTO_VENDIBLE_REPOSITORY)
+    private readonly vendibles: ProductoVendibleRepository,
   ) {}
 
-  list(includeInactive = false): Promise<PriceListDocument[]> {
-    const filter = includeInactive ? {} : { active: true };
-    return this.model.find(filter).sort({ name: 1 }).exec();
+  list(includeInactive = false): Promise<ListaPreciosData[]> {
+    return this.listas.listar(!includeInactive);
   }
 
-  async getOrFail(id: string): Promise<PriceListDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  async getOrFail(id: string): Promise<ListaPreciosData> {
+    const doc = await this.listas.buscarPorId(id);
     if (!doc) throw new NotFoundException('Lista de precios no encontrada');
     return doc;
   }
@@ -64,11 +61,7 @@ export class PriceListsService {
     if (!items || items.length === 0) return;
 
     const ids = [...new Set(items.map((i) => i.catalogProductId))];
-    const found = await this.catalogModel
-      .find({ _id: { $in: ids.map((id) => new Types.ObjectId(id)) } })
-      .select('_id')
-      .exec();
-    if (found.length !== ids.length) {
+    if ((await this.vendibles.contarPorIds(ids)) !== ids.length) {
       throw new BadRequestException(
         'La lista tiene precios de productos que ya no existen en el catálogo',
       );
@@ -86,14 +79,14 @@ export class PriceListsService {
     }
   }
 
-  async create(dto: CreatePriceListDto): Promise<PriceListDocument> {
+  async create(dto: CreatePriceListDto): Promise<ListaPreciosData> {
     await this.assertItems(dto.items);
-    return this.model.create({
+    return this.listas.crear({
       name: dto.name.trim(),
       description: dto.description?.trim() || undefined,
       discountPercent: dto.discountPercent ?? 0,
       items: (dto.items ?? []).map((i) => ({
-        catalogProductId: new Types.ObjectId(i.catalogProductId),
+        catalogProductId: i.catalogProductId,
         price: i.price,
         minQty: i.minQty,
       })),
@@ -104,26 +97,24 @@ export class PriceListsService {
   async update(
     id: string,
     dto: UpdatePriceListDto,
-  ): Promise<PriceListDocument> {
-    const doc = await this.getOrFail(id);
+  ): Promise<ListaPreciosData> {
+    await this.getOrFail(id);
     if (dto.items !== undefined) await this.assertItems(dto.items);
 
-    if (dto.name !== undefined) doc.name = dto.name.trim();
-    if (dto.description !== undefined)
-      doc.description = dto.description.trim() || undefined;
-    if (dto.discountPercent !== undefined)
-      doc.discountPercent = dto.discountPercent;
-    if (dto.items !== undefined) {
-      doc.items = dto.items.map((i) => ({
-        catalogProductId: new Types.ObjectId(i.catalogProductId),
+    const actualizada = await this.listas.actualizar(id, {
+      name: dto.name?.trim(),
+      description:
+        dto.description === undefined ? undefined : dto.description.trim() || null,
+      discountPercent: dto.discountPercent,
+      items: dto.items?.map((i) => ({
+        catalogProductId: i.catalogProductId,
         price: i.price,
         minQty: i.minQty,
-      }));
-    }
-    if (dto.active !== undefined) doc.active = dto.active;
-
-    await doc.save();
-    return doc;
+      })),
+      active: dto.active,
+    });
+    if (!actualizada) throw new NotFoundException('Lista de precios no encontrada');
+    return actualizada;
   }
 
   /**
@@ -132,9 +123,8 @@ export class PriceListsService {
    * dejaría esa referencia colgando.
    */
   async deactivate(id: string): Promise<{ ok: boolean }> {
-    const doc = await this.getOrFail(id);
-    doc.active = false;
-    await doc.save();
+    await this.getOrFail(id);
+    await this.listas.actualizar(id, { active: false });
     return { ok: true };
   }
 
@@ -147,13 +137,13 @@ export class PriceListsService {
    * por cliente.
    */
   async rulesFor(id?: string | null): Promise<PriceListRules | null> {
-    if (!id || !Types.ObjectId.isValid(id)) return null;
-    const doc = await this.model.findById(id).exec();
+    if (!id) return null;
+    const doc = await this.listas.buscarPorId(id);
     if (!doc || !doc.active) return null;
     return {
       discountPercent: doc.discountPercent,
       items: doc.items.map((i) => ({
-        catalogProductId: i.catalogProductId.toString(),
+        catalogProductId: i.catalogProductId,
         price: i.price,
         minQty: i.minQty,
       })),
@@ -172,19 +162,15 @@ export class PriceListsService {
     { catalogProductId: string; name: string; base: number; price: number }[]
   > {
     const rules = await this.rulesFor(id);
-    const products = await this.catalogModel
-      .find({ active: true })
-      .select('_id name salePrice')
-      .sort({ name: 1 })
-      .exec();
+    const products = await this.vendibles.listarActivosResumen();
     return products.map((p) => ({
-      catalogProductId: p._id.toString(),
+      catalogProductId: p.id,
       name: p.name,
       base: p.salePrice,
       price: resolveUnitPrice({
         basePrice: p.salePrice,
         qty,
-        catalogProductId: p._id.toString(),
+        catalogProductId: p.id,
         list: rules,
       }),
     }));

@@ -3,8 +3,7 @@ import { HydratedDocument } from 'mongoose';
 
 export type SupplierDocument = HydratedDocument<Supplier>;
 
-export const SUPPLIER_DOC_TYPES = ['NIT', 'CC', 'CE'] as const;
-export type SupplierDocType = (typeof SUPPLIER_DOC_TYPES)[number];
+import { SUPPLIER_DOC_TYPES, SupplierDocType } from '../../domain/supplier.constants';
 
 /** Proveedor del restaurante (compras de mercancía e insumos). */
 @Schema({ timestamps: true, collection: 'suppliers' })
