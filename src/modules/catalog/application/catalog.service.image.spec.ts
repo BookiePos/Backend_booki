@@ -18,6 +18,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { CatalogService, type UploadedImage } from './catalog.service';
+import { vendiblesEnMemoria } from '../testing/repositorios-en-memoria.test';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 
 /**
@@ -28,32 +29,29 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
  * que ya no existen, que es el fallo caro (y silencioso) de este flujo.
  *
  * El servicio se instancia DIRECTAMENTE con dependencias mockeadas:
- * (model, productModel, categoryModel, inventory, storage).
+ * (vendibles, inventory, storage).
  */
 describe('CatalogService · imagen del producto', () => {
   const productId = new Types.ObjectId().toString();
   const ctx = { businessId: 'b1', dbName: 'biz_b1' };
 
-  /** Documento con las llamadas registradas en el orden en que ocurren. */
-  function makeProduct(orden: string[], imagePathname?: string) {
-    return {
-      id: productId,
-      imageUrl: imagePathname ? 'https://blob/vieja.jpg' : undefined,
-      imagePathname,
-      save: vi.fn().mockImplementation(() => {
-        orden.push('save');
-        return Promise.resolve(undefined);
-      }),
-    };
-  }
-
-  function makeDeps(product: ReturnType<typeof makeProduct>, orden: string[]) {
-    // findById sirve a dos usos: `.exec()` directo y la cadena de populate de
-    // getOrFail. El stub encadena consigo mismo.
-    const query: Record<string, unknown> = {};
-    query.populate = () => query;
-    query.exec = vi.fn().mockResolvedValue(product);
-    const model = { findById: vi.fn().mockReturnValue(query) };
+  /**
+   * Repositorio en memoria con el vendible sembrado. `actualizar` anota en
+   * `orden` cada guardado, para comprobar el orden subir → guardar → borrar.
+   */
+  function makeDeps(orden: string[], imagePathname?: string) {
+    const vendibles = vendiblesEnMemoria([
+      {
+        id: productId,
+        imageUrl: imagePathname ? 'https://blob/vieja.jpg' : undefined,
+        imagePathname,
+      },
+    ]);
+    const actualizar = vendibles.actualizar.getMockImplementation()!;
+    vendibles.actualizar.mockImplementation(async (id, cambios) => {
+      orden.push('save');
+      return actualizar(id, cambios);
+    });
 
     const storage = {
       upload: vi.fn().mockImplementation((pathname: string) => {
@@ -65,14 +63,12 @@ describe('CatalogService · imagen del producto', () => {
         return Promise.resolve(undefined);
       }),
     };
-    return { model, storage };
+    return { vendibles, storage, product: vendibles.filas[0]! };
   }
 
   function makeService(deps: ReturnType<typeof makeDeps>) {
     return new CatalogService(
-      deps.model as never,
-      {} as never,
-      {} as never,
+      deps.vendibles as never,
       {} as never,
       deps.storage as never,
     );
@@ -91,8 +87,8 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('sube, guarda y solo entonces borra la foto anterior', async () => {
-    const product = makeProduct(orden, 'catalogo/b1/vieja.jpg');
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden, 'catalogo/b1/vieja.jpg');
+    const { product } = deps;
     const service = makeService(deps);
 
     await TenantContext.run(ctx, () => service.setImage(productId, jpg));
@@ -103,8 +99,7 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('guarda bajo la empresa activa y con nombre irrepetible', async () => {
-    const product = makeProduct(orden);
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden);
     const service = makeService(deps);
 
     await TenantContext.run(ctx, () => service.setImage(productId, jpg));
@@ -123,8 +118,7 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('sin foto previa no intenta borrar nada', async () => {
-    const product = makeProduct(orden);
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden);
     const service = makeService(deps);
 
     await TenantContext.run(ctx, () => service.setImage(productId, jpg));
@@ -134,8 +128,7 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('rechaza por contenido un HTML que declara image/png, sin tocar el store', async () => {
-    const product = makeProduct(orden);
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden);
     const service = makeService(deps);
 
     await expect(
@@ -151,8 +144,7 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('rechaza una imagen más grande que el límite', async () => {
-    const product = makeProduct(orden);
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden);
     const service = makeService(deps);
 
     await expect(
@@ -165,7 +157,7 @@ describe('CatalogService · imagen del producto', () => {
 
   it('un PNG real con mimetype falso se guarda como png (Content-Type del contenido)', async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const deps = makeDeps(makeProduct(orden), orden);
+    const deps = makeDeps(orden);
     const service = makeService(deps);
     await TenantContext.run(ctx, () =>
       service.setImage(productId, { ...jpg, buffer: png, mimetype: 'application/pdf' }),
@@ -176,8 +168,8 @@ describe('CatalogService · imagen del producto', () => {
   });
 
   it('quitar la foto limpia la ficha y borra el archivo', async () => {
-    const product = makeProduct(orden, 'catalogo/b1/vieja.jpg');
-    const deps = makeDeps(product, orden);
+    const deps = makeDeps(orden, 'catalogo/b1/vieja.jpg');
+    const { product } = deps;
     const service = makeService(deps);
 
     await TenantContext.run(ctx, () => service.removeImage(productId));

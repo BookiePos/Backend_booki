@@ -6,14 +6,20 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import type { ProductoData } from '../../inventory/domain/producto';
+import type {
+  CambiosProductoVendible,
+  InventarioRef,
+  LineaRecetaNueva,
+  PadreVariantesRef,
+  ProductoVendibleData,
+  RefInventario,
+} from '../domain/producto-vendible';
 import {
-  CatalogProduct,
-  CatalogProductDocument,
-} from '../infrastructure/schemas/catalog-product.schema';
+  PRODUCTO_VENDIBLE_REPOSITORY,
+  type ProductoVendibleRepository,
+} from '../domain/repositories/producto-vendible.repository';
 import { CreateCatalogProductDto } from './dto/create-catalog-product.dto';
 import { UpdateCatalogProductDto } from './dto/update-catalog-product.dto';
 import { RecipeLineDto } from './dto/recipe-line.dto';
@@ -29,12 +35,10 @@ import {
 } from '../../../shared/storage/file-signature';
 import { StorageService } from '../../../shared/storage/storage.service';
 import { ProductsService } from '../../inventory/application/products.service';
-import { Product } from '../../inventory/infrastructure/schemas/product.schema';
-import { ProductCategory } from '../../inventory/infrastructure/schemas/product-category.schema';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { cop, redondearA } from '../../finance/domain/money.util';
 
-const PRODUCT_POPULATE = 'name sku unit';
+const idValido = (id: string): boolean => /^[0-9a-fA-F]{24}$/.test(id);
 
 /**
  * Se re-exporta desde `shared/storage` —donde vive ahora, porque la foto del
@@ -48,7 +52,7 @@ export type { UploadedImage };
  * o venir como `ObjectId`/string. Evita `doc.toString()` sobre un documento
  * poblado, que no devuelve el id.
  */
-function refId(ref: unknown): string {
+function refId(ref: RefInventario | null | undefined | unknown): string {
   if (ref && typeof ref === 'object' && '_id' in ref) {
     return String((ref as { _id: unknown })._id);
   }
@@ -58,16 +62,8 @@ function refId(ref: unknown): string {
 @Injectable()
 export class CatalogService {
   constructor(
-    @InjectModel(CatalogProduct.name)
-    private readonly model: Model<CatalogProductDocument>,
-    // Modelos referenciados por `populate`. Se pasan EXPLÍCITOS a populate para
-    // que mongoose no dependa de que el modelo por ref ("Product",
-    // "ProductCategory") ya esté compilado en la conexión del tenant activo
-    // (si no lo estaba, lanzaba MissingSchemaError al entrar directo al POS).
-    @InjectModel(Product.name)
-    private readonly productModel: Model<unknown>,
-    @InjectModel(ProductCategory.name)
-    private readonly categoryModel: Model<unknown>,
+    @Inject(PRODUCTO_VENDIBLE_REPOSITORY)
+    private readonly vendibles: ProductoVendibleRepository,
     // forwardRef: inventario y catálogo se referencian mutuamente (el inventario
     // llama a `syncFromInventory` al guardar un ítem con precio).
     @Inject(forwardRef(() => ProductsService))
@@ -75,33 +71,17 @@ export class CatalogService {
     private readonly storage: StorageService,
   ) {}
 
-  list(includeInactive = false): Promise<CatalogProductDocument[]> {
-    const filter = includeInactive ? {} : { active: true };
-    return this.model
-      .find(filter)
-      .populate({ path: 'categoryId', select: 'name', model: this.categoryModel })
-      .populate({ path: 'inventoryProductId', select: PRODUCT_POPULATE, model: this.productModel })
-      .populate({ path: 'recipe.productId', select: PRODUCT_POPULATE, model: this.productModel })
-      .populate({ path: 'packaging.productId', select: PRODUCT_POPULATE, model: this.productModel })
-      .sort({ name: 1 })
-      .exec();
+  list(includeInactive = false): Promise<ProductoVendibleData[]> {
+    return this.vendibles.listarConRefs(includeInactive);
   }
 
-  async getOrFail(id: string): Promise<CatalogProductDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model
-          .findById(id)
-          .populate({ path: 'categoryId', select: 'name', model: this.categoryModel })
-          .populate({ path: 'inventoryProductId', select: PRODUCT_POPULATE, model: this.productModel })
-          .populate({ path: 'recipe.productId', select: PRODUCT_POPULATE, model: this.productModel })
-          .populate({ path: 'packaging.productId', select: PRODUCT_POPULATE, model: this.productModel })
-          .exec()
-      : null;
+  async getOrFail(id: string): Promise<ProductoVendibleData> {
+    const doc = await this.vendibles.buscarConRefs(id);
     if (!doc) throw new NotFoundException('Producto no encontrado');
     return doc;
   }
 
-  async create(dto: CreateCatalogProductDto): Promise<CatalogProductDocument> {
+  async create(dto: CreateCatalogProductDto): Promise<ProductoVendibleData> {
     const source = await this.resolveSource(
       dto.sourceType,
       dto.inventoryProductId,
@@ -113,7 +93,7 @@ export class CatalogService {
     // (fuente única de verdad); el de una receta lo define el usuario.
     const { sku: derivedSku, ...sourceFields } = source;
     const sku = (derivedSku ?? dto.sku).trim().toUpperCase();
-    const exists = await this.model.findOne({ sku }).exec();
+    const exists = await this.vendibles.buscarPorSku(sku);
     if (exists) {
       throw new ConflictException(`Ya existe un producto con el SKU ${sku}`);
     }
@@ -124,13 +104,11 @@ export class CatalogService {
       await this.ensureSkuFreeInInventory(sku);
     }
 
-    const created = await this.model.create({
+    const created = await this.vendibles.crear({
       sku,
       name: dto.name,
       description: dto.description,
-      categoryId: dto.categoryId
-        ? new Types.ObjectId(dto.categoryId)
-        : undefined,
+      categoryId: dto.categoryId || undefined,
       salePrice: dto.salePrice,
       ivaRate: dto.ivaRate ?? 19,
       ivaType: dto.ivaType ?? 'gravado',
@@ -150,36 +128,38 @@ export class CatalogService {
   async update(
     id: string,
     dto: UpdateCatalogProductDto,
-  ): Promise<CatalogProductDocument> {
-    const product = await this.model.findById(id).exec();
+  ): Promise<ProductoVendibleData> {
+    const product = await this.vendibles.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
+    // Lo que se va a escribir; `null` quita el campo.
+    const cambios: CambiosProductoVendible = {};
 
-    if (dto.name !== undefined) product.name = dto.name;
+    if (dto.name !== undefined) cambios.name = dto.name;
     if (dto.description !== undefined)
-      product.description = dto.description || undefined;
-    if (dto.salePrice !== undefined) product.salePrice = dto.salePrice;
-    if (dto.ivaRate !== undefined) product.ivaRate = dto.ivaRate;
-    if (dto.ivaType !== undefined) product.ivaType = dto.ivaType;
-    if (dto.bolsaPlastica !== undefined) product.bolsaPlastica = dto.bolsaPlastica;
-    if (dto.active !== undefined) product.active = dto.active;
+      cambios.description = dto.description || null;
+    if (dto.salePrice !== undefined) cambios.salePrice = dto.salePrice;
+    if (dto.ivaRate !== undefined) cambios.ivaRate = dto.ivaRate;
+    if (dto.ivaType !== undefined) cambios.ivaType = dto.ivaType;
+    if (dto.bolsaPlastica !== undefined) cambios.bolsaPlastica = dto.bolsaPlastica;
+    if (dto.active !== undefined) cambios.active = dto.active;
     // El empaque es independiente de la fuente: una lista vacía lo quita.
     if (dto.packaging !== undefined) {
-      product.packaging = await this.resolvePackaging(dto.packaging);
+      cambios.packaging = await this.resolvePackaging(dto.packaging);
     }
     // Igual que el empaque, los costos escritos en dinero no dependen de la
     // fuente: una receta y una galleta comprada hecha pueden tener los dos.
     if (dto.laborCost !== undefined) {
-      product.laborCost = cop(dto.laborCost);
+      cambios.laborCost = cop(dto.laborCost);
     }
     if (dto.packagingCost !== undefined) {
-      product.packagingCost = cop(dto.packagingCost);
+      cambios.packagingCost = cop(dto.packagingCost);
     }
 
     if (dto.categoryId !== undefined) {
       if (dto.categoryId === '') {
-        product.categoryId = undefined;
-      } else if (Types.ObjectId.isValid(dto.categoryId)) {
-        product.categoryId = new Types.ObjectId(dto.categoryId);
+        cambios.categoryId = null;
+      } else if (idValido(dto.categoryId)) {
+        cambios.categoryId = dto.categoryId;
       } else {
         throw new BadRequestException('categoryId inválido');
       }
@@ -198,32 +178,30 @@ export class CatalogService {
       const source = await this.resolveSource(
         sourceType,
         dto.inventoryProductId ??
-          product.inventoryProductId?.toString() ??
-          undefined,
+          (product.inventoryProductId ? refId(product.inventoryProductId) : undefined),
         dto.qtyPerUnit ?? product.qtyPerUnit,
         dto.recipe ??
           product.recipe.map((l) => ({
-            productId: l.productId.toString(),
+            productId: refId(l.productId),
             qty: l.qty,
           })),
       );
-      product.sourceType = source.sourceType;
-      product.inventoryProductId = source.inventoryProductId;
-      product.qtyPerUnit = source.qtyPerUnit;
-      product.recipe = source.recipe;
+      cambios.sourceType = source.sourceType;
+      cambios.inventoryProductId = source.inventoryProductId ?? null;
+      cambios.qtyPerUnit = source.qtyPerUnit ?? null;
+      cambios.recipe = source.recipe;
       derivedSku = source.sku;
     }
 
     // SKU: en modo inventario queda atado al del ítem vinculado; en receta lo
     // define el usuario. Se ignora dto.sku para productos del inventario.
+    const sourceTypeFinal = cambios.sourceType ?? product.sourceType;
     const nextSku =
-      product.sourceType === 'inventory' ? derivedSku : dto.sku;
+      sourceTypeFinal === 'inventory' ? derivedSku : dto.sku;
     if (nextSku) {
       const sku = nextSku.trim().toUpperCase();
       if (sku !== product.sku) {
-        const clash = await this.model
-          .findOne({ sku, _id: { $ne: product._id } })
-          .exec();
+        const clash = await this.vendibles.buscarPorSku(sku, product.id);
         if (clash) {
           throw new ConflictException(
             `Ya existe un producto con el SKU ${sku}`,
@@ -231,24 +209,22 @@ export class CatalogService {
         }
         // Igual que al crear: el SKU de una receta no puede pisar un ítem de
         // inventario (en modo inventario el SKU viene heredado, no se valida).
-        if (product.sourceType !== 'inventory') {
+        if (sourceTypeFinal !== 'inventory') {
           await this.ensureSkuFreeInInventory(sku);
         }
-        product.sku = sku;
+        cambios.sku = sku;
       }
     }
 
-    await product.save();
+    await this.vendibles.actualizar(id, cambios);
     return this.getOrFail(product.id);
   }
 
   async remove(id: string): Promise<void> {
-    const product = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+    const product = await this.vendibles.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
     const pathname = product.imagePathname;
-    await product.deleteOne();
+    await this.vendibles.eliminar(id);
     // Después de borrar el producto: si esto falla, queda un archivo huérfano,
     // no un producto que no se pudo eliminar.
     if (pathname) await this.storage.remove(pathname);
@@ -264,10 +240,8 @@ export class CatalogService {
   async setImage(
     id: string,
     file: UploadedImage,
-  ): Promise<CatalogProductDocument> {
-    const product = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  ): Promise<ProductoVendibleData> {
+    const product = await this.vendibles.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
 
     if (file.size > PRODUCT_IMAGE_MAX_BYTES) {
@@ -296,9 +270,10 @@ export class CatalogService {
     );
 
     const previous = product.imagePathname;
-    product.imageUrl = stored.url;
-    product.imagePathname = stored.pathname;
-    await product.save();
+    await this.vendibles.actualizar(id, {
+      imageUrl: stored.url,
+      imagePathname: stored.pathname,
+    });
 
     if (previous && previous !== stored.pathname) {
       await this.storage.remove(previous);
@@ -307,16 +282,12 @@ export class CatalogService {
   }
 
   /** Quita la foto del producto (y el archivo del store). */
-  async removeImage(id: string): Promise<CatalogProductDocument> {
-    const product = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  async removeImage(id: string): Promise<ProductoVendibleData> {
+    const product = await this.vendibles.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
 
     const previous = product.imagePathname;
-    product.imageUrl = undefined;
-    product.imagePathname = undefined;
-    await product.save();
+    await this.vendibles.actualizar(id, { imageUrl: null, imagePathname: null });
     if (previous) await this.storage.remove(previous);
     return this.getOrFail(product.id);
   }
@@ -326,26 +297,8 @@ export class CatalogService {
    * inventario vinculado (sku + barcode) para que el POS pueda emparejar por
    * código de barras al escanear.
    */
-  listSellable(): Promise<CatalogProductDocument[]> {
-    return this.model
-      .find({ active: true, salePrice: { $gt: 0 } })
-      .populate({ path: 'categoryId', select: 'name', model: this.categoryModel })
-      .populate({
-        path: 'inventoryProductId',
-        select: 'sku barcode variantOf variantAttrs',
-        model: this.productModel,
-        // Segundo nivel: el producto "padre" que agrupa las variantes. Es lo
-        // que permite al POS juntar las quince filas de una camisa en una sola
-        // tarjeta con selector de talla, en vez de inundar la rejilla con una
-        // tarjeta por combinación.
-        populate: {
-          path: 'variantOf',
-          select: 'name sku variantAxes',
-          model: this.productModel,
-        },
-      })
-      .sort({ name: 1 })
-      .exec();
+  listSellable(): Promise<ProductoVendibleData[]> {
+    return this.vendibles.listarVendibles();
   }
 
   /**
@@ -355,10 +308,8 @@ export class CatalogService {
   async loadSellableOrFail(
     id: string,
     opts: { allowInactive?: boolean } = {},
-  ): Promise<CatalogProductDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  ): Promise<ProductoVendibleData> {
+    const doc = await this.vendibles.buscarPorId(id);
     if (!doc) throw new NotFoundException('Producto no encontrado');
     // `allowInactive`: venta offline ya cobrada que se registra con lo que se
     // cobró (autorizada); el precio lo pone el comprobante, no la ficha.
@@ -377,7 +328,7 @@ export class CatalogService {
    * para calcular disponibilidad y descontar del inventario en cada venta.
    */
   componentsOf(
-    product: CatalogProductDocument,
+    product: ProductoVendibleData,
     qty = 1,
   ): { productId: string; qty: number }[] {
     if (product.sourceType === 'inventory') {
@@ -392,7 +343,7 @@ export class CatalogService {
       ];
     }
     return product.recipe.map((line) => ({
-      productId: line.productId.toString(),
+      productId: refId(line.productId),
       qty: line.qty * qty,
     }));
   }
@@ -411,7 +362,7 @@ export class CatalogService {
    *    `componentsOf`, dejar el empaque fuera resuelve eso solo.
    */
   packagingOf(
-    product: CatalogProductDocument,
+    product: ProductoVendibleData,
     qty = 1,
   ): { productId: string; qty: number }[] {
     return (product.packaging ?? []).map((line) => ({
@@ -431,22 +382,9 @@ export class CatalogService {
   async packagingSeedFor(
     lines: { productId: string; qty: number }[],
   ): Promise<{ productId: string; name: string; qty: number }[]> {
-    const ids = lines
-      .map((l) => l.productId)
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => new Types.ObjectId(id));
-    if (ids.length === 0) return [];
-
-    const products = await this.model
-      .find({ _id: { $in: ids } })
-      .select('packaging')
-      .populate({
-        path: 'packaging.productId',
-        select: PRODUCT_POPULATE,
-        model: this.productModel,
-      })
-      .exec();
-    const byId = new Map(products.map((p) => [String(p._id), p]));
+    const products = await this.vendibles.listarEmpaques(lines.map((l) => l.productId));
+    if (products.length === 0) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
 
     const qty = new Map<string, number>();
     const names = new Map<string, string>();
@@ -456,8 +394,8 @@ export class CatalogService {
       for (const packLine of product.packaging ?? []) {
         const id = refId(packLine.productId);
         qty.set(id, (qty.get(id) ?? 0) + packLine.qty * line.qty);
-        const ref = packLine.productId as unknown as { name?: string } | null;
-        if (ref?.name) names.set(id, ref.name);
+        const ref = packLine.productId as { name?: string } | string | null;
+        if (ref && typeof ref === 'object' && ref.name) names.set(id, ref.name);
       }
     }
     return [...qty.entries()].map(([productId, total]) => ({
@@ -474,10 +412,7 @@ export class CatalogService {
    * por qué obligar a nadie a volver a decirlo.
    */
   async packagingProductIds(): Promise<string[]> {
-    const products = await this.model
-      .find({ 'packaging.0': { $exists: true } })
-      .select('packaging')
-      .exec();
+    const products = await this.vendibles.listarConEmpaque();
     const ids = new Set<string>();
     for (const product of products) {
       for (const line of product.packaging ?? []) ids.add(refId(line.productId));
@@ -490,13 +425,10 @@ export class CatalogService {
    * inventario y solo si `inventoryProductId` viene poblado, p. ej. desde
    * `listSellable`). Lo usa el POS para escanear. Las recetas no tienen barcode.
    */
-  barcodeOf(product: CatalogProductDocument): string | null {
+  barcodeOf(product: ProductoVendibleData): string | null {
     if (product.sourceType !== 'inventory') return null;
-    const ref = product.inventoryProductId as unknown as
-      | { barcode?: string }
-      | null
-      | undefined;
-    return ref?.barcode ?? null;
+    const ref = product.inventoryProductId as InventarioRef | string | null | undefined;
+    return (ref && typeof ref === 'object' ? ref.barcode : undefined) ?? null;
   }
 
   /**
@@ -507,25 +439,16 @@ export class CatalogService {
    * Que devuelva `null` es el caso normal —la inmensa mayoría de productos no
    * son variantes— y significa "píntalo como una tarjeta suelta".
    */
-  variantInfoOf(product: CatalogProductDocument): {
+  variantInfoOf(product: ProductoVendibleData): {
     groupId: string;
     groupName: string;
     attrs: Record<string, string>;
     axes: { name: string; values: string[] }[];
   } | null {
     if (product.sourceType !== 'inventory') return null;
-    const ref = product.inventoryProductId as unknown as
-      | {
-          variantAttrs?: Record<string, string>;
-          variantOf?: {
-            _id?: unknown;
-            name?: string;
-            variantAxes?: { name: string; values: string[] }[];
-          } | null;
-        }
-      | null
-      | undefined;
-    const parent = ref?.variantOf;
+    const poblado = product.inventoryProductId as InventarioRef | string | null | undefined;
+    const ref = poblado && typeof poblado === 'object' ? poblado : undefined;
+    const parent = ref?.variantOf && typeof ref.variantOf === 'object' ? (ref.variantOf as PadreVariantesRef) : undefined;
     if (!parent || !parent._id) return null;
     return {
       groupId: String(parent._id),
@@ -543,7 +466,7 @@ export class CatalogService {
     id: string,
     qty: number,
   ): Promise<{ productId: string; qty: number }[]> {
-    const product = await this.model.findById(id).exec();
+    const product = await this.vendibles.buscarPorId(id);
     if (!product) throw new NotFoundException('Producto no encontrado');
     return this.componentsOf(product, qty);
   }
@@ -559,9 +482,9 @@ export class CatalogService {
     recipe: RecipeLineDto[] | undefined,
   ): Promise<{
     sourceType: CatalogSourceType;
-    inventoryProductId?: Types.ObjectId;
+    inventoryProductId?: string;
     qtyPerUnit?: number;
-    recipe: { productId: Types.ObjectId; qty: number }[];
+    recipe: LineaRecetaNueva[];
     /** SKU heredado del ítem de inventario (solo en modo inventario). */
     sku?: string;
   }> {
@@ -583,7 +506,7 @@ export class CatalogService {
       const item = await this.loadInventoryItemOrFail(inventoryProductId);
       return {
         sourceType,
-        inventoryProductId: new Types.ObjectId(inventoryProductId),
+        inventoryProductId,
         qtyPerUnit: qtyPerUnit && qtyPerUnit > 0 ? qtyPerUnit : 1,
         recipe: [],
         sku: item.sku,
@@ -596,7 +519,7 @@ export class CatalogService {
       throw new BadRequestException('Agrega al menos un ingrediente a la receta');
     }
     for (const line of lines) {
-      await this.loadInventoryItemOrFail(line.productId.toString());
+      await this.loadInventoryItemOrFail(line.productId);
     }
     return { sourceType, qtyPerUnit: undefined, recipe: lines };
   }
@@ -611,11 +534,11 @@ export class CatalogService {
    */
   private async resolvePackaging(
     packaging: RecipeLineDto[] | undefined,
-  ): Promise<{ productId: Types.ObjectId; qty: number }[]> {
+  ): Promise<LineaRecetaNueva[]> {
     if (!packaging || packaging.length === 0) return [];
     const lines = this.mergeRecipe(packaging);
     for (const line of lines) {
-      await this.loadInventoryItemOrFail(line.productId.toString());
+      await this.loadInventoryItemOrFail(line.productId);
     }
     return lines;
   }
@@ -623,7 +546,7 @@ export class CatalogService {
   /** Suma cantidades de ingredientes repetidos para no dejar líneas dobles. */
   private mergeRecipe(
     recipe: RecipeLineDto[],
-  ): { productId: Types.ObjectId; qty: number }[] {
+  ): LineaRecetaNueva[] {
     const byProduct = new Map<string, number>();
     for (const line of recipe) {
       byProduct.set(
@@ -632,7 +555,7 @@ export class CatalogService {
       );
     }
     return [...byProduct.entries()].map(([productId, qty]) => ({
-      productId: new Types.ObjectId(productId),
+      productId,
       qty,
     }));
   }
@@ -674,10 +597,8 @@ export class CatalogService {
    * para este ítem, no se duplica.
    */
   async syncFromInventory(product: ProductoData): Promise<void> {
-    const productId = new Types.ObjectId(product.id);
-    const categoryId = product.categoryId
-      ? new Types.ObjectId(product.categoryId)
-      : undefined;
+    const productId = product.id;
+    const categoryId = product.categoryId || undefined;
     const price = product.salePrice ?? 0;
     const isParent = Boolean(
       product.variantAxes && product.variantAxes.length > 0,
@@ -690,16 +611,14 @@ export class CatalogService {
     const sellable =
       product.active && price > 0 && !isParent && !product.isPackaging;
 
-    const existingAuto = await this.model
-      .findOne({ inventoryProductId: productId, autoFromInventory: true })
-      .exec();
+    const existingAuto = await this.vendibles.buscarAutomaticoDeInventario(productId);
 
     if (!sellable) {
       // Dejó de ser vendible: se retira del POS (las ventas ya guardan su propio
       // snapshot, así que borrar el vendible no afecta el histórico).
       if (existingAuto) {
         const pathname = existingAuto.imagePathname;
-        await existingAuto.deleteOne();
+        await this.vendibles.eliminar(existingAuto.id);
         if (pathname) await this.storage.remove(pathname);
       }
       return;
@@ -708,29 +627,25 @@ export class CatalogService {
     const sku = product.sku.trim().toUpperCase();
 
     if (existingAuto) {
-      existingAuto.sku = sku;
-      existingAuto.name = product.name;
-      existingAuto.categoryId = categoryId;
-      existingAuto.salePrice = price;
-      existingAuto.sourceType = 'inventory';
-      existingAuto.inventoryProductId = productId;
-      existingAuto.qtyPerUnit = 1;
-      existingAuto.active = true;
-      await existingAuto.save();
+      await this.vendibles.actualizar(existingAuto.id, {
+        sku,
+        name: product.name,
+        categoryId: categoryId ?? null,
+        salePrice: price,
+        sourceType: 'inventory',
+        inventoryProductId: productId,
+        qtyPerUnit: 1,
+        active: true,
+      });
       return;
     }
 
     // No dupliques un vendible que el usuario ya creó a mano para este ítem o
     // que ya usa este SKU (el índice de SKU es único, además).
-    const manual = await this.model
-      .findOne({
-        autoFromInventory: { $ne: true },
-        $or: [{ inventoryProductId: productId }, { sku }],
-      })
-      .exec();
+    const manual = await this.vendibles.buscarManualDeInventarioOSku(productId, sku);
     if (manual) return;
 
-    await this.model.create({
+    await this.vendibles.crear({
       sku,
       name: product.name,
       categoryId,
@@ -756,21 +671,14 @@ export class CatalogService {
    * ingredientes al vender y no representa al terminado en bodega.
    */
   async listByInventoryProducts(
-    productIds: (Types.ObjectId | string)[],
-  ): Promise<Map<string, CatalogProductDocument>> {
+    productIds: { toString(): string }[],
+  ): Promise<Map<string, ProductoVendibleData>> {
     if (productIds.length === 0) return new Map();
-    const rows = await this.model
-      .find({
-        sourceType: 'inventory',
-        inventoryProductId: {
-          $in: productIds.map((id) => new Types.ObjectId(id)),
-        },
-      })
-      .exec();
+    const rows = await this.vendibles.listarPorInventario(productIds.map((id) => String(id)));
     return new Map(
       rows
         .filter((r) => r.inventoryProductId)
-        .map((r) => [r.inventoryProductId!.toString(), r]),
+        .map((r) => [refId(r.inventoryProductId), r]),
     );
   }
 
@@ -779,12 +687,8 @@ export class CatalogService {
    * eliminó. Solo borra el automático; un vendible manual (o una receta que use
    * el ítem) es responsabilidad del usuario.
    */
-  async removeForInventory(productId: Types.ObjectId | string): Promise<void> {
-    const id =
-      typeof productId === 'string' ? new Types.ObjectId(productId) : productId;
-    await this.model
-      .deleteMany({ inventoryProductId: id, autoFromInventory: true })
-      .exec();
+  async removeForInventory(productId: { toString(): string }): Promise<void> {
+    await this.vendibles.eliminarAutomaticosDeInventario(String(productId));
   }
 
   /** Carga el ítem de inventario (para heredar su SKU) o lanza 400 claro. */

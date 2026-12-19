@@ -17,6 +17,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { CatalogService } from './catalog.service';
+import { vendiblesEnMemoria } from '../testing/repositorios-en-memoria.test';
 import type { ProductoData } from '../../inventory/domain/producto';
 
 /**
@@ -30,10 +31,11 @@ import type { ProductoData } from '../../inventory/domain/producto';
  * declara que algo se vende; el tipo de ítem no decide.
  *
  * El servicio se instancia DIRECTAMENTE con dependencias mockeadas:
- * (model, productModel, categoryModel, inventory, storage).
+ * (vendibles, inventory, storage).
  */
 describe('CatalogService.syncFromInventory · qué se vende solo', () => {
   const productId = new Types.ObjectId();
+  const idItem = productId.toString();
 
   /** Ítem de inventario con lo mínimo que mira la sincronización. */
   function invItem(
@@ -57,37 +59,36 @@ describe('CatalogService.syncFromInventory · qué se vende solo', () => {
     } as unknown as ProductoData;
   }
 
-  let model: any;
-  let existingAuto: any;
+  let vendibles: ReturnType<typeof vendiblesEnMemoria>;
+  let storage: { remove: ReturnType<typeof vi.fn> };
   let service: CatalogService;
 
-  beforeEach(() => {
-    existingAuto = null;
-    model = {
-      // Primera llamada: ¿hay ya un vendible automático? Segunda: ¿uno manual?
-      findOne: vi.fn(() => ({ exec: () => Promise.resolve(existingAuto) })),
-      create: vi.fn().mockResolvedValue({}),
-    };
-    service = new CatalogService(
-      model as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
+  /** Siembra el vendible AUTOMÁTICO que ya existe para el ítem. */
+  function conAutomatico(extra: Record<string, unknown> = {}) {
+    vendibles.filas.push(
+      ...vendiblesEnMemoria([
+        { sku: 'COCA400', inventoryProductId: idItem, autoFromInventory: true, salePrice: 3_000, ...extra },
+      ]).filas,
     );
+  }
+
+  beforeEach(() => {
+    vendibles = vendiblesEnMemoria();
+    storage = { remove: vi.fn().mockResolvedValue(undefined) };
+    service = new CatalogService(vendibles as never, {} as never, storage as never);
   });
 
   it('publica en el POS un "Producto" de inventario (ingredient) con precio', async () => {
     await service.syncFromInventory(invItem());
 
-    expect(model.create).toHaveBeenCalledOnce();
-    expect(model.create).toHaveBeenCalledWith(
+    expect(vendibles.crear).toHaveBeenCalledOnce();
+    expect(vendibles.crear).toHaveBeenCalledWith(
       expect.objectContaining({
         sku: 'COCA400',
         name: 'Coca-Cola 400ml',
         salePrice: 3_000,
         sourceType: 'inventory',
-        inventoryProductId: productId,
+        inventoryProductId: idItem,
         qtyPerUnit: 1,
         autoFromInventory: true,
       }),
@@ -97,25 +98,25 @@ describe('CatalogService.syncFromInventory · qué se vende solo', () => {
   it('sigue publicando las variantes de retail, que son itemType product', async () => {
     await service.syncFromInventory(invItem({ itemType: 'product' }));
 
-    expect(model.create).toHaveBeenCalledOnce();
+    expect(vendibles.crear).toHaveBeenCalledOnce();
   });
 
   it('publica también un montaje con precio (lo que sale de Producción)', async () => {
     await service.syncFromInventory(invItem({ itemType: 'assembly' }));
 
-    expect(model.create).toHaveBeenCalledOnce();
+    expect(vendibles.crear).toHaveBeenCalledOnce();
   });
 
   it('no publica un insumo sin precio de venta', async () => {
     await service.syncFromInventory(invItem({ salePrice: undefined }));
 
-    expect(model.create).not.toHaveBeenCalled();
+    expect(vendibles.crear).not.toHaveBeenCalled();
   });
 
   it('no publica un ítem inactivo', async () => {
     await service.syncFromInventory(invItem({ active: false }));
 
-    expect(model.create).not.toHaveBeenCalled();
+    expect(vendibles.crear).not.toHaveBeenCalled();
   });
 
   it('no publica el padre-plantilla de variantes: agrupa, no se vende', async () => {
@@ -123,28 +124,45 @@ describe('CatalogService.syncFromInventory · qué se vende solo', () => {
       invItem({ variantAxes: [{ name: 'Talla', values: ['M', 'L'] }] }),
     );
 
-    expect(model.create).not.toHaveBeenCalled();
+    expect(vendibles.crear).not.toHaveBeenCalled();
   });
 
   it('retira del POS el vendible automático cuando el ítem pierde el precio', async () => {
-    existingAuto = {
-      imagePathname: undefined,
-      deleteOne: vi.fn().mockResolvedValue(undefined),
-    };
+    conAutomatico();
 
     await service.syncFromInventory(invItem({ salePrice: 0 }));
 
-    expect(existingAuto.deleteOne).toHaveBeenCalledOnce();
-    expect(model.create).not.toHaveBeenCalled();
+    expect(vendibles.eliminar).toHaveBeenCalledOnce();
+    expect(vendibles.filas).toHaveLength(0);
+    expect(vendibles.crear).not.toHaveBeenCalled();
+  });
+
+  it('al retirarlo borra también su foto del store', async () => {
+    conAutomatico({ imagePathname: 'catalogo/b1/coca.jpg' });
+
+    await service.syncFromInventory(invItem({ salePrice: 0 }));
+
+    expect(storage.remove).toHaveBeenCalledWith('catalogo/b1/coca.jpg');
   });
 
   it('no duplica: si ya hay un vendible, lo actualiza en vez de crear otro', async () => {
-    existingAuto = { save: vi.fn().mockResolvedValue(undefined) };
+    conAutomatico();
 
     await service.syncFromInventory(invItem({ salePrice: 4_500 }));
 
-    expect(existingAuto.save).toHaveBeenCalledOnce();
-    expect(existingAuto.salePrice).toBe(4_500);
-    expect(model.create).not.toHaveBeenCalled();
+    expect(vendibles.actualizar).toHaveBeenCalledOnce();
+    expect(vendibles.filas[0]!.salePrice).toBe(4_500);
+    expect(vendibles.crear).not.toHaveBeenCalled();
+  });
+
+  it('no pisa un vendible creado a mano para el mismo ítem', async () => {
+    vendibles.filas.push(
+      ...vendiblesEnMemoria([{ sku: 'OTRO', inventoryProductId: idItem, autoFromInventory: false }]).filas,
+    );
+
+    await service.syncFromInventory(invItem());
+
+    expect(vendibles.crear).not.toHaveBeenCalled();
+    expect(vendibles.actualizar).not.toHaveBeenCalled();
   });
 });
