@@ -172,6 +172,7 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
     { provide: DEVOLUCION_REPOSITORY, useClass: DevolucionMongoRepository },
     { provide: VENTA_REPOSITORY, useClass: VentaMongoRepository },
   ],
-  exports: [SalesService, OrdersService, SaleReturnsService, DevolucionesVaradasBarrido],
+  // CONTADOR_REPOSITORY: compras y producción toman sus consecutivos de aquí.
+  exports: [SalesService, OrdersService, SaleReturnsService, DevolucionesVaradasBarrido, CONTADOR_REPOSITORY],
 })
 export class SalesModule {}

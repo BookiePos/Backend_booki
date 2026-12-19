@@ -4,15 +4,9 @@ import {
   PurchaseOrder,
   PurchaseOrderSchema,
 } from './infrastructure/schemas/purchase-order.schema';
-import {
-  FinancePayable,
-  FinancePayableSchema,
-} from '../finance/infrastructure/schemas/finance-payable.schema';
-import {
-  Counter,
-  CounterSchema,
-} from '../sales/infrastructure/schemas/counter.schema';
-import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
+import { FinanceModule } from '../finance/finance.module';
+import { SalesModule } from '../sales/sales.module';
+import { SedesModule } from '../sedes/sedes.module';
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { ControlModule } from '../control/control.module';
 import { CoreTaxModule } from '../core-tax/core-tax.module';
@@ -20,6 +14,8 @@ import { CoreLedgerModule } from '../core-ledger/core-ledger.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { PurchasingService } from './application/purchasing.service';
 import { PurchasingController } from './infrastructure/purchasing.controller';
+import { ORDEN_COMPRA_REPOSITORY } from './domain/repositories/orden-compra.repository';
+import { OrdenCompraMongoRepository } from './infrastructure/mongo/orden-compra.mongo-repository';
 
 @Module({
   imports: [
@@ -28,15 +24,20 @@ import { PurchasingController } from './infrastructure/purchasing.controller';
     CoreLedgerModule,
     InventoryModule,
     ControlModule,
+    // Exportan los repositorios de cuentas por pagar (finanzas) y contadores
+    // (ventas) que usa la recepción; SedesModule, el perfil fiscal de la sede.
+    FinanceModule,
+    SalesModule,
+    SedesModule,
     TenantMongooseModule.forFeature([
       { name: PurchaseOrder.name, schema: PurchaseOrderSchema },
-      { name: FinancePayable.name, schema: FinancePayableSchema },
-      { name: Counter.name, schema: CounterSchema },
-      { name: Sede.name, schema: SedeSchema },
     ]),
   ],
   controllers: [PurchasingController],
-  providers: [PurchasingService],
-  exports: [PurchasingService],
+  providers: [
+    PurchasingService,
+    { provide: ORDEN_COMPRA_REPOSITORY, useClass: OrdenCompraMongoRepository },
+  ],
+  exports: [PurchasingService, ORDEN_COMPRA_REPOSITORY],
 })
 export class PurchasingModule {}

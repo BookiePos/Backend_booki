@@ -1,22 +1,26 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  PurchaseOrder,
-  PurchaseOrderDocument,
-} from '../infrastructure/schemas/purchase-order.schema';
+  ORDEN_COMPRA_REPOSITORY,
+  type OrdenCompraRepository,
+} from '../domain/repositories/orden-compra.repository';
+import type {
+  OrdenCompraData,
+  RecepcionData,
+  RenglonCompraData,
+} from '../domain/compras';
 import {
-  Counter,
-  CounterDocument,
-} from '../../sales/infrastructure/schemas/counter.schema';
+  CONTADOR_REPOSITORY,
+  type ContadorRepository,
+} from '../../sales/domain/repositories/contador.repository';
 import {
-  FinancePayable,
-  FinancePayableDocument,
-} from '../../finance/infrastructure/schemas/finance-payable.schema';
+  CUENTA_PAGAR_REPOSITORY,
+  type CuentaPagarRepository,
+} from '../../finance/domain/repositories/cuenta-pagar.repository';
 import { StockService } from '../../inventory/application/stock.service';
 import { ProductsService } from '../../inventory/application/products.service';
 import { TaxService } from '../../core-tax/application/tax.service';
@@ -27,10 +31,7 @@ import {
   assertSedeAccess,
 } from '../../core-auth/domain/sede-access';
 import { PurchaseOrderStatus } from '../domain/purchasing.constants';
-import {
-  Sede,
-  SedeDocument,
-} from '../../sedes/infrastructure/schemas/sede.schema';
+import { SedesService } from '../../sedes/application/sedes.service';
 import { BusinessService } from '../../control/application/business.service';
 import { perfilFiscalDeSede } from '../../core-tax/application/perfil-fiscal';
 import { admiteIvaDescontable } from '../../core-tax/domain/sale-tax';
@@ -46,19 +47,18 @@ import { contar } from '../../../shared/texto/contar';
 @Injectable()
 export class PurchasingService {
   constructor(
-    @InjectModel(PurchaseOrder.name)
-    private readonly orders: Model<PurchaseOrderDocument>,
-    @InjectModel(FinancePayable.name)
-    private readonly payables: Model<FinancePayableDocument>,
-    @InjectModel(Counter.name)
-    private readonly counterModel: Model<CounterDocument>,
+    @Inject(ORDEN_COMPRA_REPOSITORY)
+    private readonly orders: OrdenCompraRepository,
+    @Inject(CUENTA_PAGAR_REPOSITORY)
+    private readonly payables: CuentaPagarRepository,
+    @Inject(CONTADOR_REPOSITORY)
+    private readonly contadores: ContadorRepository,
     private readonly stock: StockService,
     private readonly products: ProductsService,
     private readonly tax: TaxService,
     private readonly ledgerPosting: LedgerPostingService,
     /** Responsabilidad de IVA de la sede: decide si el IVA de la compra descuenta. */
-    @InjectModel(Sede.name)
-    private readonly sedeModel: Model<SedeDocument>,
+    private readonly sedes: SedesService,
     /** Control-plane: el giro del negocio cuando el token no lo trae. */
     private readonly businesses: BusinessService,
   ) {}
@@ -69,14 +69,8 @@ export class PurchasingService {
    * el reuso de números al borrar docs o bajo concurrencia (campo unique).
    */
   private async nextNumber(): Promise<string> {
-    const counter = await this.counterModel
-      .findOneAndUpdate(
-        { _id: 'purchase_order' },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true },
-      )
-      .exec();
-    return `OC-${String(counter.seq).padStart(6, '0')}`;
+    const seq = await this.contadores.siguiente('purchase_order');
+    return `OC-${String(seq).padStart(6, '0')}`;
   }
 
   /**
@@ -89,7 +83,7 @@ export class PurchasingService {
    * que el inventario sepa convertir al recibir.
    */
   private async buildLines(dtoLines: PurchaseLineDto[]) {
-    const lines = [];
+    const lines: RenglonCompraData[] = [];
     let subtotal = 0;
     let taxAmount = 0;
     for (const l of dtoLines) {
@@ -131,7 +125,7 @@ export class PurchasingService {
       }
 
       lines.push({
-        productId: l.productId ? new Types.ObjectId(l.productId) : undefined,
+        productId: l.productId,
         description: l.description,
         qty: l.qty,
         qtyReceived: 0,
@@ -150,17 +144,15 @@ export class PurchasingService {
   async create(
     dto: CreatePurchaseOrderDto,
     user: JwtUser,
-  ): Promise<PurchaseOrderDocument> {
+  ): Promise<OrdenCompraData> {
     assertSedeAccess(user, dto.sedeId);
     const { lines, subtotal, taxAmount, total } = await this.buildLines(
       dto.lines,
     );
-    return this.orders.create({
+    return this.orders.crear({
       number: await this.nextNumber(),
-      sedeId: new Types.ObjectId(dto.sedeId),
-      supplierId: dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined,
+      sedeId: dto.sedeId,
+      supplierId: dto.supplierId,
       supplierName: dto.supplierName,
       status: dto.send ? 'sent' : 'draft',
       issueDate: dto.issueDate,
@@ -177,20 +169,17 @@ export class PurchasingService {
   async list(
     user: JwtUser,
     query: { sedeId?: string; status?: PurchaseOrderStatus },
-  ): Promise<PurchaseOrderDocument[]> {
-    const filter: Record<string, unknown> = {};
-    const scope = this.resolveScope(user, query.sedeId);
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.status) filter.status = query.status;
-    return this.orders.find(filter).sort({ createdAt: -1 }).exec();
+  ): Promise<OrdenCompraData[]> {
+    return this.orders.listar({
+      sedeIds: this.resolveScope(user, query.sedeId),
+      estado: query.status,
+    });
   }
 
-  async get(id: string, user: JwtUser): Promise<PurchaseOrderDocument> {
-    const po = await this.orders.findById(id).exec();
+  async get(id: string, user: JwtUser): Promise<OrdenCompraData> {
+    const po = await this.orders.buscarPorId(id);
     if (!po) throw new NotFoundException('Orden de compra no encontrada');
-    assertSedeAccess(user, po.sedeId.toString());
+    assertSedeAccess(user, po.sedeId);
     return po;
   }
 
@@ -198,52 +187,52 @@ export class PurchasingService {
     id: string,
     dto: UpdatePurchaseOrderDto,
     user: JwtUser,
-  ): Promise<PurchaseOrderDocument> {
+  ): Promise<OrdenCompraData> {
     const po = await this.get(id, user);
     if (po.status !== 'draft') {
       throw new BadRequestException(
         'Solo se puede editar una orden en borrador',
       );
     }
-    if (dto.supplierId !== undefined) {
-      po.supplierId = new Types.ObjectId(dto.supplierId);
+    const renglones = dto.lines ? await this.buildLines(dto.lines) : undefined;
+    const actualizada = await this.orders.actualizar(id, {
+      supplierId: dto.supplierId,
+      supplierName: dto.supplierName,
+      expectedDate: dto.expectedDate,
+      note: dto.note,
+      renglones,
+    });
+    if (!actualizada) {
+      throw new NotFoundException('Orden de compra no encontrada');
     }
-    if (dto.supplierName !== undefined) po.supplierName = dto.supplierName;
-    if (dto.expectedDate !== undefined) po.expectedDate = dto.expectedDate;
-    if (dto.note !== undefined) po.note = dto.note;
-    if (dto.lines) {
-      const { lines, subtotal, taxAmount, total } = await this.buildLines(
-        dto.lines,
-      );
-      po.lines = lines as unknown as typeof po.lines;
-      po.subtotal = subtotal;
-      po.taxAmount = taxAmount;
-      po.total = total;
-    }
-    await po.save();
-    return po;
+    return actualizada;
   }
 
-  async send(id: string, user: JwtUser): Promise<PurchaseOrderDocument> {
+  async send(id: string, user: JwtUser): Promise<OrdenCompraData> {
     const po = await this.get(id, user);
     if (po.status !== 'draft') {
       throw new BadRequestException('La orden ya fue enviada o procesada');
     }
-    po.status = 'sent';
-    await po.save();
+    return this.cambiarEstado(id, 'sent');
+  }
+
+  private async cambiarEstado(
+    id: string,
+    estado: PurchaseOrderStatus,
+  ): Promise<OrdenCompraData> {
+    const po = await this.orders.cambiarEstado(id, estado);
+    if (!po) throw new NotFoundException('Orden de compra no encontrada');
     return po;
   }
 
-  async cancel(id: string, user: JwtUser): Promise<PurchaseOrderDocument> {
+  async cancel(id: string, user: JwtUser): Promise<OrdenCompraData> {
     const po = await this.get(id, user);
     if (po.status === 'received' || po.status === 'partial') {
       throw new BadRequestException(
         'No se anula una orden con mercancía ya recibida',
       );
     }
-    po.status = 'cancelled';
-    await po.save();
-    return po;
+    return this.cambiarEstado(id, 'cancelled');
   }
 
   /**
@@ -267,7 +256,7 @@ export class PurchasingService {
     id: string,
     dto: ReceivePurchaseOrderDto,
     user: JwtUser,
-  ): Promise<PurchaseOrderDocument> {
+  ): Promise<OrdenCompraData> {
     const po = await this.get(id, user);
     if (po.status === 'cancelled' || po.status === 'received') {
       throw new BadRequestException(
@@ -280,8 +269,8 @@ export class PurchasingService {
     // 437 y 488 ET; NIIF Pymes 13.6). Mismo perfil fiscal que la venta.
     const descuentaIva = admiteIvaDescontable(
       await perfilFiscalDeSede(
-        { sedes: this.sedeModel, businesses: this.businesses },
-        po.sedeId.toString(),
+        { sedes: await this.sedes.list(), businesses: this.businesses },
+        po.sedeId,
       ),
     );
 
@@ -304,7 +293,7 @@ export class PurchasingService {
       }
       if (!line.productId || rl.expiresAt) continue;
       const product = await this.products
-        .getOrFail(line.productId.toString())
+        .getOrFail(line.productId)
         .catch(() => null);
       if (product?.perishable) {
         throw new BadRequestException(
@@ -331,16 +320,12 @@ export class PurchasingService {
       // recepciones concurrentes) apliquen la misma cantidad dos veces. Si
       // otro proceso ya lo recibió, findOneAndUpdate no encuentra el doc y se
       // salta el renglón (sin doble ingreso).
-      const advanced = await this.orders
-        .findOneAndUpdate(
-          {
-            _id: po._id,
-            [`lines.${rl.lineIndex}.qtyReceived`]: { $lte: line.qty - rl.qty },
-          },
-          { $inc: { [`lines.${rl.lineIndex}.qtyReceived`]: rl.qty } },
-          { new: true },
-        )
-        .exec();
+      const advanced = await this.orders.reservarAvance(
+        po.id,
+        rl.lineIndex,
+        rl.qty,
+        line.qty - rl.qty,
+      );
       if (!advanced) {
         // El renglón ya fue recibido por otra operación/reintento: no re-ingresar.
         continue;
@@ -363,8 +348,8 @@ export class PurchasingService {
         try {
           await this.stock.entry(
             {
-              productId: line.productId.toString(),
-              sedeId: po.sedeId.toString(),
+              productId: line.productId,
+              sedeId: po.sedeId,
               qty: rl.qty,
               // Sin IVA descontable, el IVA es costo: el lote lo lleva para que
               // el costo de venta (FEFO) lo recoja.
@@ -382,7 +367,7 @@ export class PurchasingService {
                 : undefined,
               lotCode: rl.lotCode,
               supplier: po.supplierName,
-              supplierId: po.supplierId?.toString(),
+              supplierId: po.supplierId,
               expiresAt: rl.expiresAt,
               note: `Recepción ${po.number}`,
             },
@@ -392,12 +377,7 @@ export class PurchasingService {
           // La entrada va en su propia transacción: si lanzó, no movió nada.
           // Se devuelve la reserva para que el renglón se pueda recibir otra
           // vez, en vez de quedar "recibido" sin mercancía.
-          await this.orders
-            .updateOne(
-              { _id: po._id },
-              { $inc: { [`lines.${rl.lineIndex}.qtyReceived`]: -rl.qty } },
-            )
-            .exec();
+          await this.orders.devolverAvance(po.id, rl.lineIndex, rl.qty);
           fallo = { descripcion: line.description, error: err };
           break;
         }
@@ -416,26 +396,24 @@ export class PurchasingService {
     // `continue`), `receivedValue` queda en 0 y NO se crea una CxP duplicada.
     // Cada recepción parcial legítima sí genera su propia CxP (comportamiento
     // esperado), enlazada al receipt vía payableId.
-    let payableId: Types.ObjectId | undefined;
+    let payableId: string | undefined;
     if (dto.generatePayable && receivedValue > 0) {
       const dueDate = dto.dueDate ?? this.addDays(dto.date, 30);
-      const [payable] = await this.payables.create([
-        {
-          sedeId: po.sedeId,
-          supplierId: po.supplierId,
-          supplierName: po.supplierName,
-          docNumber: dto.docNumber ?? po.number,
-          issueDate: dto.date,
-          dueDate,
-          amount: receivedValue + receivedTax,
-          paidAmount: 0,
-          status: 'open',
-          payments: [],
-          note: `Compra ${po.number}`,
-          createdByEmail: user.email,
-        },
-      ]);
-      payableId = payable?._id;
+      const payable = await this.payables.crear({
+        sedeId: po.sedeId,
+        supplierId: po.supplierId,
+        supplierName: po.supplierName,
+        docNumber: dto.docNumber ?? po.number,
+        issueDate: dto.date,
+        dueDate,
+        amount: receivedValue + receivedTax,
+        paidAmount: 0,
+        status: 'open',
+        payments: [],
+        note: `Compra ${po.number}`,
+        createdByEmail: user.email,
+      });
+      payableId = payable.id;
     }
 
     // Si un reintento no reservó nada (todo estaba ya recibido), no dejamos
@@ -448,9 +426,9 @@ export class PurchasingService {
     // Id propio de la recepción: estable y único aunque dos recepciones
     // concurrentes lean la orden con el mismo número de recepciones. Es el
     // sourceId del asiento, y el ledger descarta un sourceId repetido.
-    const receiptOid = new Types.ObjectId();
-    const receipt = {
-      _id: receiptOid,
+    const receiptId = this.orders.nuevoIdRecepcion();
+    const receipt: RecepcionData = {
+      _id: receiptId,
       date: dto.date,
       lines: recibidos.map((l) => ({
         lineIndex: l.lineIndex,
@@ -461,7 +439,7 @@ export class PurchasingService {
       note: dto.note,
       userEmail: user.email,
       payableId,
-    } as unknown as (typeof po.receipts)[number];
+    };
     po.receipts.push(receipt);
 
     po.status = this.computeStatus(po);
@@ -469,19 +447,14 @@ export class PurchasingService {
     // se guardan los metadatos. La recepción se AGREGA ($push): reescribir la
     // lista con $set borraría la de una recepción concurrente. Tampoco se toca
     // `lines` (evita pisar el avance persistido si hubo carrera).
-    await this.orders
-      .updateOne(
-        { _id: po._id },
-        { $push: { receipts: receipt }, $set: { status: po.status } },
-      )
-      .exec();
+    await this.orders.registrarRecepcion(po.id, receipt, po.status);
 
     // Asiento de la recepción: Inventario (+ IVA descontable) contra CxP, si se
     // generó, o contra el medio con que se pagó de contado. Best-effort.
     await this.ledgerPosting.postPurchaseReceipt({
-      receiptId: `${po._id.toString()}:${receiptOid.toString()}`,
+      receiptId: `${po.id}:${receiptId}`,
       date: dto.date,
-      sedeId: po.sedeId.toString(),
+      sedeId: po.sedeId,
       amount: descuentaIva ? receivedValue : receivedValue + receivedTax,
       ivaDescontable: descuentaIva ? receivedTax : 0,
       onCredit: !!dto.generatePayable,
@@ -502,7 +475,7 @@ export class PurchasingService {
     return po;
   }
 
-  private computeStatus(po: PurchaseOrderDocument): PurchaseOrderStatus {
+  private computeStatus(po: OrdenCompraData): PurchaseOrderStatus {
     const fullyReceived = po.lines.every((l) => l.qtyReceived >= l.qty);
     if (fullyReceived) return 'received';
     const anyReceived = po.lines.some((l) => l.qtyReceived > 0);
@@ -515,7 +488,10 @@ export class PurchasingService {
     return d.toLocaleDateString('en-CA');
   }
 
-  private resolveScope(user: JwtUser, sedeId?: string): string[] | null {
+  private resolveScope(
+    user: JwtUser,
+    sedeId?: string,
+  ): readonly string[] | null {
     if (sedeId) {
       assertSedeAccess(user, sedeId);
       return [sedeId];

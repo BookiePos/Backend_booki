@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Types } from 'mongoose';
+import { ordenesEnMemoria, nuevoIdDePrueba } from '../testing/ordenes-en-memoria.test';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -37,24 +37,23 @@ import type { BusinessType } from '../../control/domain/control.constants';
  * Se usa el `LedgerPostingService` real sobre un libro falso para ver el
  * asiento completo y que cuadre.
  *
- * Constructor: (orders, payables, counterModel, stock, products, tax,
+ * Constructor: (orders, payables, contadores, stock, products, tax,
  * ledgerPosting, sedes, businesses).
  */
 describe('PurchasingService.receive · IVA de compras', () => {
-  const sedeId = new Types.ObjectId();
-  const ARROZ = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const ARROZ = nuevoIdDePrueba();
   const user = {
     userId: 'u1',
     email: 'compras@bookipos.local',
     role: 'admin',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   /** OC de 10 arrobas de arroz a $10.000 + IVA 19 % ($19.000). */
   function orden(dosRenglones = false) {
     return {
-      _id: new Types.ObjectId(),
       id: 'oc1',
       number: 'OC-000010',
       sedeId,
@@ -74,7 +73,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
         ...(dosRenglones
           ? [
               {
-                productId: new Types.ObjectId(),
+                productId: nuevoIdDePrueba(),
                 description: 'QUESO TAJADO',
                 qty: 2,
                 qtyReceived: 0,
@@ -87,7 +86,6 @@ describe('PurchasingService.receive · IVA de compras', () => {
           : []),
       ],
       receipts: [],
-      markModified: vi.fn(),
     };
   }
 
@@ -101,22 +99,11 @@ describe('PurchasingService.receive · IVA de compras', () => {
       fallaSegunda?: boolean;
     } = {},
   ) {
-    const po: any = orden(opts.dosRenglones);
-    const orders = {
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(po) })),
-      findOneAndUpdate: vi.fn((_f: unknown, upd: any) => {
-        const [path, qty] = Object.entries(upd.$inc)[0] as [string, number];
-        const idx = Number(path.split('.')[1]);
-        const advanced = structuredClone({ lines: po.lines.map((l: any) => ({ qty: l.qty, qtyReceived: l.qtyReceived })) });
-        advanced.lines[idx].qtyReceived += qty;
-        return { exec: () => Promise.resolve(advanced) };
-      }),
-      updateOne: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-    };
+    const orders = ordenesEnMemoria([orden(opts.dosRenglones) as never]);
+    /** La orden guardada (el repositorio entrega copias). */
+    const po = orders.filas[0]!;
     const payables = {
-      create: vi.fn((docs: any[]) =>
-        Promise.resolve(docs.map((d) => ({ ...d, _id: new Types.ObjectId() }))),
-      ),
+      crear: vi.fn(async (d: any) => ({ ...d, id: nuevoIdDePrueba() })),
     };
     const stock = {
       entry: opts.entradaFalla
@@ -133,14 +120,12 @@ describe('PurchasingService.receive · IVA de compras', () => {
       post: vi.fn().mockResolvedValue(undefined),
     };
     const sedes = {
-      findById: vi.fn(() => ({
-        select: () => ({ exec: () => Promise.resolve({ responsabilidadFiscal }) }),
-      })),
+      list: vi.fn().mockResolvedValue([{ id: sedeId, responsabilidadFiscal }]),
     };
     const service = new PurchasingService(
       orders as never,
       payables as never,
-      {} as never,
+      {} as never, // contadores
       stock as never,
       // products: la recepción mira si el renglón es perecedero.
       { getOrFail: async () => ({ perishable: Boolean(opts.perishable) }) } as never,
@@ -168,7 +153,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
     );
     const calls: any[] = ctx.ledger.post.mock.calls;
     const lines: PostLine[] = calls[calls.length - 1]?.[0].lines ?? [];
-    const cxp = (): number => (ctx.payables.create.mock.calls as any)[0][0][0].amount;
+    const cxp = (): number => (ctx.payables.crear.mock.calls as any)[0][0].amount;
     const on = (code: string, side: 'debit' | 'credit') =>
       lines.filter((l) => l.accountCode === code).reduce((a, l) => a + (l[side] ?? 0), 0);
     const total = (side: 'debit' | 'credit') => lines.reduce((a, l) => a + (l[side] ?? 0), 0);
@@ -183,7 +168,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
     await expect(
       TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', recepcion, user)),
     ).rejects.toThrow(/vencimiento/);
-    expect(ctx.orders.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(ctx.orders.reservarAvance).not.toHaveBeenCalled();
     expect(ctx.stock.entry).not.toHaveBeenCalled();
   });
 
@@ -194,10 +179,8 @@ describe('PurchasingService.receive · IVA de compras', () => {
     await expect(
       TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', recepcion, user)),
     ).rejects.toThrow(/rechazó/);
-    expect(ctx.orders.updateOne).toHaveBeenCalledWith(
-      { _id: ctx.po._id },
-      { $inc: { 'lines.0.qtyReceived': -10 } },
-    );
+    expect(ctx.orders.devolverAvance).toHaveBeenCalledWith('oc1', 0, 10);
+    expect(ctx.po.lines[0]!.qtyReceived).toBe(0);
   });
 
   it('si falla el segundo renglón, el primero queda con su recepción, su CxP y su asiento', async () => {
@@ -218,16 +201,13 @@ describe('PurchasingService.receive · IVA de compras', () => {
     ).rejects.toThrow(/QUESO TAJADO.*no entró/);
 
     // CxP y asiento solo por el arroz: 100.000 + IVA 19.000.
-    expect((ctx.payables.create.mock.calls as any)[0][0][0].amount).toBe(119_000);
+    expect((ctx.payables.crear.mock.calls as any)[0][0].amount).toBe(119_000);
     expect(ctx.ledger.post).toHaveBeenCalledTimes(1);
     // La recepción lleva solo el renglón que entró.
-    const push = (ctx.orders.updateOne.mock.calls as any[]).find(([, u]) => u.$push);
-    expect(push[1].$push.receipts.lines.map((l: any) => l.lineIndex)).toEqual([0]);
+    const [, recepcion] = ctx.orders.registrarRecepcion.mock.calls[0] as any[];
+    expect(recepcion.lines.map((l: any) => l.lineIndex)).toEqual([0]);
     // Y la reserva del queso se devolvió para poder recibirlo otra vez.
-    expect(ctx.orders.updateOne).toHaveBeenCalledWith(
-      { _id: ctx.po._id },
-      { $inc: { 'lines.1.qtyReceived': -2 } },
-    );
+    expect(ctx.orders.devolverAvance).toHaveBeenCalledWith('oc1', 1, 2);
   });
 
   it('una cantidad de más se rechaza antes de que entre ningún renglón', async () => {
@@ -243,7 +223,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
       TenantContext.run(ctxTenant, () => ctx.service.receive('oc1', malo, user)),
     ).rejects.toThrow(/pendiente/);
     expect(ctx.stock.entry).not.toHaveBeenCalled();
-    expect(ctx.orders.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(ctx.orders.reservarAvance).not.toHaveBeenCalled();
   });
 
   it('a crédito, responsable de IVA: CxP por el total, IVA a la 2408, inventario a la base', async () => {
@@ -279,7 +259,7 @@ describe('PurchasingService.receive · IVA de compras', () => {
   it('de contado en efectivo: sale de Caja por el total de la factura', async () => {
     const r = await recibir('retail', 'responsable_iva', { paymentMethod: 'cash' });
 
-    expect(r.payables.create).not.toHaveBeenCalled();
+    expect(r.payables.crear).not.toHaveBeenCalled();
     expect(r.total('debit')).toBe(r.total('credit'));
     expect(r.on(ACC.CAJA, 'credit')).toBe(119_000);
     expect(r.on(ACC.BANCOS, 'credit')).toBe(0);
@@ -322,14 +302,11 @@ describe('PurchasingService.receive · IVA de compras', () => {
     const ids = (ctx.ledger.post.mock.calls as any[]).map((c) => c[0].sourceId);
     expect(ids).toHaveLength(2);
     expect(new Set(ids).size).toBe(2);
-    // La recepción se agrega ($push), no se reescribe la lista: la otra no se pierde.
-    const updates = (ctx.service as any).orders.updateOne.mock.calls as any[];
-    for (const [, upd] of updates) {
-      expect(upd.$set?.receipts).toBeUndefined();
-      expect(upd.$push?.receipts).toBeDefined();
-    }
+    // La recepción se AGREGA (registrarRecepcion), no se reescribe la lista: la otra no se pierde.
+    const guardadas = ctx.orders.registrarRecepcion.mock.calls as any[];
+    expect(guardadas).toHaveLength(2);
     // El id del asiento es el de la recepción guardada.
-    const pushed = updates.map(([, upd]) => String(upd.$push.receipts._id));
+    const pushed = guardadas.map(([, recepcion]) => String(recepcion._id));
     expect(ids.map((id: string) => id.split(':')[1])).toEqual(pushed);
   });
 });

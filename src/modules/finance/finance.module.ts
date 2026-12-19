@@ -116,6 +116,7 @@ import { FinanceController } from './infrastructure/finance.controller';
   // Lo usa el módulo de facturas por foto para registrar los renglones que no
   // son mercancía (fletes, servicios).
   // El scheduler se exporta para que CronModule lo dispare desde Vercel Cron.
-  exports: [FinanceService, RecurringExpenseScheduler],
+  // CUENTA_PAGAR_REPOSITORY: la recepción de compras crea la CxP por él.
+  exports: [FinanceService, RecurringExpenseScheduler, CUENTA_PAGAR_REPOSITORY],
 })
 export class FinanceModule {}

@@ -667,7 +667,7 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.purchaseOrderId = order._id as Types.ObjectId;
+      scan.appliedTo.purchaseOrderId = new Types.ObjectId(order.id);
       await scan.save();
     }
 

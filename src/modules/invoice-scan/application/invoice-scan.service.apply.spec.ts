@@ -42,6 +42,8 @@ import type {
  * products, purchasing, finance).
  */
 describe('InvoiceScanService.apply', () => {
+  /** Id de la orden de compra que devuelve el servicio de compras (cadena de Mongo). */
+  const PO_ID = new Types.ObjectId().toString();
   const sedeId = new Types.ObjectId().toString();
   const supplierId = new Types.ObjectId();
   const productId = new Types.ObjectId();
@@ -157,8 +159,8 @@ describe('InvoiceScanService.apply', () => {
       },
       purchasing: {
         create: vi.fn().mockResolvedValue({
-          id: 'po1',
-          _id: new Types.ObjectId(),
+          id: PO_ID,
+          _id: PO_ID,
         }),
         // Orden recién creada: nada recibido todavía.
         get: vi.fn().mockResolvedValue({

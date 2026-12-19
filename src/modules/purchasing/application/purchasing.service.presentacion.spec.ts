@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Types } from 'mongoose';
+import { ordenesEnMemoria, nuevoIdDePrueba } from '../testing/ordenes-en-memoria.test';
 
 // SWC emite `Object` como metadata para los @Prop() con uniones de literales y
 // @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
@@ -37,19 +37,19 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * cambia es lo que entra al inventario al recibir.
  *
  * Constructor:
- *   (orders, payables, counterModel, stock, products, tax, ledgerPosting,
+ *   (orders, payables, contadores, stock, products, tax, ledgerPosting,
  *    sedes, businesses)
  */
 describe('PurchasingService · compra en presentación', () => {
-  const sedeId = new Types.ObjectId();
-  const HARINA = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const HARINA = nuevoIdDePrueba();
 
   const user: JwtUser = {
     userId: 'u1',
     email: 'compras@bookipos.local',
     name: 'Compras',
     role: 'admin',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
@@ -65,27 +65,18 @@ describe('PurchasingService · compra en presentación', () => {
     };
   }
 
-  let creada: any;
+  let orders: ReturnType<typeof ordenesEnMemoria>;
   let stock: any;
   let service: PurchasingService;
 
   function build(product: unknown = harina()) {
-    creada = undefined;
+    orders = ordenesEnMemoria();
     stock = { entry: vi.fn().mockResolvedValue(undefined) };
 
     service = new PurchasingService(
-      {
-        create: vi.fn((doc: any) => {
-          creada = { ...doc, _id: new Types.ObjectId() };
-          return Promise.resolve(creada);
-        }),
-      } as never,
+      orders as never,
       {} as never, // payables
-      {
-        findOneAndUpdate: vi.fn(() => ({
-          exec: () => Promise.resolve({ seq: 1 }),
-        })),
-      } as never,
+      { siguiente: vi.fn().mockResolvedValue(1) } as never,
       stock as never,
       {
         getOrFail: vi.fn(() => {
@@ -98,24 +89,23 @@ describe('PurchasingService · compra en presentación', () => {
         postPurchase: vi.fn(),
         postPurchaseReceipt: vi.fn().mockResolvedValue(undefined),
       } as never,
-      {
-        findById: vi.fn(() => ({
-          select: () => ({ exec: () => Promise.resolve(null) }),
-        })),
-      } as never,
+      { list: vi.fn().mockResolvedValue([]) } as never,
       { findById: async () => null } as never,
     );
   }
 
+  /** La orden que quedó guardada. */
+  const creada = () => orders.filas[0]!;
+
   /** Orden de 3 bultos a $95.000 el bulto. */
   function orden(extra: Record<string, unknown> = {}) {
     return {
-      sedeId: sedeId.toString(),
+      sedeId,
       supplierName: 'Molinos del Valle',
       issueDate: '2026-09-12',
       lines: [
         {
-          productId: HARINA.toString(),
+          productId: HARINA,
           description: 'HARINA DE TRIGO',
           qty: 3,
           unitCost: 95_000,
@@ -134,10 +124,10 @@ describe('PurchasingService · compra en presentación', () => {
     build();
     await service.create(orden(), user);
 
-    expect(creada.lines[0].qty).toBe(3);
-    expect(creada.lines[0].unitCost).toBe(95_000);
-    expect(creada.lines[0].inPurchaseUnits).toBe(true);
-    expect(creada.subtotal).toBe(285_000);
+    expect(creada().lines[0]!.qty).toBe(3);
+    expect(creada().lines[0]!.unitCost).toBe(95_000);
+    expect(creada().lines[0]!.inPurchaseUnits).toBe(true);
+    expect(creada().subtotal).toBe(285_000);
   });
 
   it('congela la presentación en el renglón, no la deja colgando del producto', async () => {
@@ -146,8 +136,8 @@ describe('PurchasingService · compra en presentación', () => {
     build();
     await service.create(orden(), user);
 
-    expect(creada.lines[0].purchaseUnit).toBe('bulto');
-    expect(creada.lines[0].purchaseFactor).toBe(25_000);
+    expect(creada().lines[0]!.purchaseUnit).toBe('bulto');
+    expect(creada().lines[0]!.purchaseFactor).toBe(25_000);
   });
 
   it('un producto sin presentación definida es 400, no factor 1', async () => {
@@ -184,9 +174,9 @@ describe('PurchasingService · compra en presentación', () => {
     // inventario en gramos; quien traduce es `StockService.entry`, con la marca
     // que el renglón trae.
     build();
-    const po: any = {
-      _id: new Types.ObjectId(),
+    orders.filas.push({
       id: 'oc1',
+      _id: 'oc1',
       number: 'OC-000001',
       sedeId,
       supplierName: 'Molinos del Valle',
@@ -202,15 +192,7 @@ describe('PurchasingService · compra en presentación', () => {
         },
       ],
       receipts: [],
-      save: vi.fn().mockResolvedValue(undefined),
-      markModified: vi.fn(),
-    };
-    const orders: any = (service as never as { orders: unknown }).orders;
-    orders.findById = vi.fn(() => ({ exec: () => Promise.resolve(po) }));
-    orders.findOneAndUpdate = vi.fn(() => ({
-      exec: () => Promise.resolve(po),
-    }));
-    orders.updateOne = vi.fn(() => ({ exec: () => Promise.resolve({}) }));
+    } as never);
 
     await service.receive(
       'oc1',
@@ -242,8 +224,8 @@ describe('PurchasingService · compra en presentación', () => {
       user,
     );
 
-    expect(creada.lines[0].inPurchaseUnits).toBe(false);
-    expect(creada.lines[0].purchaseUnit).toBeUndefined();
-    expect(creada.subtotal).toBe(300_000);
+    expect(creada().lines[0]!.inPurchaseUnits).toBe(false);
+    expect(creada().lines[0]!.purchaseUnit).toBeUndefined();
+    expect(creada().subtotal).toBe(300_000);
   });
 });
