@@ -131,6 +131,16 @@ describe('SedeMongoRepository', () => {
     await expect(repo.guardar(ID, { code: 'B' })).rejects.toBeInstanceOf(SedeCodigoDuplicadoError);
   });
 
+  it('guardar: emisorId se guarda como ObjectId (el esquema lo deja Mixed y no convierte)', async () => {
+    const doc = docDe({ _id: new Types.ObjectId(ID), code: 'A' });
+    const model: any = { findById: vi.fn(() => consulta(doc)) };
+    const emisor = new Types.ObjectId().toString();
+    await new SedeMongoRepository(model).guardar(ID, { emisorId: emisor });
+    const [, valor] = doc.set.mock.calls.find(([campo]: [string]) => campo === 'emisorId')!;
+    expect(valor).toBeInstanceOf(Types.ObjectId);
+    expect(String(valor)).toBe(emisor);
+  });
+
   it('guardar: sede inexistente o id inválido es null', async () => {
     const model: any = { findById: vi.fn(() => consulta(null)) };
     const repo = new SedeMongoRepository(model);

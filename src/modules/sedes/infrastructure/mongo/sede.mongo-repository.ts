@@ -131,6 +131,7 @@ export class SedeMongoRepository implements SedeRepository {
       const doc = await this.sedes.create({
         ...campos,
         ...(resolucionFe ? { resolucionFe } : {}),
+        ...(campos.emisorId ? { emisorId: new Types.ObjectId(campos.emisorId) } : {}),
         _id: new Types.ObjectId(id),
       } as never);
       return aPlano(doc, false);
@@ -145,7 +146,10 @@ export class SedeMongoRepository implements SedeRepository {
     const doc = await this.sedes.findById(id).exec();
     if (!doc) return null;
     // `set` con `undefined` borra el campo, como asignarlo al documento.
-    for (const [campo, valor] of Object.entries(cambios)) doc.set(campo, valor);
+    // `emisorId` es Mixed en el esquema (no convierte): se guarda ObjectId, como antes.
+    for (const [campo, valor] of Object.entries(cambios)) {
+      doc.set(campo, campo === 'emisorId' && valor ? new Types.ObjectId(String(valor)) : valor);
+    }
     try {
       await doc.save();
     } catch (err) {
