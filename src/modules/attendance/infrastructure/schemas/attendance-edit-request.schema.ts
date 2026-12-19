@@ -4,12 +4,13 @@ import { HydratedDocument, Types } from 'mongoose';
 export type AttendanceEditRequestDocument =
   HydratedDocument<AttendanceEditRequest>;
 
-export const EDIT_REQUEST_STATUSES = [
-  'pending', // solicitada por el trabajador, a la espera de revisión
-  'approved', // aprobada; sus horas ya se aplicaron al registro
-  'rejected', // rechazada; el registro no cambia
-] as const;
-export type EditRequestStatus = (typeof EDIT_REQUEST_STATUSES)[number];
+import {
+  EDIT_REQUEST_STATUSES,
+  EditRequestStatus,
+} from '../../domain/attendance.constants';
+
+export { EDIT_REQUEST_STATUSES };
+export type { EditRequestStatus };
 
 /**
  * Solicitud de un trabajador para corregir sus horas ya registradas (que son

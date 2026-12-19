@@ -44,6 +44,9 @@ export function empleadosEnMemoria(iniciales: Partial<EmpleadoData>[] = []) {
     ),
     buscarPorId: vi.fn(async (id: string) => filas.find((f) => f.id === id) ?? null),
     buscarPorIds: vi.fn(async (ids: readonly string[]) => filas.filter((f) => ids.includes(f.id))),
+    listarActivosDeSede: vi.fn(async (sedeId: string) =>
+      filas.filter((f) => f.sedeId === sedeId && f.status === 'activo'),
+    ),
     listarActivosResumen: vi.fn(async () =>
       filas.filter((f) => f.status === 'activo').map((f) => ({
         _id: f.id,

@@ -2,22 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
 
-// SWC emite `Object` como metadata para los @Prop() con uniones de literales y
-// @nestjs/mongoose revienta al importar los esquemas. Mismo patrón que el resto
-// de las pruebas.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { AttendanceService } from './attendance.service';
+import { asistenciaEnMemoria } from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 
 /**
@@ -31,8 +18,8 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  * Sin esa regla, cualquiera con acceso a la caja podría reescribir su hora de
  * entrada al final del turno y cobrar horas que no trabajó.
  *
- * El servicio se instancia DIRECTAMENTE con dependencias mockeadas. El
- * constructor es: (model, editRequests, employees, sedes).
+ * El servicio se instancia DIRECTAMENTE con repositorios en memoria. El
+ * constructor es: (asistencia, solicitudes, empleados, sedes).
  */
 describe('AttendanceService.upsert · registro write-once', () => {
   const SEDE = new Types.ObjectId();
@@ -47,35 +34,23 @@ describe('AttendanceService.upsert · registro write-once', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  let model: any;
+  let asistencia: ReturnType<typeof asistenciaEnMemoria>;
   let service: AttendanceService;
 
   /** Marca ya guardada para ese empleado y día, o `null` si no hay ninguna. */
   function build(existente: Record<string, unknown> | null) {
-    model = {
-      findOne: vi.fn(() => ({ exec: () => Promise.resolve(existente) })),
-      findOneAndUpdate: vi.fn(() => ({
-        exec: () => Promise.resolve({ _id: 'rec1' }),
-      })),
-    };
-    service = new AttendanceService(
-      model as never,
-      {} as never,
-      {
-        findById: vi.fn(() => ({
-          select: () => ({
-            exec: () =>
-              Promise.resolve({ firstName: 'Ana', lastName: 'Pérez' }),
-          }),
-        })),
-      } as never,
-      {} as never,
+    asistencia = asistenciaEnMemoria(
+      existente
+        ? [{ sedeId: SEDE.toString(), employeeId: EMPLEADO.toString(), workDate: '2026-09-10', ...existente }]
+        : [],
     );
+    const empleados = empleadosEnMemoria([{ id: EMPLEADO.toString(), firstName: 'Ana', lastName: 'Pérez' }]);
+    service = new AttendanceService(asistencia as never, {} as never, empleados as never, {} as never);
   }
 
   /** Campos que se escribirían en la marca. */
   function escrito(): any {
-    return model.findOneAndUpdate.mock.calls[0][1].$set;
+    return asistencia.fijar.mock.calls[0]![1];
   }
 
   const marca = {
@@ -131,7 +106,7 @@ describe('AttendanceService.upsert · registro write-once', () => {
       await expect(
         service.upsert({ ...marca, checkIn: '08:00' } as never, user),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(asistencia.fijar).not.toHaveBeenCalled();
     });
 
     it('no deja cambiar una salida ya marcada', async () => {
@@ -140,7 +115,7 @@ describe('AttendanceService.upsert · registro write-once', () => {
       await expect(
         service.upsert({ ...marca, checkOut: '19:00' } as never, user),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(asistencia.fijar).not.toHaveBeenCalled();
     });
 
     it('remarcar la misma hora es inocuo: no rechaza ni duplica', async () => {
@@ -189,7 +164,7 @@ describe('AttendanceService.upsert · registro write-once', () => {
         user,
       ),
     ).rejects.toThrow(/sede/i);
-    expect(model.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(asistencia.fijar).not.toHaveBeenCalled();
   });
 
   it('la marca se identifica por sede, empleado y día', async () => {
@@ -197,13 +172,11 @@ describe('AttendanceService.upsert · registro write-once', () => {
 
     await service.upsert({ ...marca, checkIn: '08:00' } as never, user);
 
-    const filtro = model.findOneAndUpdate.mock.calls[0][0];
-    expect(filtro.employeeId).toBe(EMPLEADO.toString());
-    expect(filtro.workDate).toBe('2026-09-10');
-    expect(filtro.sedeId.toString()).toBe(SEDE.toString());
-    // upsert: si es la primera marca del día, se crea.
-    expect(model.findOneAndUpdate.mock.calls[0][2]).toMatchObject({
-      upsert: true,
+    const clave = asistencia.fijar.mock.calls[0]![0];
+    expect(clave).toEqual({
+      sedeId: SEDE.toString(),
+      employeeId: EMPLEADO.toString(),
+      workDate: '2026-09-10',
     });
   });
 });

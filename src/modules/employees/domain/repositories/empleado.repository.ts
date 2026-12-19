@@ -19,6 +19,9 @@ export interface EmpleadoRepository {
   /** Activos, solo lo necesario para un selector, por nombre. */
   listarActivosResumen(): Promise<EmpleadoResumen[]>;
 
+  /** Los activos de una sede, por apellido y nombre (la asistencia los lista). */
+  listarActivosDeSede(sedeId: string): Promise<EmpleadoData[]>;
+
   /** @throws EmpleadoDuplicadoError si el documento ya existe. */
   crear(cambios: CambiosEmpleado): Promise<EmpleadoData>;
 

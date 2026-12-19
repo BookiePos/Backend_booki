@@ -40,6 +40,14 @@ export class EmpleadoMongoRepository implements EmpleadoRepository {
     return docs.map(plano);
   }
 
+  async listarActivosDeSede(sedeId: string): Promise<EmpleadoData[]> {
+    const docs = await this.model
+      .find({ sedeId: oid(sedeId), status: 'activo' })
+      .sort({ lastName: 1, firstName: 1 })
+      .exec();
+    return docs.map(plano);
+  }
+
   async listarActivosResumen(): Promise<EmpleadoResumen[]> {
     const docs = await this.model
       .find({ status: 'activo' })
