@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BY_METHOD_PIPELINE } from '../modules/core-reports/application/by-method.pipeline';
+import { BY_METHOD_PIPELINE } from '../modules/core-reports/infrastructure/mongo/by-method.pipeline';
 import { Entorno, levantarEntorno } from './mongo-real';
 
 /**

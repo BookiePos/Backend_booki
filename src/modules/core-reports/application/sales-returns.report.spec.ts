@@ -6,10 +6,10 @@ import { netearVentas, TOP_PRODUCTOS } from './sales-returns.report';
  * «Ventas por día» neto de devoluciones (R3, revisión 1.16). La devolución
  * resta el día en que ocurre, como la 4175 en el libro (art. 484 ET).
  */
-const S1 = new Types.ObjectId('64b0000000000000000000a1');
-const S2 = new Types.ObjectId('64b0000000000000000000a2');
-const P1 = new Types.ObjectId('64b0000000000000000000b1');
-const P2 = new Types.ObjectId('64b0000000000000000000b2');
+const S1 = '64b0000000000000000000a1';
+const S2 = '64b0000000000000000000a2';
+const P1 = '64b0000000000000000000b1';
+const P2 = '64b0000000000000000000b2';
 
 const ventas = {
   days: [
@@ -118,9 +118,9 @@ describe('netearVentas', () => {
   });
 
   it('el top se recorta a 10 después de netear', () => {
-    const id0 = new Types.ObjectId();
+    const id0 = String(new Types.ObjectId());
     const muchos = Array.from({ length: 15 }, (_, i) => ({
-      _id: i === 0 ? id0 : new Types.ObjectId(),
+      _id: i === 0 ? id0 : String(new Types.ObjectId()),
       name: `P${i}`,
       qty: 1,
       revenue: 1_000 * (15 - i),

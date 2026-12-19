@@ -21,6 +21,9 @@ export interface OrdenProduccionRepository {
   /** `null` si no existe o el id no es válido. */
   buscarPorId(id: string): Promise<OrdenProduccionData | null>;
 
+  /** Las órdenes con alguno de esos números. */
+  buscarPorNumeros(numeros: readonly string[]): Promise<OrdenProduccionData[]>;
+
   /** Aplica los cambios y guarda (con validación). `null` si no existe. */
   actualizar(id: string, cambios: CambiosOrdenProduccion): Promise<OrdenProduccionData | null>;
 

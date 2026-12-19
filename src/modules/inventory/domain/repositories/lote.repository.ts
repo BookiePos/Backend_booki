@@ -16,6 +16,16 @@ export interface LoteRepository {
   buscarPorIds(ids: string[]): Promise<LoteData[]>;
 
   /**
+   * Lotes cuyo código contiene ese texto LITERAL (sin distinguir mayúsculas),
+   * los recibidos más recientemente primero, hasta `tope`. `sedeIds` `null` =
+   * sin restricción de sede.
+   */
+  buscarPorCodigo(textoLiteral: string, sedeIds: readonly string[] | null, tope: number): Promise<LoteData[]>;
+
+  /** Los lotes de ese producto con ese código exacto (el terminado que entró al cerrar una orden). */
+  buscarDeProductoPorCodigo(productoId: string, lotCode: string): Promise<LoteData[]>;
+
+  /**
    * Suma `qty` (a la cantidad y a la inicial) al lote que ya exista con ese
    * código y vencimiento. `null` si no hay.
    */

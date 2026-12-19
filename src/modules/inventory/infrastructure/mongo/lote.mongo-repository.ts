@@ -80,6 +80,20 @@ export class LoteMongoRepository implements LoteRepository {
     return doc ? plano(doc) : null;
   }
 
+  async buscarPorCodigo(textoLiteral: string, sedeIds: readonly string[] | null, tope: number): Promise<LoteData[]> {
+    // Texto literal escapado: sin escapar, `(a+)+$` era una regex con backtracking catastrófico.
+    const literal = textoLiteral.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const filtro: Record<string, unknown> = { lotCode: { $regex: literal, $options: 'i' } };
+    if (sedeIds) filtro.sedeId = { $in: sedeIds.map(oid) };
+    const docs = await this.lotes.find(filtro).sort({ receivedAt: -1 }).limit(tope).exec();
+    return docs.map(plano);
+  }
+
+  async buscarDeProductoPorCodigo(productoId: string, lotCode: string): Promise<LoteData[]> {
+    const docs = await this.lotes.find({ productId: oid(productoId), lotCode }).exec();
+    return docs.map(plano);
+  }
+
   async listarAbiertos(productoId: string, sedeId: string, unidad?: UnidadDeTrabajo): Promise<LoteData[]> {
     const docs = await this.lotes
       .find({ productId: oid(productoId), sedeId: oid(sedeId), qty: { $gt: 0 } })

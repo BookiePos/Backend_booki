@@ -516,3 +516,20 @@ describe('Referencias guardadas como ObjectId (el esquema las deja Mixed y no co
     expect(esOid(guardado(n).sedeId) && esOid(guardado(n).customerId)).toBe(true);
   });
 });
+
+describe('VentaMongoRepository · ventas de un lote', () => {
+  it('filtra por el lote y las sedes como ObjectId, recientes primero', async () => {
+    const lote = new Types.ObjectId();
+    const sede = new Types.ObjectId();
+    const limit = vi.fn(() => ({ exec: () => Promise.resolve([]) }));
+    const sort = vi.fn(() => ({ limit }));
+    const find = vi.fn(() => ({ sort }));
+    await new VentaMongoRepository({ find } as any).listarQueConsumieronLote(String(lote), [String(sede)], 500);
+    const filtro = (find.mock.calls[0] as any)[0];
+    expect(filtro['components.consumedLots.lotId']).toBeInstanceOf(Types.ObjectId);
+    expect(String(filtro['components.consumedLots.lotId'])).toBe(String(lote));
+    expect(filtro.sedeId.$in[0]).toBeInstanceOf(Types.ObjectId);
+    expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+    expect(limit).toHaveBeenCalledWith(500);
+  });
+});

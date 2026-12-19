@@ -1,12 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
+import { Inject, Injectable } from '@nestjs/common';
 import {
-  SaleReturn,
-  SaleReturnDocument,
-} from '../../sales/infrastructure/schemas/sale-return.schema';
-import { BY_METHOD_PIPELINE } from './by-method.pipeline';
+  VENTAS_REPORTE_REPOSITORY,
+  type VentasReporteRepository,
+} from '../domain/repositories/ventas-reporte.repository';
 import { LedgerService, TrialBalanceRow } from '../../core-ledger/application/ledger.service';
 import { balancePorSedes } from '../../core-ledger/domain/ledger-sede-scope';
 import {
@@ -16,14 +12,9 @@ import {
 } from '../../core-auth/domain/sede-access';
 import { ORIGENES_FUERA_DE_RESULTADOS } from '../../core-ledger/domain/cierre-anual';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
-import {
-  RETURNS_FACET,
-  RetornosFacet,
-  netearVentas,
-} from './sales-returns.report';
+import { netearVentas } from './sales-returns.report';
 
 /** Colombia no tiene horario de verano: el desfase es fijo. */
-const TZ = 'America/Bogota';
 const OFFSET = '-05:00';
 
 /** Una línea (cuenta) de un estado financiero. */
@@ -46,9 +37,7 @@ interface StatementLine {
 export class ReportsService {
   constructor(
     private readonly ledger: LedgerService,
-    @InjectModel(Sale.name) private readonly sales: Model<SaleDocument>,
-    @InjectModel(SaleReturn.name)
-    private readonly saleReturns: Model<SaleReturnDocument>,
+    @Inject(VENTAS_REPORTE_REPOSITORY) private readonly ventas: VentasReporteRepository,
   ) {}
 
   /** Catálogo de reportes disponibles (para la UI). */
@@ -192,136 +181,14 @@ export class ReportsService {
     query: { from?: string; to?: string; sedeId?: string },
     user: SedeScopeUser,
   ) {
-    const match: Record<string, unknown> = { status: 'completed' };
     const sedes = resolveSedeScope(user, query.sedeId);
-    if (sedes) {
-      match.sedeId = { $in: sedes.map((s) => new Types.ObjectId(s)) };
-    }
-    if (query.from || query.to) {
-      const range: Record<string, Date> = {};
-      // Día de Colombia, no del servidor (Vercel corre en UTC: lo vendido
-      // después de las 7 p. m. caía en el día siguiente).
-      if (query.from) range.$gte = new Date(`${query.from}T00:00:00${OFFSET}`);
-      if (query.to) range.$lte = new Date(`${query.to}T23:59:59.999${OFFSET}`);
-      match.createdAt = range;
-    }
-    // Un solo agregado con $facet: por día, por medio de pago, por sede y top
-    // productos. Enriquece el reporte de ventas sin varias consultas.
-    // Devoluciones con la MISMA regla de sede y fechas, sin filtro de status:
-    // restan el día en que ocurren (R3, revisión 1.16).
-    const returnsMatch: Record<string, unknown> = { ...match };
-    delete returnsMatch.status;
-    const [[facet], [retornos]] = (await Promise.all([
-      this.sales
-        .aggregate([
-          { $match: match },
-          {
-            $facet: {
-              days: [
-                {
-                  $group: {
-                    _id: {
-                      $dateToString: {
-                        format: '%Y-%m-%d',
-                        date: '$createdAt',
-                        timezone: TZ,
-                      },
-                    },
-                    revenue: { $sum: '$total' },
-                    tax: { $sum: '$taxTotal' },
-                    tickets: { $sum: 1 },
-                  },
-                },
-                { $sort: { _id: 1 } },
-              ],
-              // Por hora de Colombia (0–23), para la curva del día en Inicio.
-              // Va en bruto: las devoluciones no tienen una hora que valga
-              // comparar contra la de la venta, y la cifra del día ya sale
-              // neteada en `days`.
-              hours: [
-                {
-                  $group: {
-                    _id: { $hour: { date: '$createdAt', timezone: TZ } },
-                    revenue: { $sum: '$total' },
-                    tickets: { $sum: 1 },
-                  },
-                },
-                { $sort: { _id: 1 } },
-              ],
-              // Cobro mixto (ítem 6.9): ver `BY_METHOD_PIPELINE`.
-              byMethod: BY_METHOD_PIPELINE,
-              bySede: [
-                {
-                  $group: {
-                    _id: '$sedeId',
-                    revenue: { $sum: '$total' },
-                    tickets: { $sum: 1 },
-                  },
-                },
-                { $sort: { revenue: -1 } },
-              ],
-              topProducts: [
-                { $unwind: '$lines' },
-                {
-                  $group: {
-                    _id: '$lines.productId',
-                    name: { $first: '$lines.name' },
-                    qty: { $sum: '$lines.qty' },
-                    // Neto del descuento de línea: `lines.refund` ya va
-                    // descontado, así que restarlo de un bruto descuadraba.
-                    revenue: {
-                      $sum: {
-                        $subtract: [
-                          '$lines.lineTotal',
-                          { $ifNull: ['$lines.discountAmount', 0] },
-                        ],
-                      },
-                    },
-                  },
-                },
-                { $sort: { revenue: -1 } },
-                // Holgura para el neteo de devoluciones: el top 10 se recorta
-                // después de restarlas.
-                { $limit: 50 },
-              ],
-              totals: [
-                {
-                  $group: {
-                    _id: null,
-                    revenue: { $sum: '$total' },
-                    tax: { $sum: '$taxTotal' },
-                    tickets: { $sum: 1 },
-                  },
-                },
-              ],
-            },
-          },
-        ])
-        .exec(),
-      this.saleReturns
-        .aggregate([{ $match: returnsMatch }, { $facet: RETURNS_FACET }])
-        .exec(),
-    ])) as [
-      {
-        days: { _id: string; revenue: number; tax: number; tickets: number }[];
-        hours: { _id: number; revenue: number; tickets: number }[];
-        byMethod: {
-          _id: string;
-          revenue: number;
-          collected: number;
-          tickets: number;
-        }[];
-        bySede: { _id: Types.ObjectId; revenue: number; tickets: number }[];
-        topProducts: {
-          _id: Types.ObjectId;
-          name: string;
-          qty: number;
-          revenue: number;
-        }[];
-        totals: { revenue: number; tax: number; tickets: number }[];
-      }[],
-      RetornosFacet[],
-    ];
+    // Día de Colombia, no del servidor (Vercel corre en UTC: lo vendido
+    // después de las 7 p. m. caía en el día siguiente).
+    const { ventas: facet, retornos } = await this.ventas.agregados({
+      sedeIds: sedes,
+      desde: query.from ? new Date(`${query.from}T00:00:00${OFFSET}`) : undefined,
+      hasta: query.to ? new Date(`${query.to}T23:59:59.999${OFFSET}`) : undefined,
+    });
 
     const byMethod = (facet?.byMethod ?? []).map((r) => ({
       method: r._id ?? 'desconocido',

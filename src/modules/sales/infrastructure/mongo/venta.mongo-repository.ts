@@ -79,6 +79,17 @@ export class VentaMongoRepository implements VentaRepository {
     return doc ? plano(doc) : null;
   }
 
+  async listarQueConsumieronLote(
+    loteId: string,
+    sedeIds: readonly string[] | null,
+    limite: number,
+  ): Promise<VentaData[]> {
+    const filtro: Record<string, unknown> = { 'components.consumedLots.lotId': oid(loteId) };
+    if (sedeIds) filtro.sedeId = { $in: sedeIds.map(oid) };
+    const docs = await this.ventas.find(filtro).sort({ createdAt: -1 }).limit(limite).exec();
+    return docs.map(plano);
+  }
+
   async eliminar(id: string): Promise<void> {
     await this.ventas.deleteOne({ _id: oid(id) }).exec();
   }

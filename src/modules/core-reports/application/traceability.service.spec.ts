@@ -105,63 +105,53 @@ describe('TraceabilityService.traceLot · a dónde se fue el lote', () => {
     ordenes?: unknown[];
     lotesPorCodigo?: Record<string, unknown[]>;
   }) {
-    const lotModel = {
-      findById: vi.fn((id: string) => ({
-        exec: () => Promise.resolve(opts.lotes[id.toString()] ?? null),
+    const S = (v: unknown) => String(v);
+    const aLote = (l: any) => ({ ...l, id: S(l._id), productId: S(l.productId) });
+    const aVenta = (v: any) => ({
+      ...v,
+      id: S(v._id),
+      components: v.components.map((c: any) => ({
+        ...c,
+        consumedLots: c.consumedLots.map((cl: any) => ({ ...cl, lotId: S(cl.lotId) })),
       })),
-      find: vi.fn((filtro: any) => ({
-        select: () => ({
-          exec: () =>
-            Promise.resolve(opts.lotesPorCodigo?.[filtro.lotCode] ?? []),
-        }),
-        sort: () => ({ limit: () => ({ exec: () => Promise.resolve([]) }) }),
-      })),
+    });
+    const lotes = {
+      buscarPorIds: vi.fn(async (ids: string[]) =>
+        ids.map((id) => opts.lotes[id]).filter(Boolean).map(aLote),
+      ),
+      buscarPorCodigo: vi.fn(async () => []),
+      buscarDeProductoPorCodigo: vi.fn(async (_p: string, codigo: string) =>
+        (opts.lotesPorCodigo?.[codigo] ?? []).map((l: any) => ({ id: S(l._id) })),
+      ),
     };
-    const movementModel = {
-      find: vi.fn((filtro: any) => ({
-        select: () => ({
-          exec: () =>
-            Promise.resolve(
-              opts.movimientos?.[filtro.lotId.toString()] ?? [],
-            ),
-        }),
-      })),
+    const movimientos = {
+      notasDeSalidasDeProduccion: vi.fn(async (loteId: string) =>
+        (opts.movimientos?.[loteId] ?? []).map((m) => m.note),
+      ),
     };
-    const productModel = {
-      find: vi.fn(() => ({
-        select: () => ({
-          exec: () =>
-            Promise.resolve([
-              { _id: HARINA, name: 'Harina' },
-              { _id: GALLETA, name: 'Galleta de avena' },
-            ]),
-        }),
-      })),
+    const productos = {
+      buscarPorIds: vi.fn(async () => [
+        { id: S(HARINA), name: 'Harina' },
+        { id: S(GALLETA), name: 'Galleta de avena' },
+      ]),
     };
-    const saleModel = {
-      find: vi.fn((filtro: any) => ({
-        sort: () => ({
-          limit: () => ({
-            exec: () =>
-              Promise.resolve(
-                opts.ventasPorLote?.[
-                  filtro['components.consumedLots.lotId'].toString()
-                ] ?? [],
-              ),
-          }),
-        }),
-      })),
+    const ventas = {
+      listarQueConsumieronLote: vi.fn(async (loteId: string) =>
+        (opts.ventasPorLote?.[loteId] ?? []).map(aVenta),
+      ),
     };
-    const orderModel = {
-      find: vi.fn(() => ({ exec: () => Promise.resolve(opts.ordenes ?? []) })),
+    const ordenes = {
+      buscarPorNumeros: vi.fn(async () =>
+        (opts.ordenes ?? []).map((o: any) => ({ ...o, id: S(o._id), productId: S(o.productId) })),
+      ),
     };
 
     service = new TraceabilityService(
-      lotModel as never,
-      movementModel as never,
-      productModel as never,
-      saleModel as never,
-      orderModel as never,
+      lotes as never,
+      movimientos as never,
+      productos as never,
+      ventas as never,
+      ordenes as never,
     );
   }
 

@@ -1,11 +1,24 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { StockLot } from '../../inventory/infrastructure/schemas/stock-lot.schema';
-import { StockMovement } from '../../inventory/infrastructure/schemas/stock-movement.schema';
-import { Product } from '../../inventory/infrastructure/schemas/product.schema';
-import { Sale } from '../../sales/infrastructure/schemas/sale.schema';
-import { ProductionOrder } from '../../production/infrastructure/schemas/production-order.schema';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  LOTE_REPOSITORY,
+  type LoteRepository,
+} from '../../inventory/domain/repositories/lote.repository';
+import {
+  MOVIMIENTO_REPOSITORY,
+  type MovimientoRepository,
+} from '../../inventory/domain/repositories/movimiento.repository';
+import {
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../../inventory/domain/repositories/producto.repository';
+import {
+  VENTA_REPOSITORY,
+  type VentaRepository,
+} from '../../sales/domain/repositories/venta.repository';
+import {
+  ORDEN_PRODUCCION_REPOSITORY,
+  type OrdenProduccionRepository,
+} from '../../production/domain/repositories/orden-produccion.repository';
 import { orderNumberFromNote } from '../../production/domain/production.constants';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { allowedSedeIds } from '../../core-auth/domain/sede-access';
@@ -93,16 +106,11 @@ const MAX_DEPTH = 3;
 @Injectable()
 export class TraceabilityService {
   constructor(
-    @InjectModel(StockLot.name)
-    private readonly lotModel: Model<StockLot>,
-    @InjectModel(StockMovement.name)
-    private readonly movementModel: Model<StockMovement>,
-    @InjectModel(Product.name)
-    private readonly productModel: Model<Product>,
-    @InjectModel(Sale.name)
-    private readonly saleModel: Model<Sale>,
-    @InjectModel(ProductionOrder.name)
-    private readonly orderModel: Model<ProductionOrder>,
+    @Inject(LOTE_REPOSITORY) private readonly lotes: LoteRepository,
+    @Inject(MOVIMIENTO_REPOSITORY) private readonly movimientos: MovimientoRepository,
+    @Inject(PRODUCTO_REPOSITORY) private readonly productos: ProductoRepository,
+    @Inject(VENTA_REPOSITORY) private readonly ventas: VentaRepository,
+    @Inject(ORDEN_PRODUCCION_REPOSITORY) private readonly ordenes: OrdenProduccionRepository,
   ) {}
 
   /**
@@ -112,32 +120,17 @@ export class TraceabilityService {
    * misma numeración— así que puede devolver varios y quien pregunta elige.
    */
   async findLots(code: string, user: JwtUser) {
-    // Texto literal, no un patrón: sin escapar, `(a+)+$` era una regex con
-    // backtracking catastrófico ejecutada en el clúster de Mongo que comparten
-    // todas las empresas, y `(` daba un 500. Mismo criterio que clientes.
+    // Texto literal, no un patrón: el repositorio lo escapa (sin escapar,
+    // `(a+)+$` era una regex con backtracking catastrófico y `(` daba un 500).
     const texto = String(code ?? '').trim().slice(0, 64);
     if (!texto) return [];
-    const literal = texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const sedes = allowedSedeIds(user);
-    const filtro: Record<string, unknown> = {
-      lotCode: { $regex: literal, $options: 'i' },
-    };
-    if (sedes) {
-      filtro.sedeId = { $in: sedes.map((s) => new Types.ObjectId(s)) };
-    }
-    const lotes = await this.lotModel
-      .find(filtro)
-      .sort({ receivedAt: -1 })
-      .limit(50)
-      .exec();
-    const nombres = await this.productNames(
-      lotes.map((l) => l.productId.toString()),
-    );
+    const lotes = await this.lotes.buscarPorCodigo(texto, allowedSedeIds(user), 50);
+    const nombres = await this.productNames(lotes.map((l) => l.productId));
     return lotes.map((l) => ({
-      lotId: (l as unknown as { _id: Types.ObjectId })._id.toString(),
+      lotId: l.id,
       lotCode: l.lotCode,
-      productId: l.productId.toString(),
-      productName: nombres.get(l.productId.toString()) ?? 'Producto eliminado',
+      productId: l.productId,
+      productName: nombres.get(l.productId) ?? 'Producto eliminado',
       expiresAt: l.expiresAt ? l.expiresAt.toISOString() : null,
       receivedAt: l.receivedAt.toISOString(),
       remainingQty: l.qty,
@@ -148,23 +141,12 @@ export class TraceabilityService {
   private async productNames(ids: string[]): Promise<Map<string, string>> {
     const unicos = [...new Set(ids)];
     if (unicos.length === 0) return new Map();
-    const docs = await this.productModel
-      .find({ _id: { $in: unicos.map((id) => new Types.ObjectId(id)) } })
-      .select('_id name')
-      .exec();
-    return new Map(
-      docs.map((d) => [
-        (d as unknown as { _id: Types.ObjectId })._id.toString(),
-        d.name,
-      ]),
-    );
+    const docs = await this.productos.buscarPorIds(unicos);
+    return new Map(docs.map((d) => [d.id, d.name]));
   }
 
   /** Rastrea un lote y todo lo que salió de él. */
   async traceLot(lotId: string, user: JwtUser): Promise<TraceResult> {
-    if (!Types.ObjectId.isValid(lotId)) {
-      throw new NotFoundException('Lote no encontrado');
-    }
     const truncado = { valor: false };
     const visitados = new Set<string>();
     const raiz = await this.buildNode(lotId, user, 0, visitados, truncado);
@@ -210,16 +192,15 @@ export class TraceabilityService {
     if (visitados.has(lotId)) return null;
     visitados.add(lotId);
 
-    const lot = await this.lotModel.findById(lotId).exec();
+    const [lot] = await this.lotes.buscarPorIds([lotId]);
     if (!lot) return null;
-    const nombres = await this.productNames([lot.productId.toString()]);
+    const nombres = await this.productNames([lot.productId]);
 
     const nodo: TraceLotNode = {
       lotId,
       lotCode: lot.lotCode,
-      productId: lot.productId.toString(),
-      productName:
-        nombres.get(lot.productId.toString()) ?? 'Producto eliminado',
+      productId: lot.productId,
+      productName: nombres.get(lot.productId) ?? 'Producto eliminado',
       expiresAt: lot.expiresAt ? lot.expiresAt.toISOString() : null,
       receivedAt: lot.receivedAt.toISOString(),
       initialQty: lot.initialQty,
@@ -245,19 +226,7 @@ export class TraceabilityService {
 
   /** Ventas que descontaron de este lote, con lo que se llevaron. */
   private async salesOfLot(lotId: string, user: JwtUser): Promise<TraceSale[]> {
-    const sedes = allowedSedeIds(user);
-    const oid = new Types.ObjectId(lotId);
-    const filtro: Record<string, unknown> = {
-      'components.consumedLots.lotId': oid,
-    };
-    if (sedes) {
-      filtro.sedeId = { $in: sedes.map((s) => new Types.ObjectId(s)) };
-    }
-    const ventas = await this.saleModel
-      .find(filtro)
-      .sort({ createdAt: -1 })
-      .limit(500)
-      .exec();
+    const ventas = await this.ventas.listarQueConsumieronLote(lotId, allowedSedeIds(user), 500);
 
     return ventas.map((v) => {
       // Cuánto de ESTE lote salió en esta venta: puede haber descontado de
@@ -268,15 +237,11 @@ export class TraceabilityService {
           if (cl.lotId?.toString() === lotId) qty += cl.qty;
         }
       }
-      const doc = v as unknown as {
-        _id: Types.ObjectId;
-        createdAt?: Date;
-      };
       const cliente = v.customer as TraceCustomer | undefined;
       return {
-        saleId: doc._id.toString(),
+        saleId: v.id,
         saleNumber: v.saleNumber,
-        date: (doc.createdAt ?? new Date()).toISOString(),
+        date: (v.createdAt ?? new Date()).toISOString(),
         status: v.status,
         qty,
         customer:
@@ -301,36 +266,30 @@ export class TraceabilityService {
     visitados: Set<string>,
     truncado: { valor: boolean },
   ): Promise<TraceProductionNode[]> {
-    const salidas = await this.movementModel
-      .find({ lotId: new Types.ObjectId(lotId), type: 'production_out' })
-      .select('note')
-      .exec();
+    const notas = await this.movimientos.notasDeSalidasDeProduccion(lotId);
 
     const numeros = [
       ...new Set(
-        salidas
-          .map((m) => orderNumberFromNote(m.note))
+        notas
+          .map((nota) => orderNumberFromNote(nota))
           .filter((n): n is string => Boolean(n)),
       ),
     ];
     if (numeros.length === 0) return [];
 
-    const ordenes = await this.orderModel
-      .find({ number: { $in: numeros } })
-      .exec();
+    const ordenes = await this.ordenes.buscarPorNumeros(numeros);
 
     const nodos: TraceProductionNode[] = [];
     for (const orden of ordenes) {
-      const doc = orden as unknown as { _id: Types.ObjectId };
       const outputs: TraceLotNode[] = [];
       if (orden.lotCode) {
-        const producidos = await this.lotModel
-          .find({ productId: orden.productId, lotCode: orden.lotCode })
-          .select('_id')
-          .exec();
+        const producidos = await this.lotes.buscarDeProductoPorCodigo(
+          orden.productId,
+          orden.lotCode,
+        );
         for (const p of producidos) {
           const hijo = await this.buildNode(
-            (p as unknown as { _id: Types.ObjectId })._id.toString(),
+            p.id,
             user,
             depth + 1,
             visitados,
@@ -340,7 +299,7 @@ export class TraceabilityService {
         }
       }
       nodos.push({
-        orderId: doc._id.toString(),
+        orderId: orden.id,
         number: orden.number,
         date: orden.date,
         productName: orden.productName,

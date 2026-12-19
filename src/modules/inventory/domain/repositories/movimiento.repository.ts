@@ -24,6 +24,9 @@ export interface MovimientoRepository {
   ): Promise<ResumenMuestra | null>;
 
   /** Hay movimientos de ese producto que no son muestra ni venta (historia real). */
+  /** Las notas de los movimientos `production_out` que sacaron stock de ese lote. */
+  notasDeSalidasDeProduccion(loteId: string): Promise<(string | undefined)[]>;
+
   tieneHistoriaReal(productoId: string): Promise<boolean>;
 
   /** Kardex paginado, el más reciente primero. */

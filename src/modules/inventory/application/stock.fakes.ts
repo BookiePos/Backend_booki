@@ -75,6 +75,9 @@ export function crearFakesInventario(inicial: Partial<EstadoInventario> = {}) {
       return { ...lote };
     },
     buscarPorIds: async (ids) => state.lotes.filter((l) => ids.includes(l.id)),
+    buscarPorCodigo: async () => [],
+    buscarDeProductoPorCodigo: async (p, c) =>
+      state.lotes.filter((l) => l.productId === p && l.lotCode === c),
     sumarAExistente: async (c, qty) => {
       const l = state.lotes.find(
         (x) =>
@@ -112,6 +115,7 @@ export function crearFakesInventario(inicial: Partial<EstadoInventario> = {}) {
   };
 
   const movimientos: MovimientoRepository = {
+    notasDeSalidasDeProduccion: async () => [],
     registrar: async (lineas) => {
       const creados = lineas.map((l) => {
         const id = nuevoId();

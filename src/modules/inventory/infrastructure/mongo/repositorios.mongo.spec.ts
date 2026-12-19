@@ -231,3 +231,25 @@ describe('ProductoMongoRepository · SKU en lote', () => {
     expect(countDocuments).toHaveBeenCalledWith({ sku: { $not: patron } });
   });
 });
+
+describe('Lotes y kardex · lectura para trazabilidad', () => {
+  it('notasDeSalidasDeProduccion filtra por lotId ObjectId y type production_out', async () => {
+    const lote = new Types.ObjectId();
+    const select = vi.fn(() => ({ exec: () => Promise.resolve([{ note: 'Producción OP-1' }, {}]) }));
+    const find = vi.fn(() => ({ select }));
+    const notas = await new MovimientoMongoRepository({ find } as any).notasDeSalidasDeProduccion(String(lote));
+    const filtro = (find.mock.calls[0] as any)[0];
+    expect(filtro.lotId).toBeInstanceOf(Types.ObjectId);
+    expect(filtro.type).toBe('production_out');
+    expect(notas).toEqual(['Producción OP-1', undefined]);
+  });
+
+  it('buscarDeProductoPorCodigo filtra por productId ObjectId y código', async () => {
+    const prod = new Types.ObjectId();
+    const find = vi.fn(() => ({ exec: () => Promise.resolve([]) }));
+    await new LoteMongoRepository({ find } as any).buscarDeProductoPorCodigo(String(prod), 'OP-1');
+    const filtro = (find.mock.calls[0] as any)[0];
+    expect(filtro.productId).toBeInstanceOf(Types.ObjectId);
+    expect(filtro.lotCode).toBe('OP-1');
+  });
+});

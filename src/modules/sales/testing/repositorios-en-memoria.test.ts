@@ -750,6 +750,15 @@ export function ventasEnMemoria(inicial: VentaData[] = []) {
       const f = filas.find((x) => x.id === id);
       if (f?.offlineOverride) delete f.offlineOverride.regularizandoAt;
     }),
+    listarQueConsumieronLote: vi.fn(async (loteId: string, sedeIds: readonly string[] | null) =>
+      filas
+        .filter(
+          (v) =>
+            (!sedeIds || sedeIds.includes(v.sedeId)) &&
+            v.components.some((c) => c.consumedLots.some((l) => l.lotId === loteId)),
+        )
+        .map(copia),
+    ),
     marcarFaltantes: vi.fn(async (id: string, desde: string, hacia: string, extra: object = {}, productId?: string) => {
       const f = filas.find((x) => x.id === id);
       for (const q of f?.offlineOverride?.faltantes ?? []) {

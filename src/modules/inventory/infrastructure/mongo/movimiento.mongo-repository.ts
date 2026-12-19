@@ -62,6 +62,14 @@ export class MovimientoMongoRepository implements MovimientoRepository {
     return resumen ?? null;
   }
 
+  async notasDeSalidasDeProduccion(loteId: string): Promise<(string | undefined)[]> {
+    const docs = await this.movimientos
+      .find({ lotId: oid(loteId), type: 'production_out' })
+      .select('note')
+      .exec();
+    return docs.map((m) => m.note);
+  }
+
   async tieneHistoriaReal(productoId: string): Promise<boolean> {
     const real = await this.movimientos
       .exists({ productId: oid(productoId), type: { $nin: ['sample', 'sale', 'sale_void'] } })

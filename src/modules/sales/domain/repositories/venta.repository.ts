@@ -52,6 +52,12 @@ export interface VentaRepository {
 
   eliminar(id: string): Promise<void>;
 
+  /**
+   * Ventas que descontaron de ese lote (`components.consumedLots`), las más
+   * recientes primero, hasta `limite`. `sedeIds` `null` = sin restricción de sede.
+   */
+  listarQueConsumieronLote(loteId: string, sedeIds: readonly string[] | null, limite: number): Promise<VentaData[]>;
+
   /** Ventas de la sede, las más recientes primero, y cuántas hay en total. */
   listarDeSede(sedeId: string, pagina: number, limite: number): Promise<{ total: number; rows: VentaData[] }>;
 

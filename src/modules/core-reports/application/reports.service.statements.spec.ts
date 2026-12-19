@@ -39,7 +39,7 @@ const DUENO = { role: ROLES.OWNER, permissions: [], sedeIds: [] };
  * crédito), que es como lo entrega el ledger.
  *
  * El servicio se instancia DIRECTAMENTE con dependencias mockeadas. El
- * constructor es: (ledger, sales, saleReturns).
+ * constructor es: (ledger, ventas).
  *
  * El balance general pide DOS balances de comprobación: al corte y al 31 de
  * diciembre anterior (lo de años anteriores sin cerrar, R4). El mock entrega
@@ -83,7 +83,7 @@ describe('ReportsService · estados financieros', () => {
         balanced: true,
       })),
     };
-    service = new ReportsService(ledger as never, {} as never, {} as never);
+    service = new ReportsService(ledger as never, {} as never);
   }
 
   beforeEach(() => {
@@ -318,8 +318,7 @@ describe('ReportsService · alcance por sede', () => {
   }
 
   let ledger: any;
-  let sales: any;
-  let saleReturns: any;
+  let ventas: any;
   let service: ReportsService;
 
   beforeEach(() => {
@@ -335,13 +334,10 @@ describe('ReportsService · alcance por sede', () => {
         return { rows, totalDebit, totalCredit, balanced: totalDebit === totalCredit };
       }),
     };
-    sales = {
-      aggregate: vi.fn(() => ({ exec: async () => [] })),
+    ventas = {
+      agregados: vi.fn(async () => ({ ventas: undefined, retornos: undefined })),
     };
-    saleReturns = {
-      aggregate: vi.fn(() => ({ exec: async () => [] })),
-    };
-    service = new ReportsService(ledger as never, sales as never, saleReturns as never);
+    service = new ReportsService(ledger as never, ventas as never);
   });
 
   it('pedir una sede ajena es 403 en los cuatro informes', async () => {
@@ -351,8 +347,7 @@ describe('ReportsService · alcance por sede', () => {
     await expect(service.trialBalance({ sedeId: AJENA }, u)).rejects.toThrow(ForbiddenException);
     await expect(service.salesReport({ sedeId: AJENA }, u)).rejects.toThrow(ForbiddenException);
     expect(ledger.trialBalance).not.toHaveBeenCalled();
-    expect(sales.aggregate).not.toHaveBeenCalled();
-    expect(saleReturns.aggregate).not.toHaveBeenCalled();
+    expect(ventas.agregados).not.toHaveBeenCalled();
   });
 
   it('sin sede, el gerente de una sede ve solo la suya, nunca la empresa', async () => {
@@ -402,8 +397,7 @@ describe('ReportsService · alcance por sede', () => {
     await expect(service.trialBalance({ sedeId: 'xx' }, DUENO)).rejects.toThrow(BadRequestException);
     await expect(service.salesReport({ sedeId: 'xx' }, DUENO)).rejects.toThrow(BadRequestException);
     expect(ledger.trialBalance).not.toHaveBeenCalled();
-    expect(sales.aggregate).not.toHaveBeenCalled();
-    expect(saleReturns.aggregate).not.toHaveBeenCalled();
+    expect(ventas.agregados).not.toHaveBeenCalled();
   });
 
   it('sin sedes asignadas no ve nada, en vez de ver toda la empresa', async () => {
@@ -416,60 +410,35 @@ describe('ReportsService · alcance por sede', () => {
   it('el reporte de ventas se filtra a las sedes del usuario', async () => {
     await service.salesReport({}, gerente([S1, S2]));
 
-    const match = sales.aggregate.mock.calls[0][0][0].$match;
-    expect(match.sedeId.$in.map(String)).toEqual([S1, S2]);
-    // Las devoluciones, con la MISMA sede y sin filtro de status.
-    const ret = saleReturns.aggregate.mock.calls[0][0][0].$match;
-    expect(ret.sedeId.$in.map(String)).toEqual([S1, S2]);
-    expect(ret).not.toHaveProperty('status');
-  });
-
-  it('el top de productos va neto del descuento de línea, como el reembolso', async () => {
-    await service.salesReport({}, DUENO);
-
-    const facet = sales.aggregate.mock.calls[0][0][1].$facet;
-    const group = facet.topProducts.find((st: any) => st.$group).$group;
-    expect(group.revenue).toEqual({
-      $sum: {
-        $subtract: ['$lines.lineTotal', { $ifNull: ['$lines.discountAmount', 0] }],
-      },
-    });
+    expect(ventas.agregados.mock.calls[0][0].sedeIds).toEqual([S1, S2]);
   });
 
   it('ventas y devoluciones usan el mismo rango, en hora de Colombia', async () => {
     await service.salesReport({ from: '2026-03-01', to: '2026-03-31' }, DUENO);
 
-    const v = sales.aggregate.mock.calls[0][0][0].$match;
-    const d = saleReturns.aggregate.mock.calls[0][0][0].$match;
-    expect(v.status).toBe('completed');
-    expect(v.createdAt.$gte.toISOString()).toBe('2026-03-01T05:00:00.000Z');
-    expect(v.createdAt.$lte.toISOString()).toBe('2026-04-01T04:59:59.999Z');
-    expect(d.createdAt).toEqual(v.createdAt);
+    const { desde, hasta } = ventas.agregados.mock.calls[0][0];
+    expect(desde.toISOString()).toBe('2026-03-01T05:00:00.000Z');
+    expect(hasta.toISOString()).toBe('2026-04-01T04:59:59.999Z');
   });
 
   it('el total del reporte de ventas va neto de devoluciones', async () => {
-    sales.aggregate.mockReturnValue({
-      exec: async () => [
-        {
-          days: [{ _id: '2026-03-02', revenue: 100_000, tax: 19_000, tickets: 4 }],
-          byMethod: [],
-          bySede: [],
-          topProducts: [],
-          totals: [{ revenue: 100_000, tax: 19_000, tickets: 4 }],
-        },
-      ],
-    });
-    saleReturns.aggregate.mockReturnValue({
-      exec: async () => [
-        {
-          days: [{ _id: '2026-03-02', amount: 20_000, tax: 3_800, count: 1 }],
-          bySede: [],
-          byMethod: [],
-          byReason: [],
-          products: [],
-          totals: [{ amount: 20_000, tax: 3_800, count: 1 }],
-        },
-      ],
+    ventas.agregados.mockResolvedValue({
+      ventas: {
+        days: [{ _id: '2026-03-02', revenue: 100_000, tax: 19_000, tickets: 4 }],
+        hours: [],
+        byMethod: [],
+        bySede: [],
+        topProducts: [],
+        totals: [{ revenue: 100_000, tax: 19_000, tickets: 4 }],
+      },
+      retornos: {
+        days: [{ _id: '2026-03-02', amount: 20_000, tax: 3_800, count: 1 }],
+        bySede: [],
+        byMethod: [],
+        byReason: [],
+        products: [],
+        totals: [{ amount: 20_000, tax: 3_800, count: 1 }],
+      },
     });
     const r = await service.salesReport({}, DUENO);
     expect(r.totalGrossRevenue).toBe(100_000);
@@ -482,7 +451,6 @@ describe('ReportsService · alcance por sede', () => {
   it('el reporte de ventas del dueño no lleva filtro de sede', async () => {
     await service.salesReport({}, DUENO);
 
-    const match = sales.aggregate.mock.calls[0][0][0].$match;
-    expect(match.sedeId).toBeUndefined();
+    expect(ventas.agregados.mock.calls[0][0].sedeIds).toBeNull();
   });
 });

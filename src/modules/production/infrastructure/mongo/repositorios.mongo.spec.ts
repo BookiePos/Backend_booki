@@ -284,3 +284,11 @@ describe('OrdenProduccionMongoRepository · tipos guardados y cierre idempotente
     ]);
   });
 });
+
+describe('OrdenProduccionMongoRepository · por números', () => {
+  it('busca con $in sobre los números', async () => {
+    const find = vi.fn(() => ({ exec: () => Promise.resolve([]) }));
+    expect(await new OrdenProduccionMongoRepository({ find } as any).buscarPorNumeros(['OP-1'])).toEqual([]);
+    expect(find).toHaveBeenCalledWith({ number: { $in: ['OP-1'] } });
+  });
+});

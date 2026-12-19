@@ -61,6 +61,11 @@ export class OrdenProduccionMongoRepository implements OrdenProduccionRepository
     return doc ? plano(doc) : null;
   }
 
+  async buscarPorNumeros(numeros: readonly string[]): Promise<OrdenProduccionData[]> {
+    const docs = await this.ordenes.find({ number: { $in: [...numeros] } }).exec();
+    return docs.map(plano);
+  }
+
   async actualizar(id: string, cambios: CambiosOrdenProduccion): Promise<OrdenProduccionData | null> {
     if (!idValido(id)) return null;
     const doc = await this.ordenes.findById(id).exec();

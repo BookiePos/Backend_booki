@@ -80,6 +80,8 @@ import { TransaccionInventarioMongo } from './infrastructure/mongo/transaccion-i
     EXISTENCIA_REPOSITORY,
     PRODUCTO_REPOSITORY,
     CATEGORIA_PRODUCTO_REPOSITORY,
+    LOTE_REPOSITORY,
+    MOVIMIENTO_REPOSITORY,
   ],
 })
 export class InventoryModule {}
