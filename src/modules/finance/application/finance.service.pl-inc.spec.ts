@@ -13,25 +13,27 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
   };
 });
 
-import { FinanceService } from './finance.service';
+import {
+  armarFinanceService,
+  gastoDePrueba,
+  gastosEnMemoria,
+  sedeFiscal,
+  sedesParaFinanzas,
+} from '../testing/finanzas-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 
 /**
  * P&L: el IVA por pagar no puede incluir el INC del restaurante, y el INC sale
  * en su propia línea, sin restarle IVA descontable (el INC no lo admite).
- *
- * Constructor (orden): categories, expenses, payables, recurring, receivables,
- * accounts, movements, budgets, sales, products, runs, caja, customers,
- * ledgerPosting, treasuryPosting, params, sedes, businesses, ledger.
  */
 describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
-  const SEDE = new Types.ObjectId();
+  const SEDE = new Types.ObjectId().toString();
   const user = {
     userId: 'u1',
     email: 'duena@bookipos.local',
     role: 'owner',
-    sedeIds: [SEDE.toString()],
+    sedeIds: [SEDE],
     permissions: [],
   } as unknown as JwtUser;
 
@@ -45,12 +47,9 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
   /** Libro sin recepciones de compra: el descontable es solo el de los gastos. */
   const sinCompras = { ivaDescontableDeCompras: async () => 0 };
 
-  function sedesModel(docs: unknown[]) {
-    return {
-      find: vi.fn(() => q(docs)),
-      findById: vi.fn(() => q((docs[0] ?? null) as never)),
-    };
-  }
+  /** Los gastos de octubre de la sede: uno de 1.300 con IVA de 300. */
+  const gastosDeOctubre = () =>
+    gastosEnMemoria([gastoDePrueba({ sedeId: SEDE, amount: 1_300, taxAmount: 300, date: '2026-10-10' })]);
 
   /** P&L de octubre con una venta y un gasto con IVA de 300, bajo un giro dado. */
   async function plCon(
@@ -64,29 +63,23 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
         q([{ taxableBase: 10_000, taxTotal, lines: lineas, components: [] }]),
       ),
     };
-    const expenses = {
-      find: vi.fn(() => q([{ amount: 1_300, taxAmount: 300, sedeId: SEDE }])),
-    };
-    const args: unknown[] = Array.from({ length: 16 }, () => ({}));
-    args[1] = expenses;
-    args[8] = sales;
-    args[10] = { find: vi.fn(() => q([])) };
-    const service = new (FinanceService as any)(
-      ...args,
-      sedesModel(sedes),
-      { findById: async () => null },
-      sinCompras,
-    ) as FinanceService;
+    const service = armarFinanceService({
+      expenses: gastosDeOctubre(),
+      sales,
+      runs: { find: vi.fn(() => q([])) },
+      sedes: sedesParaFinanzas(sedes as never),
+      ledger: sinCompras,
+    });
     return TenantContext.run(
       { businessId: 'b1', dbName: 'biz_b1', tipoNegocio },
-      () => service.profitAndLoss(user, '2026-10-01', '2026-10-31', SEDE.toString()),
+      () => service.profitAndLoss(user, '2026-10-01', '2026-10-31', SEDE),
     );
   }
 
   it('restaurante (INC): sin IVA descontable, ivaPorPagar no queda «a favor» (arts. 437 y 488 ET)', async () => {
     const pl = await plCon(
       'restaurante',
-      [{ _id: SEDE, responsabilidadFiscal: 'responsable_iva' }],
+      [sedeFiscal(SEDE, { responsabilidadFiscal: 'responsable_iva' })],
       [{ taxKind: 'inc', taxAmount: 800 }],
       800,
     );
@@ -98,7 +91,7 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
   it('no responsable de IVA: sin IVA descontable (art. 437 par. 3 ET)', async () => {
     const pl = await plCon(
       'retail',
-      [{ _id: SEDE, responsabilidadFiscal: 'no_responsable_iva' }],
+      [sedeFiscal(SEDE, { responsabilidadFiscal: 'no_responsable_iva' })],
       [{ taxKind: 'ninguno', taxAmount: 0 }],
       0,
     );
@@ -109,7 +102,7 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
   it('responsable de IVA en retail: el IVA de los gastos sí descuenta', async () => {
     const pl = await plCon(
       'retail',
-      [{ _id: SEDE, responsabilidadFiscal: 'responsable_iva' }],
+      [sedeFiscal(SEDE, { responsabilidadFiscal: 'responsable_iva' })],
       [{ taxKind: 'iva', taxAmount: 1_900 }],
       1_900,
     );
@@ -136,36 +129,21 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
         ]),
       ),
     };
-    const expenses = { find: vi.fn(() => q([{ amount: 1_300, taxAmount: 300 }])) };
     const runs = { find: vi.fn(() => q([])) };
 
-    const service = new FinanceService(
-      {} as never,
-      expenses as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      sales as never,
-      {} as never,
-      runs as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      sedesModel([]) as never,
-      { findById: async () => null } as never,
-      sinCompras as never,
-    );
+    const service = armarFinanceService({
+      expenses: gastosDeOctubre(),
+      sales,
+      runs,
+      sedes: sedesParaFinanzas([]),
+      ledger: sinCompras,
+    });
 
     const pl = await service.profitAndLoss(
       user,
       '2026-10-01',
       '2026-10-31',
-      SEDE.toString(),
+      SEDE,
     );
 
     expect(pl.ivaGenerado).toBe(1_900);

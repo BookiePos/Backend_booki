@@ -1,52 +1,21 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import {
-  FinanceCategory,
-  FinanceCategoryDocument,
-} from '../infrastructure/schemas/finance-category.schema';
-import {
-  FinanceExpense,
-  FinanceExpenseDocument,
-} from '../infrastructure/schemas/finance-expense.schema';
-import {
-  FinancePayable,
-  FinancePayableDocument,
-} from '../infrastructure/schemas/finance-payable.schema';
-import {
-  FinanceRecurringExpense,
-  FinanceRecurringExpenseDocument,
-} from '../infrastructure/schemas/finance-recurring-expense.schema';
-import {
-  FinanceReceivable,
-  FinanceReceivableDocument,
-} from '../infrastructure/schemas/finance-receivable.schema';
-import {
-  FinanceAccount,
-  FinanceAccountDocument,
-} from '../infrastructure/schemas/finance-account.schema';
-import {
-  FinanceMovement,
-  FinanceMovementDocument,
-} from '../infrastructure/schemas/finance-movement.schema';
-import {
-  FinanceBudget,
-  FinanceBudgetDocument,
-} from '../infrastructure/schemas/finance-budget.schema';
 import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
-import {
-  Product,
-  ProductDocument,
-} from '../../inventory/infrastructure/schemas/product.schema';
 import {
   PayrollRun,
   PayrollRunDocument,
 } from '../../payroll/infrastructure/schemas/payroll-run.schema';
+import {
+  PRODUCTO_REPOSITORY,
+  type ProductoRepository,
+} from '../../inventory/domain/repositories/producto.repository';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import {
   allowedSedeIds,
@@ -59,7 +28,7 @@ import { LedgerService } from '../../core-ledger/application/ledger.service';
 import { TreasuryPostingService } from '../treasury/treasury-posting.service';
 import { ParamsService } from '../../core-params/application/params.service';
 import { ACC as LEDGER_ACC } from '../../core-ledger/domain/ledger.constants';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+import { SedesService } from '../../sedes/application/sedes.service';
 import { BusinessService } from '../../control/application/business.service';
 import { ivaDescontablePorSede } from '../../core-tax/application/perfil-fiscal';
 import {
@@ -80,6 +49,48 @@ import {
   DateRange,
 } from '../domain/actuals';
 import { occurrencesUpTo } from '../domain/recurrence';
+import {
+  RegistroDuplicadoError,
+  type CambiosGasto,
+  type CambiosGastoRecurrente,
+  type CategoriaFinanzasData,
+  type CuentaCobrarData,
+  type CuentaPagarData,
+  type CuentaTesoreriaData,
+  type GastoData,
+  type GastoRecurrenteData,
+  type MovimientoTesoreriaData,
+  type PresupuestoData,
+} from '../domain/finanzas';
+import {
+  CATEGORIA_FINANZAS_REPOSITORY,
+  type CategoriaFinanzasRepository,
+} from '../domain/repositories/categoria-finanzas.repository';
+import { GASTO_REPOSITORY, type GastoRepository } from '../domain/repositories/gasto.repository';
+import {
+  GASTO_RECURRENTE_REPOSITORY,
+  type GastoRecurrenteRepository,
+} from '../domain/repositories/gasto-recurrente.repository';
+import {
+  CUENTA_PAGAR_REPOSITORY,
+  type CuentaPagarRepository,
+} from '../domain/repositories/cuenta-pagar.repository';
+import {
+  CUENTA_COBRAR_REPOSITORY,
+  type CuentaCobrarRepository,
+} from '../domain/repositories/cuenta-cobrar.repository';
+import {
+  CUENTA_TESORERIA_REPOSITORY,
+  type CuentaTesoreriaRepository,
+} from '../domain/repositories/cuenta-tesoreria.repository';
+import {
+  MOVIMIENTO_TESORERIA_REPOSITORY,
+  type MovimientoTesoreriaRepository,
+} from '../domain/repositories/movimiento-tesoreria.repository';
+import {
+  PRESUPUESTO_REPOSITORY,
+  type PresupuestoRepository,
+} from '../domain/repositories/presupuesto.repository';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { CreateExpenseDto, UpdateExpenseDto } from './dto/expense.dto';
 import {
@@ -101,15 +112,6 @@ import {
   ReconcileAccountDto,
 } from './dto/account.dto';
 import { CreateBudgetDto, UpdateBudgetDto } from './dto/budget.dto';
-
-/** ¿El error es un duplicado por índice único de Mongo (E11000)? */
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === 11000
-  );
-}
 
 /** Fila del P&L (una línea de gasto por categoría). */
 export interface PLRow {
@@ -253,8 +255,7 @@ export interface BudgetVsActual {
 }
 
 /** Cuenta de tesorería con su saldo calculado (apertura + Σ movimientos). */
-export type FinanceAccountWithBalance = FinanceAccount & {
-  _id: Types.ObjectId;
+export type FinanceAccountWithBalance = CuentaTesoreriaData & {
   balance: number;
 };
 
@@ -300,26 +301,27 @@ export interface ReconciliationResult {
 @Injectable()
 export class FinanceService {
   constructor(
-    @InjectModel(FinanceCategory.name)
-    private readonly categories: Model<FinanceCategoryDocument>,
-    @InjectModel(FinanceExpense.name)
-    private readonly expenses: Model<FinanceExpenseDocument>,
-    @InjectModel(FinancePayable.name)
-    private readonly payables: Model<FinancePayableDocument>,
-    @InjectModel(FinanceRecurringExpense.name)
-    private readonly recurring: Model<FinanceRecurringExpenseDocument>,
-    @InjectModel(FinanceReceivable.name)
-    private readonly receivables: Model<FinanceReceivableDocument>,
-    @InjectModel(FinanceAccount.name)
-    private readonly accounts: Model<FinanceAccountDocument>,
-    @InjectModel(FinanceMovement.name)
-    private readonly movements: Model<FinanceMovementDocument>,
-    @InjectModel(FinanceBudget.name)
-    private readonly budgets: Model<FinanceBudgetDocument>,
+    @Inject(CATEGORIA_FINANZAS_REPOSITORY)
+    private readonly categories: CategoriaFinanzasRepository,
+    @Inject(GASTO_REPOSITORY)
+    private readonly expenses: GastoRepository,
+    @Inject(CUENTA_PAGAR_REPOSITORY)
+    private readonly payables: CuentaPagarRepository,
+    @Inject(GASTO_RECURRENTE_REPOSITORY)
+    private readonly recurring: GastoRecurrenteRepository,
+    @Inject(CUENTA_COBRAR_REPOSITORY)
+    private readonly receivables: CuentaCobrarRepository,
+    @Inject(CUENTA_TESORERIA_REPOSITORY)
+    private readonly accounts: CuentaTesoreriaRepository,
+    @Inject(MOVIMIENTO_TESORERIA_REPOSITORY)
+    private readonly movements: MovimientoTesoreriaRepository,
+    @Inject(PRESUPUESTO_REPOSITORY)
+    private readonly budgets: PresupuestoRepository,
     @InjectModel(Sale.name)
     private readonly sales: Model<SaleDocument>,
-    @InjectModel(Product.name)
-    private readonly products: Model<ProductDocument>,
+    /** Costo estándar de las fichas de inventario (para el COGS de los KPIs). */
+    @Inject(PRODUCTO_REPOSITORY)
+    private readonly products: ProductoRepository,
     @InjectModel(PayrollRun.name)
     private readonly runs: Model<PayrollRunDocument>,
     private readonly caja: CajaService,
@@ -328,8 +330,7 @@ export class FinanceService {
     private readonly treasuryPosting: TreasuryPostingService,
     private readonly params: ParamsService,
     /** Responsabilidad de IVA de cada sede: decide si el IVA de los gastos descuenta. */
-    @InjectModel(Sede.name)
-    private readonly sedeModel: Model<SedeDocument>,
+    private readonly sedes: SedesService,
     /** Control-plane: el giro del negocio cuando el token no lo trae. */
     private readonly businesses: BusinessService,
     /** Libro: el IVA descontable de las compras solo queda en su asiento (2408). */
@@ -338,17 +339,16 @@ export class FinanceService {
 
   /** Si cada sede descuenta el IVA de lo que paga (arts. 437 y 488 ET). */
   private admiteIvaDescontable(): Promise<(sedeId?: string) => boolean> {
-    return ivaDescontablePorSede({
-      sedes: this.sedeModel,
-      businesses: this.businesses,
-    });
+    return this.sedes.list().then((sedes) =>
+      ivaDescontablePorSede({ sedes, businesses: this.businesses }),
+    );
   }
 
   private async actualsModels(): Promise<ActualsModels> {
     return {
       sales: this.sales,
       runs: this.runs,
-      expenses: this.expenses,
+      gastos: this.expenses,
       admiteIvaDescontable: await this.admiteIvaDescontable(),
       ivaDescontableDeCompras: (range, sedeIds) =>
         this.ledger.ivaDescontableDeCompras(range, sedeIds),
@@ -399,9 +399,9 @@ export class FinanceService {
 
   /** Siembra el set base de categorías `system` la primera vez (idempotente). */
   private async seedCategories(): Promise<void> {
-    const existing = await this.categories.countDocuments({ system: true }).exec();
+    const existing = await this.categories.contarDelSistema();
     if (existing > 0) return;
-    await this.categories.insertMany(
+    await this.categories.sembrar(
       SEED_CATEGORIES.map((c) => ({
         name: c.name,
         kind: c.kind,
@@ -413,15 +413,15 @@ export class FinanceService {
     );
   }
 
-  async listCategories(): Promise<FinanceCategoryDocument[]> {
+  async listCategories(): Promise<CategoriaFinanzasData[]> {
     await this.seedCategories();
-    return this.categories.find().sort({ kind: 1, name: 1 }).exec();
+    return this.categories.listar();
   }
 
   async createCategory(
     dto: CreateCategoryDto,
-  ): Promise<FinanceCategoryDocument> {
-    return this.categories.create({
+  ): Promise<CategoriaFinanzasData> {
+    return this.categories.crear({
       name: dto.name,
       kind: dto.kind,
       accountCode: dto.accountCode,
@@ -434,29 +434,28 @@ export class FinanceService {
   async updateCategory(
     id: string,
     dto: UpdateCategoryDto,
-  ): Promise<FinanceCategoryDocument> {
-    const cat = await this.categories.findById(id).exec();
-    if (!cat) throw new NotFoundException('Categoría no encontrada');
-    if (dto.name !== undefined) cat.name = dto.name;
-    if (dto.accountCode !== undefined) cat.accountCode = dto.accountCode;
-    if (dto.active !== undefined) cat.active = dto.active;
+  ): Promise<CategoriaFinanzasData> {
+    const cat = await this.categoryOrThrow(id);
     // No se permite cambiar el `kind` de una categoría de sistema (rompe el P&L).
-    if (dto.kind !== undefined) {
-      if (cat.system) {
-        throw new BadRequestException(
-          'No se puede cambiar la naturaleza de una categoría de sistema.',
-        );
-      }
-      cat.kind = dto.kind;
+    if (dto.kind !== undefined && cat.system) {
+      throw new BadRequestException(
+        'No se puede cambiar la naturaleza de una categoría de sistema.',
+      );
     }
-    await cat.save();
-    return cat;
+    const updated = await this.categories.actualizar(id, {
+      name: dto.name,
+      accountCode: dto.accountCode,
+      active: dto.active,
+      kind: dto.kind,
+    });
+    if (!updated) throw new NotFoundException('Categoría no encontrada');
+    return updated;
   }
 
   private async categoryOrThrow(
     id: string,
-  ): Promise<FinanceCategoryDocument> {
-    const cat = await this.categories.findById(id).exec();
+  ): Promise<CategoriaFinanzasData> {
+    const cat = await this.categories.buscarPorId(id);
     if (!cat) throw new NotFoundException('Categoría no encontrada');
     return cat;
   }
@@ -466,26 +465,20 @@ export class FinanceService {
   async listExpenses(
     user: JwtUser,
     query: { sedeId?: string; from?: string; to?: string; status?: ExpenseStatus },
-  ): Promise<FinanceExpenseDocument[]> {
+  ): Promise<GastoData[]> {
     const scope = this.resolveSedeScope(user, query.sedeId);
-    const filter: Record<string, unknown> = {};
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.from || query.to) {
-      const range: Record<string, string> = {};
-      if (query.from) range.$gte = query.from;
-      if (query.to) range.$lte = query.to;
-      filter.date = range;
-    }
-    if (query.status) filter.status = query.status;
-    return this.expenses.find(filter).sort({ date: -1, createdAt: -1 }).exec();
+    return this.expenses.listar({
+      sedeIds: scope,
+      desde: query.from,
+      hasta: query.to,
+      estado: query.status,
+    });
   }
 
   async createExpense(
     dto: CreateExpenseDto,
     user: JwtUser,
-  ): Promise<FinanceExpenseDocument> {
+  ): Promise<GastoData> {
     assertSedeAccess(user, dto.sedeId);
     const amount = cop(dto.amount);
     const taxAmount = cop(dto.taxAmount ?? 0);
@@ -496,9 +489,9 @@ export class FinanceService {
       );
     }
     const cat = await this.categoryOrThrow(dto.categoryId);
-    const expense = await this.expenses.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
-      categoryId: cat._id,
+    const expense = await this.expenses.crear({
+      sedeId: dto.sedeId,
+      categoryId: cat.id,
       categoryName: cat.name,
       concept: dto.concept,
       amount,
@@ -507,9 +500,7 @@ export class FinanceService {
       date: dto.date,
       status: dto.status ?? 'paid',
       paymentMethod: dto.paymentMethod,
-      supplierId: dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined,
+      supplierId: dto.supplierId || undefined,
       supplierName: dto.supplierName,
       recurring: dto.recurring ?? false,
       note: dto.note,
@@ -519,7 +510,7 @@ export class FinanceService {
     // sede lo descuenta; si no, es mayor valor del gasto (arts. 437 y 488 ET).
     const descuentaIva = (await this.admiteIvaDescontable())(dto.sedeId);
     await this.ledgerPosting.postExpense({
-      expenseId: expense._id.toString(),
+      expenseId: expense.id,
       date: expense.date,
       sedeId: dto.sedeId,
       amount: expense.amount,
@@ -539,7 +530,7 @@ export class FinanceService {
 
   /** Postea (o reversa) el gasto en tesorería según su estado/medio de pago. */
   private async postExpenseTreasury(
-    expense: FinanceExpenseDocument,
+    expense: GastoData,
   ): Promise<void> {
     // Sale el neto: lo retenido se queda para pagárselo a la DIAN.
     const total =
@@ -551,18 +542,18 @@ export class FinanceService {
     ) {
       await this.treasuryPosting.post({
         sourceType: 'expense',
-        sourceId: expense._id.toString(),
-        sedeId: expense.sedeId.toString(),
+        sourceId: expense.id,
+        sedeId: expense.sedeId,
         method: expense.paymentMethod,
         direction: 'out',
         amount: total,
         date: expense.date,
         concept: `Gasto: ${expense.concept}`,
-        categoryId: expense.categoryId.toString(),
+        categoryId: expense.categoryId,
       });
     } else {
       // Ya no aplica (cambió a por-pagar o a efectivo): quita el auto si existía.
-      await this.treasuryPosting.reverse('expense', expense._id.toString());
+      await this.treasuryPosting.reverse('expense', expense.id);
     }
   }
 
@@ -577,14 +568,14 @@ export class FinanceService {
     id: string,
     dto: UpdateExpenseDto,
     user: JwtUser,
-  ): Promise<FinanceExpenseDocument> {
-    const exp = await this.expenses.findById(id).exec();
-    if (!exp) throw new NotFoundException('Gasto no encontrado');
-    assertSedeAccess(user, exp.sedeId.toString());
+  ): Promise<GastoData> {
+    const antesDoc = await this.expenses.buscarPorId(id);
+    if (!antesDoc) throw new NotFoundException('Gasto no encontrado');
+    assertSedeAccess(user, antesDoc.sedeId);
     // Lo que entra al asiento, antes de editar: si cambia, el asiento se rehace.
-    const huellaContable = (e: FinanceExpenseDocument) =>
+    const huellaContable = (e: GastoData) =>
       JSON.stringify([
-        e.categoryId.toString(),
+        e.categoryId,
         e.amount,
         e.taxAmount,
         e.withholdingAmount ?? 0,
@@ -592,39 +583,39 @@ export class FinanceService {
         e.status,
         e.paymentMethod ?? null,
       ]);
-    const antes = huellaContable(exp);
+    const antes = huellaContable(antesDoc);
+    const cambios: CambiosGasto = {};
     if (dto.categoryId !== undefined) {
       const cat = await this.categoryOrThrow(dto.categoryId);
-      exp.categoryId = cat._id;
-      exp.categoryName = cat.name;
+      cambios.categoryId = cat.id;
+      cambios.categoryName = cat.name;
     }
-    if (dto.concept !== undefined) exp.concept = dto.concept;
-    if (dto.amount !== undefined) exp.amount = cop(dto.amount);
-    if (dto.taxAmount !== undefined) exp.taxAmount = cop(dto.taxAmount);
+    if (dto.concept !== undefined) cambios.concept = dto.concept;
+    if (dto.amount !== undefined) cambios.amount = cop(dto.amount);
+    if (dto.taxAmount !== undefined) cambios.taxAmount = cop(dto.taxAmount);
     if (dto.withholdingAmount !== undefined) {
-      exp.withholdingAmount = cop(dto.withholdingAmount);
+      cambios.withholdingAmount = cop(dto.withholdingAmount);
     }
-    if (dto.date !== undefined) exp.date = dto.date;
-    if (dto.status !== undefined) exp.status = dto.status;
-    if (dto.paymentMethod !== undefined) exp.paymentMethod = dto.paymentMethod;
+    if (dto.date !== undefined) cambios.date = dto.date;
+    if (dto.status !== undefined) cambios.status = dto.status;
+    if (dto.paymentMethod !== undefined) cambios.paymentMethod = dto.paymentMethod;
     if (dto.supplierId !== undefined) {
-      exp.supplierId = dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined;
+      cambios.supplierId = dto.supplierId || null;
     }
-    if (dto.supplierName !== undefined) exp.supplierName = dto.supplierName;
-    if (dto.recurring !== undefined) exp.recurring = dto.recurring;
-    if (dto.note !== undefined) exp.note = dto.note;
-    await exp.save();
+    if (dto.supplierName !== undefined) cambios.supplierName = dto.supplierName;
+    if (dto.recurring !== undefined) cambios.recurring = dto.recurring;
+    if (dto.note !== undefined) cambios.note = dto.note;
+    const exp = await this.expenses.actualizar(id, cambios);
+    if (!exp) throw new NotFoundException('Gasto no encontrado');
     // El asiento no se edita: se reversa y se postea otro con los datos nuevos
     // (best-effort, como al crear; un fallo queda por conciliar). Primero la
     // reversa: mientras el viejo siga vivo, el índice único del libro tomaría
     // el nuevo por «ya posteado».
     if (huellaContable(exp) !== antes) {
-      const expenseId = exp._id.toString();
-      const sedeId = exp.sedeId.toString();
+      const expenseId = exp.id;
+      const sedeId = exp.sedeId;
       await this.ledgerPosting.reverseExpense(expenseId, user.email);
-      const cat = await this.categories.findById(exp.categoryId).exec();
+      const cat = await this.categories.buscarPorId(exp.categoryId);
       const descuentaIva = (await this.admiteIvaDescontable())(sedeId);
       await this.ledgerPosting.postExpense({
         expenseId,
@@ -642,20 +633,20 @@ export class FinanceService {
       });
     }
     // Reconcilia el auto-posteo a tesorería con el nuevo estado/medio/monto.
-    await this.treasuryPosting.reverse('expense', exp._id.toString());
+    await this.treasuryPosting.reverse('expense', exp.id);
     await this.postExpenseTreasury(exp);
     return exp;
   }
 
   async deleteExpense(id: string, user: JwtUser): Promise<{ deleted: boolean }> {
-    const exp = await this.expenses.findById(id).exec();
+    const exp = await this.expenses.buscarPorId(id);
     if (!exp) throw new NotFoundException('Gasto no encontrado');
-    assertSedeAccess(user, exp.sedeId.toString());
-    await exp.deleteOne();
+    assertSedeAccess(user, exp.sedeId);
+    await this.expenses.eliminar(exp.id);
     // El gasto ya no existe: su asiento se reversa (best-effort; un fallo
     // queda por conciliar).
-    await this.ledgerPosting.reverseExpense(exp._id.toString(), user.email);
-    await this.treasuryPosting.reverse('expense', exp._id.toString());
+    await this.ledgerPosting.reverseExpense(exp.id, user.email);
+    await this.treasuryPosting.reverse('expense', exp.id);
     return { deleted: true };
   }
 
@@ -664,20 +655,15 @@ export class FinanceService {
   async listRecurring(
     user: JwtUser,
     query: { sedeId?: string; active?: boolean } = {},
-  ): Promise<FinanceRecurringExpenseDocument[]> {
+  ): Promise<GastoRecurrenteData[]> {
     const scope = this.resolveSedeScope(user, query.sedeId);
-    const filter: Record<string, unknown> = {};
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.active !== undefined) filter.active = query.active;
-    return this.recurring.find(filter).sort({ active: -1, concept: 1 }).exec();
+    return this.recurring.listar({ sedeIds: scope, activa: query.active });
   }
 
   async createRecurring(
     dto: CreateRecurringExpenseDto,
     user: JwtUser,
-  ): Promise<FinanceRecurringExpenseDocument> {
+  ): Promise<GastoRecurrenteData> {
     assertSedeAccess(user, dto.sedeId);
     const cat = await this.categoryOrThrow(dto.categoryId);
     if (dto.endDate && dto.endDate < dto.startDate) {
@@ -685,9 +671,9 @@ export class FinanceService {
         'La fecha de fin no puede ser anterior al inicio.',
       );
     }
-    return this.recurring.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
-      categoryId: cat._id,
+    return this.recurring.crear({
+      sedeId: dto.sedeId,
+      categoryId: cat.id,
       categoryName: cat.name,
       concept: dto.concept,
       amount: cop(dto.amount),
@@ -698,9 +684,7 @@ export class FinanceService {
       endDate: dto.endDate ?? null,
       defaultStatus: dto.defaultStatus ?? 'payable',
       paymentMethod: dto.paymentMethod,
-      supplierId: dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined,
+      supplierId: dto.supplierId || undefined,
       supplierName: dto.supplierName,
       note: dto.note,
       active: dto.active ?? true,
@@ -714,50 +698,52 @@ export class FinanceService {
     id: string,
     dto: UpdateRecurringExpenseDto,
     user: JwtUser,
-  ): Promise<FinanceRecurringExpenseDocument> {
-    const tpl = await this.recurring.findById(id).exec();
+  ): Promise<GastoRecurrenteData> {
+    const tpl = await this.recurring.buscarPorId(id);
     if (!tpl) throw new NotFoundException('Plantilla no encontrada');
-    assertSedeAccess(user, tpl.sedeId.toString());
+    assertSedeAccess(user, tpl.sedeId);
+    const cambios: CambiosGastoRecurrente = {};
     if (dto.categoryId !== undefined) {
       const cat = await this.categoryOrThrow(dto.categoryId);
-      tpl.categoryId = cat._id;
-      tpl.categoryName = cat.name;
+      cambios.categoryId = cat.id;
+      cambios.categoryName = cat.name;
     }
-    if (dto.concept !== undefined) tpl.concept = dto.concept;
-    if (dto.amount !== undefined) tpl.amount = cop(dto.amount);
-    if (dto.taxAmount !== undefined) tpl.taxAmount = cop(dto.taxAmount);
-    if (dto.frequency !== undefined) tpl.frequency = dto.frequency;
-    if (dto.dayOfMonth !== undefined) tpl.dayOfMonth = dto.dayOfMonth;
-    if (dto.startDate !== undefined) tpl.startDate = dto.startDate;
-    if (dto.endDate !== undefined) tpl.endDate = dto.endDate ?? null;
-    if (dto.defaultStatus !== undefined) tpl.defaultStatus = dto.defaultStatus;
-    if (dto.paymentMethod !== undefined) tpl.paymentMethod = dto.paymentMethod;
+    if (dto.concept !== undefined) cambios.concept = dto.concept;
+    if (dto.amount !== undefined) cambios.amount = cop(dto.amount);
+    if (dto.taxAmount !== undefined) cambios.taxAmount = cop(dto.taxAmount);
+    if (dto.frequency !== undefined) cambios.frequency = dto.frequency;
+    if (dto.dayOfMonth !== undefined) cambios.dayOfMonth = dto.dayOfMonth;
+    if (dto.startDate !== undefined) cambios.startDate = dto.startDate;
+    if (dto.endDate !== undefined) cambios.endDate = dto.endDate ?? null;
+    if (dto.defaultStatus !== undefined) cambios.defaultStatus = dto.defaultStatus;
+    if (dto.paymentMethod !== undefined) cambios.paymentMethod = dto.paymentMethod;
     if (dto.supplierId !== undefined) {
-      tpl.supplierId = dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined;
+      cambios.supplierId = dto.supplierId || null;
     }
-    if (dto.supplierName !== undefined) tpl.supplierName = dto.supplierName;
-    if (dto.note !== undefined) tpl.note = dto.note;
-    if (dto.active !== undefined) tpl.active = dto.active;
-    if (dto.autoGenerate !== undefined) tpl.autoGenerate = dto.autoGenerate;
-    if (tpl.endDate && tpl.endDate < tpl.startDate) {
+    if (dto.supplierName !== undefined) cambios.supplierName = dto.supplierName;
+    if (dto.note !== undefined) cambios.note = dto.note;
+    if (dto.active !== undefined) cambios.active = dto.active;
+    if (dto.autoGenerate !== undefined) cambios.autoGenerate = dto.autoGenerate;
+    const endDate = cambios.endDate !== undefined ? cambios.endDate : tpl.endDate;
+    const startDate = cambios.startDate ?? tpl.startDate;
+    if (endDate && endDate < startDate) {
       throw new BadRequestException(
         'La fecha de fin no puede ser anterior al inicio.',
       );
     }
-    await tpl.save();
-    return tpl;
+    const updated = await this.recurring.actualizar(id, cambios);
+    if (!updated) throw new NotFoundException('Plantilla no encontrada');
+    return updated;
   }
 
   async deleteRecurring(
     id: string,
     user: JwtUser,
   ): Promise<{ deleted: boolean }> {
-    const tpl = await this.recurring.findById(id).exec();
+    const tpl = await this.recurring.buscarPorId(id);
     if (!tpl) throw new NotFoundException('Plantilla no encontrada');
-    assertSedeAccess(user, tpl.sedeId.toString());
-    await tpl.deleteOne();
+    assertSedeAccess(user, tpl.sedeId);
+    await this.recurring.eliminar(tpl.id);
     return { deleted: true };
   }
 
@@ -768,7 +754,7 @@ export class FinanceService {
    * creó.
    */
   private async generateForTemplate(
-    tpl: FinanceRecurringExpenseDocument,
+    tpl: GastoRecurrenteData,
     today: string,
   ): Promise<number> {
     const dates = occurrencesUpTo(
@@ -784,17 +770,17 @@ export class FinanceService {
     if (dates.length === 0) return 0;
 
     // Refresca el snapshot de la categoría y su cuenta contable.
-    const cat = await this.categories.findById(tpl.categoryId).exec();
+    const cat = await this.categories.buscarPorId(tpl.categoryId);
     const categoryName = cat?.name ?? tpl.categoryName;
     const expenseAccount = cat ? this.expenseAccountFor(cat.kind) : undefined;
 
-    const descuentaIva = (await this.admiteIvaDescontable())(tpl.sedeId.toString());
+    const descuentaIva = (await this.admiteIvaDescontable())(tpl.sedeId);
 
     let created = 0;
     let lastDone = tpl.lastGeneratedDate ?? '';
     for (const date of dates) {
       try {
-        const expense = await this.expenses.create({
+        const expense = await this.expenses.crear({
           sedeId: tpl.sedeId,
           categoryId: tpl.categoryId,
           categoryName,
@@ -808,16 +794,16 @@ export class FinanceService {
           supplierId: tpl.supplierId,
           supplierName: tpl.supplierName,
           recurring: true,
-          recurringTemplateId: tpl._id,
+          recurringTemplateId: tpl.id,
           recurringPeriod: date,
           note: tpl.note,
           createdByEmail: tpl.createdByEmail,
         });
         created += 1;
         await this.ledgerPosting.postExpense({
-          expenseId: expense._id.toString(),
+          expenseId: expense.id,
           date: expense.date,
-          sedeId: tpl.sedeId.toString(),
+          sedeId: tpl.sedeId,
           amount: expense.amount,
           tax: expense.taxAmount,
           ivaDescontable: descuentaIva ? expense.taxAmount : 0,
@@ -828,14 +814,13 @@ export class FinanceService {
           userEmail: tpl.createdByEmail,
         });
       } catch (err) {
-        // E11000 (duplicado por índice único) = ya existía; se ignora.
-        if (!isDuplicateKeyError(err)) throw err;
+        // Duplicado por índice único = ya existía; se ignora.
+        if (!(err instanceof RegistroDuplicadoError)) throw err;
       }
       if (date > lastDone) lastDone = date;
     }
     if (lastDone && lastDone !== tpl.lastGeneratedDate) {
-      tpl.lastGeneratedDate = lastDone;
-      await tpl.save();
+      await this.recurring.actualizar(tpl.id, { lastGeneratedDate: lastDone });
     }
     return created;
   }
@@ -848,15 +833,11 @@ export class FinanceService {
   async runRecurring(
     opts: { onlyAuto?: boolean; user?: JwtUser } = {},
   ): Promise<{ generated: number; templates: number }> {
-    const filter: Record<string, unknown> = { active: true };
-    if (opts.onlyAuto) filter.autoGenerate = true;
-    if (opts.user) {
-      const scope = this.resolveSedeScope(opts.user);
-      if (scope) {
-        filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-      }
-    }
-    const templates = await this.recurring.find(filter).exec();
+    const scope = opts.user ? this.resolveSedeScope(opts.user) : null;
+    const templates = await this.recurring.listarActivas({
+      soloAutomaticas: opts.onlyAuto,
+      sedeIds: scope,
+    });
     const today = this.todayStr();
     let generated = 0;
     for (const tpl of templates) {
@@ -870,20 +851,15 @@ export class FinanceService {
   async listPayables(
     user: JwtUser,
     query: { sedeId?: string; status?: PayableStatus },
-  ): Promise<FinancePayableDocument[]> {
+  ): Promise<CuentaPagarData[]> {
     const scope = this.resolveSedeScope(user, query.sedeId);
-    const filter: Record<string, unknown> = {};
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.status) filter.status = query.status;
-    return this.payables.find(filter).sort({ dueDate: 1 }).exec();
+    return this.payables.listar({ sedeIds: scope, estado: query.status });
   }
 
   async createPayable(
     dto: CreatePayableDto,
     user: JwtUser,
-  ): Promise<FinancePayableDocument> {
+  ): Promise<CuentaPagarData> {
     assertSedeAccess(user, dto.sedeId);
     if (dto.categoryId) await this.categoryOrThrow(dto.categoryId);
     // Vencimiento por defecto: emisión + plazo de crédito a proveedores.
@@ -895,15 +871,11 @@ export class FinanceService {
           sedeId: dto.sedeId,
         }),
       );
-    return this.payables.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
-      supplierId: dto.supplierId
-        ? new Types.ObjectId(dto.supplierId)
-        : undefined,
+    return this.payables.crear({
+      sedeId: dto.sedeId,
+      supplierId: dto.supplierId || undefined,
       supplierName: dto.supplierName,
-      categoryId: dto.categoryId
-        ? new Types.ObjectId(dto.categoryId)
-        : undefined,
+      categoryId: dto.categoryId || undefined,
       docNumber: dto.docNumber,
       issueDate: dto.issueDate,
       dueDate,
@@ -920,10 +892,10 @@ export class FinanceService {
     id: string,
     dto: CreatePayablePaymentDto,
     user: JwtUser,
-  ): Promise<FinancePayableDocument> {
-    const payable = await this.payables.findById(id).exec();
+  ): Promise<CuentaPagarData> {
+    const payable = await this.payables.buscarPorId(id);
     if (!payable) throw new NotFoundException('Cuenta por pagar no encontrada');
-    assertSedeAccess(user, payable.sedeId.toString());
+    assertSedeAccess(user, payable.sedeId);
     if (payable.status === 'void') {
       throw new BadRequestException('La cuenta por pagar está anulada.');
     }
@@ -941,29 +913,17 @@ export class FinanceService {
     // entre la lectura y aquí la CxP se anuló o entró otro abono, no casa. Un
     // save() del documento leído resucitaría la CxP anulada o pisaría el otro
     // abono (y su asiento quedaría huérfano).
-    const abonada = await this.payables
-      .findOneAndUpdate(
-        {
-          _id: payable._id,
-          status: { $ne: 'void' },
-          paidAmount: payable.paidAmount,
-        },
-        {
-          $push: {
-            payments: {
-              date: dto.date,
-              amount,
-              method: dto.method,
-              note: dto.note,
-              userEmail: user.email,
-            },
-          },
-          $inc: { paidAmount: amount },
-          $set: { status: this.payableStatus(payable.amount, newPaid) },
-        },
-        { new: true },
-      )
-      .exec();
+    const abonada = await this.payables.abonar(payable.id, {
+      paidAmountLeido: payable.paidAmount,
+      abono: {
+        date: dto.date,
+        amount,
+        method: dto.method,
+        note: dto.note,
+        userEmail: user.email,
+      },
+      estado: this.payableStatus(payable.amount, newPaid),
+    });
     if (!abonada) {
       throw new ConflictException(
         'La cuenta por pagar cambió mientras registrabas el abono (se anuló o entró otro abono). Vuelve a cargarla y revisa el saldo.',
@@ -971,11 +931,11 @@ export class FinanceService {
     }
     // Asiento del pago a proveedor (best-effort). El id del abono es su
     // posición en la CxP ya actualizada.
-    const paymentId = `${abonada._id.toString()}:${abonada.payments.length - 1}`;
+    const paymentId = `${abonada.id}:${abonada.payments.length - 1}`;
     await this.ledgerPosting.postPayablePayment({
       paymentId,
       date: dto.date,
-      sedeId: payable.sedeId.toString(),
+      sedeId: payable.sedeId,
       amount,
       paymentMethod: dto.method,
       docNumber: payable.docNumber,
@@ -986,13 +946,13 @@ export class FinanceService {
       await this.treasuryPosting.post({
         sourceType: 'payable_payment',
         sourceId: paymentId,
-        sedeId: payable.sedeId.toString(),
+        sedeId: payable.sedeId,
         method: dto.method,
         direction: 'out',
         amount,
         date: dto.date,
         concept: `Pago CxP: ${payable.supplierName}`,
-        categoryId: payable.categoryId?.toString() ?? null,
+        categoryId: payable.categoryId ?? null,
       });
     }
     return abonada;
@@ -1010,20 +970,15 @@ export class FinanceService {
   async listReceivables(
     user: JwtUser,
     query: { sedeId?: string; status?: ReceivableStatus },
-  ): Promise<FinanceReceivableDocument[]> {
+  ): Promise<CuentaCobrarData[]> {
     const scope = this.resolveSedeScope(user, query.sedeId);
-    const filter: Record<string, unknown> = {};
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    if (query.status) filter.status = query.status;
-    return this.receivables.find(filter).sort({ dueDate: 1 }).exec();
+    return this.receivables.listar({ sedeIds: scope, estado: query.status });
   }
 
   async createReceivable(
     dto: CreateReceivableDto,
     user: JwtUser,
-  ): Promise<FinanceReceivableDocument> {
+  ): Promise<CuentaCobrarData> {
     assertSedeAccess(user, dto.sedeId);
     // La CxC exige un cliente registrado; se denormaliza su identidad.
     const customer = await this.customers.getOrFail(dto.customerId);
@@ -1036,9 +991,9 @@ export class FinanceService {
           sedeId: dto.sedeId,
         }),
       );
-    return this.receivables.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
-      customerId: customer._id,
+    return this.receivables.crear({
+      sedeId: dto.sedeId,
+      customerId: customer._id.toString(),
       customerName: customer.name,
       customerDoc: `${customer.docType} ${customer.docNumber}`,
       customerPhone: customer.phone,
@@ -1058,12 +1013,12 @@ export class FinanceService {
     id: string,
     dto: CreateReceivablePaymentDto,
     user: JwtUser,
-  ): Promise<FinanceReceivableDocument> {
-    const receivable = await this.receivables.findById(id).exec();
+  ): Promise<CuentaCobrarData> {
+    const receivable = await this.receivables.buscarPorId(id);
     if (!receivable) {
       throw new NotFoundException('Cuenta por cobrar no encontrada');
     }
-    assertSedeAccess(user, receivable.sedeId.toString());
+    assertSedeAccess(user, receivable.sedeId);
     if (receivable.status === 'void') {
       throw new BadRequestException('La cuenta por cobrar está anulada.');
     }
@@ -1081,40 +1036,28 @@ export class FinanceService {
     // la CxC se anuló (anulación de la venta) o entró otro abono, no casa. Un
     // save() del documento leído resucitaría la CxC anulada o pisaría el otro
     // abono.
-    const abonada = await this.receivables
-      .findOneAndUpdate(
-        {
-          _id: receivable._id,
-          status: { $ne: 'void' },
-          paidAmount: receivable.paidAmount,
-        },
-        {
-          $push: {
-            payments: {
-              date: dto.date,
-              amount,
-              method: dto.method,
-              note: dto.note,
-              userEmail: user.email,
-            },
-          },
-          $inc: { paidAmount: amount },
-          $set: { status: this.receivableStatus(receivable.amount, newPaid) },
-        },
-        { new: true },
-      )
-      .exec();
+    const abonada = await this.receivables.abonar(receivable.id, {
+      paidAmountLeido: receivable.paidAmount,
+      abono: {
+        date: dto.date,
+        amount,
+        method: dto.method,
+        note: dto.note,
+        userEmail: user.email,
+      },
+      estado: this.receivableStatus(receivable.amount, newPaid),
+    });
     if (!abonada) {
       throw new ConflictException(
         'La cuenta por cobrar cambió mientras registrabas el abono (se anuló o entró otro abono). Vuelve a cargarla y revisa el saldo.',
       );
     }
     // Asiento del cobro a cliente (best-effort).
-    const paymentId = `${abonada._id.toString()}:${abonada.payments.length - 1}`;
+    const paymentId = `${abonada.id}:${abonada.payments.length - 1}`;
     await this.ledgerPosting.postReceivablePayment({
       paymentId,
       date: dto.date,
-      sedeId: receivable.sedeId.toString(),
+      sedeId: receivable.sedeId,
       amount,
       paymentMethod: dto.method,
       docNumber: receivable.docNumber,
@@ -1125,7 +1068,7 @@ export class FinanceService {
       await this.treasuryPosting.post({
         sourceType: 'receivable_payment',
         sourceId: paymentId,
-        sedeId: receivable.sedeId.toString(),
+        sedeId: receivable.sedeId,
         method: dto.method,
         direction: 'in',
         amount,
@@ -1146,21 +1089,12 @@ export class FinanceService {
   // ── Cuentas de tesorería y movimientos ──────────────────────────────────────
 
   async listAccounts(user: JwtUser): Promise<FinanceAccountWithBalance[]> {
-    const scope = allowedSedeIds(user);
-    const filter: Record<string, unknown> = {};
-    if (scope) {
-      // El usuario ve cuentas de sus sedes + las consolidadas (sin sede).
-      filter.$or = [
-        { sedeId: { $in: scope.map((id) => new Types.ObjectId(id)) } },
-        { sedeId: null },
-      ];
-    }
-    const accounts = await this.accounts.find(filter).sort({ name: 1 }).exec();
+    // El usuario ve cuentas de sus sedes + las consolidadas (sin sede).
+    const accounts = await this.accounts.listar(allowedSedeIds(user));
     const result: FinanceAccountWithBalance[] = [];
     for (const acc of accounts) {
       const balance = await this.accountBalance(acc);
-      const obj = acc.toObject<FinanceAccount & { _id: Types.ObjectId }>();
-      result.push({ ...obj, balance });
+      result.push({ ...acc, balance });
     }
     return result;
   }
@@ -1177,7 +1111,7 @@ export class FinanceService {
     ]);
     const scoped = sedeId
       ? accounts.filter(
-          (a) => !a.sedeId || a.sedeId.toString() === sedeId,
+          (a) => !a.sedeId || a.sedeId === sedeId,
         )
       : accounts;
     const accountsBalance = cop(
@@ -1200,11 +1134,8 @@ export class FinanceService {
   }
 
   /** Saldo = apertura + Σ entradas − Σ salidas. */
-  private async accountBalance(acc: FinanceAccountDocument): Promise<number> {
-    const movements = await this.movements
-      .find({ accountId: acc._id })
-      .select('direction amount')
-      .exec();
+  private async accountBalance(acc: CuentaTesoreriaData): Promise<number> {
+    const movements = await this.movements.resumenDeCuenta(acc.id);
     const delta = movements.reduce(
       (a, m) => a + (m.direction === 'in' ? m.amount : -m.amount),
       0,
@@ -1215,10 +1146,10 @@ export class FinanceService {
   async createAccount(
     dto: CreateAccountDto,
     user: JwtUser,
-  ): Promise<FinanceAccountDocument> {
+  ): Promise<CuentaTesoreriaData> {
     if (dto.sedeId) assertSedeAccess(user, dto.sedeId);
-    return this.accounts.create({
-      sedeId: dto.sedeId ? new Types.ObjectId(dto.sedeId) : null,
+    return this.accounts.crear({
+      sedeId: dto.sedeId || null,
       name: dto.name,
       type: dto.type,
       openingBalance: cop(dto.openingBalance ?? 0),
@@ -1232,23 +1163,25 @@ export class FinanceService {
     id: string,
     dto: UpdateAccountDto,
     user: JwtUser,
-  ): Promise<FinanceAccountDocument> {
-    const acc = await this.accountOrThrow(id, user);
-    if (dto.name !== undefined) acc.name = dto.name;
-    if (dto.autoMethods !== undefined) acc.autoMethods = dto.autoMethods;
-    if (dto.active !== undefined) acc.active = dto.active;
-    if (dto.note !== undefined) acc.note = dto.note;
-    await acc.save();
+  ): Promise<CuentaTesoreriaData> {
+    await this.accountOrThrow(id, user);
+    const acc = await this.accounts.actualizar(id, {
+      name: dto.name,
+      autoMethods: dto.autoMethods,
+      active: dto.active,
+      note: dto.note,
+    });
+    if (!acc) throw new NotFoundException('Cuenta no encontrada');
     return acc;
   }
 
   private async accountOrThrow(
     id: string,
     user: JwtUser,
-  ): Promise<FinanceAccountDocument> {
-    const acc = await this.accounts.findById(id).exec();
+  ): Promise<CuentaTesoreriaData> {
+    const acc = await this.accounts.buscarPorId(id);
     if (!acc) throw new NotFoundException('Cuenta no encontrada');
-    if (acc.sedeId) assertSedeAccess(user, acc.sedeId.toString());
+    if (acc.sedeId) assertSedeAccess(user, acc.sedeId);
     return acc;
   }
 
@@ -1256,34 +1189,25 @@ export class FinanceService {
     accountId: string,
     user: JwtUser,
     query: { from?: string; to?: string },
-  ): Promise<FinanceMovementDocument[]> {
+  ): Promise<MovimientoTesoreriaData[]> {
     const acc = await this.accountOrThrow(accountId, user);
-    const filter: Record<string, unknown> = { accountId: acc._id };
-    if (query.from || query.to) {
-      const range: Record<string, string> = {};
-      if (query.from) range.$gte = query.from;
-      if (query.to) range.$lte = query.to;
-      filter.date = range;
-    }
-    return this.movements.find(filter).sort({ date: -1, createdAt: -1 }).exec();
+    return this.movements.listarDeCuenta(acc.id, { desde: query.from, hasta: query.to });
   }
 
   async createMovement(
     accountId: string,
     dto: CreateMovementDto,
     user: JwtUser,
-  ): Promise<FinanceMovementDocument> {
+  ): Promise<MovimientoTesoreriaData> {
     const acc = await this.accountOrThrow(accountId, user);
     if (dto.categoryId) await this.categoryOrThrow(dto.categoryId);
-    return this.movements.create({
-      accountId: acc._id,
+    return this.movements.crear({
+      accountId: acc.id,
       sedeId: acc.sedeId ?? null,
       date: dto.date,
       direction: dto.direction,
       amount: cop(dto.amount),
-      categoryId: dto.categoryId
-        ? new Types.ObjectId(dto.categoryId)
-        : undefined,
+      categoryId: dto.categoryId || undefined,
       concept: dto.concept,
       reconciled: dto.reconciled ?? false,
       createdByEmail: user.email,
@@ -1304,61 +1228,43 @@ export class FinanceService {
     const acc = await this.accountOrThrow(accountId, user);
 
     // 1. Crear los movimientos del extracto que no estaban en la app.
-    const createdIds: Types.ObjectId[] = [];
+    const createdIds: string[] = [];
     for (const nm of dto.newMovements ?? []) {
       if (nm.categoryId) await this.categoryOrThrow(nm.categoryId);
-      const created = await this.movements.create({
-        accountId: acc._id,
+      const created = await this.movements.crear({
+        accountId: acc.id,
         sedeId: acc.sedeId ?? null,
         date: nm.date,
         direction: nm.direction,
         amount: cop(nm.amount),
-        categoryId: nm.categoryId
-          ? new Types.ObjectId(nm.categoryId)
-          : undefined,
+        categoryId: nm.categoryId || undefined,
         concept: nm.concept,
         reconciled: true,
         createdByEmail: user.email,
       });
-      createdIds.push(created._id);
+      createdIds.push(created.id);
     }
 
     // 2. Set autoritativo de conciliados (existentes marcados + recién creados).
-    const reconciledIds = [
-      ...(dto.reconciledMovementIds ?? []).map((id) => new Types.ObjectId(id)),
-      ...createdIds,
-    ];
-    await this.movements
-      .updateMany(
-        { accountId: acc._id, _id: { $in: reconciledIds } },
-        { $set: { reconciled: true } },
-      )
-      .exec();
-    await this.movements
-      .updateMany(
-        { accountId: acc._id, _id: { $nin: reconciledIds } },
-        { $set: { reconciled: false } },
-      )
-      .exec();
+    const reconciledIds = [...(dto.reconciledMovementIds ?? []), ...createdIds];
+    await this.movements.fijarConciliados(acc.id, reconciledIds);
 
     // 3. Snapshot de la conciliación en la cuenta.
-    acc.lastReconciledDate = dto.statementDate;
-    acc.lastReconciledBalance = cop(dto.statementBalance);
-    acc.lastReconciledAt = new Date();
-    await acc.save();
+    const conciliada = await this.accounts.actualizar(acc.id, {
+      lastReconciledDate: dto.statementDate,
+      lastReconciledBalance: cop(dto.statementBalance),
+      lastReconciledAt: new Date(),
+    });
 
-    return this.reconciliationResult(acc, cop(dto.statementBalance));
+    return this.reconciliationResult(conciliada ?? acc, cop(dto.statementBalance));
   }
 
   /** Cuadre de la conciliación: saldo conciliado vs extracto + pendientes. */
   private async reconciliationResult(
-    acc: FinanceAccountDocument,
+    acc: CuentaTesoreriaData,
     statementBalance: number,
   ): Promise<ReconciliationResult> {
-    const movements = await this.movements
-      .find({ accountId: acc._id })
-      .select('direction amount reconciled')
-      .exec();
+    const movements = await this.movements.resumenDeCuenta(acc.id);
     let reconciledDelta = 0;
     let outstandingNet = 0;
     let outstandingCount = 0;
@@ -1373,7 +1279,7 @@ export class FinanceService {
     }
     const reconciledBalance = cop(acc.openingBalance + reconciledDelta);
     return {
-      accountId: acc._id.toString(),
+      accountId: acc.id,
       openingBalance: acc.openingBalance,
       reconciledBalance,
       currentBalance: cop(reconciledBalance + outstandingNet),
@@ -1391,39 +1297,30 @@ export class FinanceService {
   async listBudgets(
     user: JwtUser,
     fiscalYear?: number,
-  ): Promise<FinanceBudgetDocument[]> {
-    const scope = allowedSedeIds(user);
-    const filter: Record<string, unknown> = {};
-    if (fiscalYear) filter.fiscalYear = fiscalYear;
-    if (scope) {
-      filter.$or = [
-        { sedeId: { $in: scope.map((id) => new Types.ObjectId(id)) } },
-        { sedeId: null },
-      ];
-    }
-    return this.budgets.find(filter).sort({ fiscalYear: -1, name: 1 }).exec();
+  ): Promise<PresupuestoData[]> {
+    return this.budgets.listar({ sedeIds: allowedSedeIds(user), fiscalYear });
   }
 
-  async getBudget(id: string, user: JwtUser): Promise<FinanceBudgetDocument> {
-    const budget = await this.budgets.findById(id).exec();
+  async getBudget(id: string, user: JwtUser): Promise<PresupuestoData> {
+    const budget = await this.budgets.buscarPorId(id);
     if (!budget) throw new NotFoundException('Presupuesto no encontrado');
-    if (budget.sedeId) assertSedeAccess(user, budget.sedeId.toString());
+    if (budget.sedeId) assertSedeAccess(user, budget.sedeId);
     return budget;
   }
 
   async createBudget(
     dto: CreateBudgetDto,
     user: JwtUser,
-  ): Promise<FinanceBudgetDocument> {
+  ): Promise<PresupuestoData> {
     if (dto.sedeId) assertSedeAccess(user, dto.sedeId);
-    return this.budgets.create({
+    return this.budgets.crear({
       name: dto.name,
       fiscalYear: dto.fiscalYear,
-      sedeId: dto.sedeId ? new Types.ObjectId(dto.sedeId) : null,
+      sedeId: dto.sedeId || null,
       scenario: dto.scenario ?? 'base',
       status: dto.status ?? 'draft',
       lines: (dto.lines ?? []).map((l) => ({
-        categoryId: new Types.ObjectId(l.categoryId),
+        categoryId: l.categoryId,
         categoryName: l.categoryName,
         kind: l.kind,
         monthly: this.normalizeMonthly(l.monthly),
@@ -1436,20 +1333,20 @@ export class FinanceService {
     id: string,
     dto: UpdateBudgetDto,
     user: JwtUser,
-  ): Promise<FinanceBudgetDocument> {
-    const budget = await this.getBudget(id, user);
-    if (dto.name !== undefined) budget.name = dto.name;
-    if (dto.scenario !== undefined) budget.scenario = dto.scenario;
-    if (dto.status !== undefined) budget.status = dto.status;
-    if (dto.lines !== undefined) {
-      budget.lines = dto.lines.map((l) => ({
-        categoryId: new Types.ObjectId(l.categoryId),
+  ): Promise<PresupuestoData> {
+    await this.getBudget(id, user);
+    const budget = await this.budgets.actualizar(id, {
+      name: dto.name,
+      scenario: dto.scenario,
+      status: dto.status,
+      lines: dto.lines?.map((l) => ({
+        categoryId: l.categoryId,
         categoryName: l.categoryName,
         kind: l.kind,
         monthly: this.normalizeMonthly(l.monthly),
-      }));
-    }
-    await budget.save();
+      })),
+    });
+    if (!budget) throw new NotFoundException('Presupuesto no encontrado');
     return budget;
   }
 
@@ -1458,7 +1355,7 @@ export class FinanceService {
     user: JwtUser,
   ): Promise<{ deleted: boolean }> {
     const budget = await this.getBudget(id, user);
-    await budget.deleteOne();
+    await this.budgets.eliminar(budget.id);
     return { deleted: true };
   }
 
@@ -1482,7 +1379,7 @@ export class FinanceService {
       assertSedeAccess(user, sedeId);
       sedeScope = [sedeId];
     } else if (budget.sedeId) {
-      sedeScope = [budget.sedeId.toString()];
+      sedeScope = [budget.sedeId];
     } else {
       sedeScope = null;
     }
@@ -1500,7 +1397,7 @@ export class FinanceService {
         const actual = await actualForCategory(
           models,
           line.kind,
-          line.categoryId.toString(),
+          line.categoryId,
           range,
           sedeScope,
         );
@@ -1511,7 +1408,7 @@ export class FinanceService {
       totalBudget += lineBudget;
       totalActual += lineActual;
       lines.push({
-        categoryId: line.categoryId.toString(),
+        categoryId: line.categoryId,
         categoryName: line.categoryName,
         kind: line.kind,
         monthlyBudget,
@@ -1522,9 +1419,9 @@ export class FinanceService {
     }
 
     return {
-      budgetId: budget._id.toString(),
+      budgetId: budget.id,
       fiscalYear: budget.fiscalYear,
-      sedeId: budget.sedeId ? budget.sedeId.toString() : null,
+      sedeId: budget.sedeId ?? null,
       lines,
       totals: { budget: cop(totalBudget), actual: cop(totalActual) },
     };
@@ -1560,19 +1457,14 @@ export class FinanceService {
     // se agrupan por categoría (usando el nombre snapshot del gasto). No se
     // depende del `kind` de la categoría, así ningún gasto registrado se queda
     // fuera del P&L aunque su categoría no esté marcada como 'expense'.
-    const expenseFilter: Record<string, unknown> = {
-      date: { $gte: from, $lte: to },
-    };
-    if (scope) {
-      expenseFilter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    const expenseDocs = await this.expenses
-      .find(expenseFilter)
-      .select('categoryId categoryName amount taxAmount sedeId')
-      .exec();
+    const expenseDocs = await this.expenses.listarParaResultados({
+      desde: from,
+      hasta: to,
+      sedeIds: scope,
+    });
     const gastosMap = new Map<string, { label: string; amount: number }>();
     for (const e of expenseDocs) {
-      const key = e.categoryId ? e.categoryId.toString() : 'sin-categoria';
+      const key = e.categoryId ? e.categoryId : 'sin-categoria';
       const prev = gastosMap.get(key) ?? {
         label: e.categoryName || 'Sin categoría',
         amount: 0,
@@ -1645,16 +1537,11 @@ export class FinanceService {
     const models = await this.actualsModels();
 
     // Gastos del año agrupados por mes (una sola consulta).
-    const expFilter: Record<string, unknown> = {
-      date: { $gte: `${year}-01-01`, $lte: `${year}-12-31` },
-    };
-    if (scope) {
-      expFilter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    const exps = await this.expenses
-      .find(expFilter)
-      .select('date amount taxAmount sedeId')
-      .exec();
+    const exps = await this.expenses.listarParaResultados({
+      desde: `${year}-01-01`,
+      hasta: `${year}-12-31`,
+      sedeIds: scope,
+    });
     const gastosByMonth = new Array<number>(12).fill(0);
     for (const e of exps) {
       const m = Number.parseInt(e.date.slice(5, 7), 10) - 1;
@@ -1731,12 +1618,9 @@ export class FinanceService {
     }
     const costById = new Map<string, number>();
     if (missing.size > 0) {
-      const prods = await this.products
-        .find({ _id: { $in: [...missing].map((id) => new Types.ObjectId(id)) } })
-        .select('cost')
-        .exec();
+      const prods = await this.products.buscarPorIds([...missing]);
       for (const p of prods) {
-        costById.set(p._id.toString(), p.cost || 0);
+        costById.set(p.id, p.cost || 0);
       }
     }
 
@@ -1770,31 +1654,17 @@ export class FinanceService {
     );
 
     // Gastos del mes: Σ de todos los gastos del rango+sede.
-    const expenseFilter: Record<string, unknown> = {
-      date: { $gte: range.from, $lte: range.to },
-    };
-    if (scope) {
-      expenseFilter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    const monthExpenses = await this.expenses
-      .find(expenseFilter)
-      .select('amount taxAmount sedeId')
-      .exec();
+    const monthExpenses = await this.expenses.listarParaResultados({
+      desde: range.from,
+      hasta: range.to,
+      sedeIds: scope,
+    });
     // Mismo costo que el P&L: con el IVA que la sede no descuenta.
     const admite = await this.admiteIvaDescontable();
     const expensesMonth = sumBy(monthExpenses, (e) => costoDelGasto(admite, e));
 
     // CxP abiertas / vencidas.
-    const payableFilter: Record<string, unknown> = {
-      status: { $in: ['open', 'partial'] },
-    };
-    if (scope) {
-      payableFilter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    const openPayables = await this.payables
-      .find(payableFilter)
-      .select('amount paidAmount dueDate')
-      .exec();
+    const openPayables = await this.payables.listarVivas(scope);
     const today = this.todayStr();
     let payablesOpen = 0;
     let payablesOverdue = 0;
@@ -1805,18 +1675,7 @@ export class FinanceService {
     }
 
     // CxC abiertas / vencidas (fiado por cobrar).
-    const receivableFilter: Record<string, unknown> = {
-      status: { $in: ['open', 'partial'] },
-    };
-    if (scope) {
-      receivableFilter.sedeId = {
-        $in: scope.map((id) => new Types.ObjectId(id)),
-      };
-    }
-    const openReceivables = await this.receivables
-      .find(receivableFilter)
-      .select('amount paidAmount dueDate')
-      .exec();
+    const openReceivables = await this.receivables.listarVivas(scope);
     let receivablesOpen = 0;
     let receivablesOverdue = 0;
     for (const r of openReceivables) {
@@ -1886,11 +1745,7 @@ export class FinanceService {
 
     // Saldo inicial: Σ saldos de cuentas de tesorería del alcance (+ las
     // consolidadas sin sede), igual que listAccounts.
-    const acctFilter: Record<string, unknown> = {};
-    if (sedeObjIds) {
-      acctFilter.$or = [{ sedeId: { $in: sedeObjIds } }, { sedeId: null }];
-    }
-    const accounts = await this.accounts.find(acctFilter).exec();
+    const accounts = await this.accounts.listar(scope);
     let openingBalance = 0;
     for (const acc of accounts) openingBalance += await this.accountBalance(acc);
     // + efectivo real en caja (turnos abiertos del POS): es tesorería disponible.
@@ -1898,17 +1753,9 @@ export class FinanceService {
     openingBalance = cop(openingBalance + liveCash.total);
 
     // CxC y CxP vivas del alcance (abiertas o con abono parcial).
-    const liveFilter = (): Record<string, unknown> => {
-      const f: Record<string, unknown> = { status: { $in: ['open', 'partial'] } };
-      if (sedeObjIds) f.sedeId = { $in: sedeObjIds };
-      return f;
-    };
     const [receivables, payables] = await Promise.all([
-      this.receivables
-        .find(liveFilter())
-        .select('amount paidAmount dueDate')
-        .exec(),
-      this.payables.find(liveFilter()).select('amount paidAmount dueDate').exec(),
+      this.receivables.listarVivas(scope),
+      this.payables.listarVivas(scope),
     ]);
 
     // Estimados recurrentes (opcionales, prorrateados por día).
@@ -1918,12 +1765,11 @@ export class FinanceService {
     if (includeProjections) {
       // Gastos recurrentes del último mes como base mensual.
       const from30 = this.toDateStr(new Date(todayMs - 30 * dayMs));
-      const recFilter: Record<string, unknown> = {
-        recurring: true,
-        date: { $gte: from30, $lte: todayStr },
-      };
-      if (sedeObjIds) recFilter.sedeId = { $in: sedeObjIds };
-      const recs = await this.expenses.find(recFilter).select('amount').exec();
+      const recs = await this.expenses.listarRecurrentes({
+        desde: from30,
+        hasta: todayStr,
+        sedeIds: scope,
+      });
       monthlyRecurringExpenses = cop(
         recs.reduce((a, e) => a + (e.amount || 0), 0),
       );

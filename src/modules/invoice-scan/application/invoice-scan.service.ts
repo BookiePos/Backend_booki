@@ -734,7 +734,7 @@ export class InvoiceScanService {
           },
           user,
         );
-        scan.appliedTo.expenseIds.push(expense._id as Types.ObjectId);
+        scan.appliedTo.expenseIds.push(new Types.ObjectId(expense.id));
       }
       await scan.save();
     }
@@ -851,7 +851,7 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.expenseIds.push(expense._id as Types.ObjectId);
+      scan.appliedTo.expenseIds.push(new Types.ObjectId(expense.id));
       await scan.save();
     }
 
@@ -873,7 +873,7 @@ export class InvoiceScanService {
         },
         user,
       );
-      scan.appliedTo.payableId = payable._id as Types.ObjectId;
+      scan.appliedTo.payableId = new Types.ObjectId(payable.id);
       await scan.save();
     }
 

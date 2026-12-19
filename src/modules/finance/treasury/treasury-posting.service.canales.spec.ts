@@ -14,6 +14,11 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { Types } from 'mongoose';
 import { TreasuryPostingService } from './treasury-posting.service';
+import {
+  cuentasTesoreriaEnMemoria,
+  movimientosTesoreriaEnMemoria,
+} from '../testing/finanzas-en-memoria.test';
+import type { CuentaTesoreriaData } from '../domain/finanzas';
 
 /**
  * Ítem 6.4: cada negocio mapea Nequi, Daviplata, QR o datáfono a su cuenta de
@@ -21,27 +26,18 @@ import { TreasuryPostingService } from './treasury-posting.service';
  */
 describe('TreasuryPostingService · canales', () => {
   const sede = new Types.ObjectId().toString();
-  const nequi = { _id: new Types.ObjectId(), sedeId: null, autoMethods: ['nequi'] };
-  const banco = { _id: new Types.ObjectId(), sedeId: null, autoMethods: ['transfer', 'card'] };
+  const cuenta = (autoMethods: string[]) => {
+    const id = new Types.ObjectId().toString();
+    return { id, _id: id, sedeId: null, name: 'Cuenta', active: true, autoMethods } as unknown as CuentaTesoreriaData;
+  };
+  const nequi = cuenta(['nequi']);
+  const banco = cuenta(['transfer', 'card']);
 
-  function build(accounts: any[]) {
-    const created: any[] = [];
-    const accountsModel = {
-      find: vi.fn((q: any) => ({
-        exec: () =>
-          Promise.resolve(accounts.filter((a) => a.autoMethods.includes(q.autoMethods))),
-      })),
-    };
-    const movements = {
-      create: vi.fn((d: any) => {
-        created.push(d);
-        return Promise.resolve(d);
-      }),
-      deleteMany: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-    };
+  function build(accounts: CuentaTesoreriaData[]) {
+    const movements = movimientosTesoreriaEnMemoria();
     return {
-      service: new TreasuryPostingService(accountsModel as never, movements as never),
-      created,
+      service: new TreasuryPostingService(cuentasTesoreriaEnMemoria(accounts) as never, movements as never),
+      created: movements.filas,
       movements,
     };
   }
@@ -61,36 +57,41 @@ describe('TreasuryPostingService · canales', () => {
   it('con cuenta mapeada al canal, el cobro por Nequi entra a ella', async () => {
     const { service, created } = build([nequi, banco]);
     await service.post(post('nequi'));
-    expect(created[0].accountId).toBe(nequi._id);
+    expect(created[0]!.accountId).toBe(nequi.id);
   });
 
   it('sin cuenta para el canal cae a la cuenta de transferencias', async () => {
     const { service, created } = build([nequi, banco]);
     await service.post(post('daviplata'));
-    expect(created[0].accountId).toBe(banco._id);
+    expect(created[0]!.accountId).toBe(banco.id);
   });
 
   it('sin canal se comporta como siempre', async () => {
     const { service, created } = build([nequi, banco]);
     await service.post(post());
-    expect(created[0].accountId).toBe(banco._id);
+    expect(created[0]!.accountId).toBe(banco.id);
+  });
+
+  it('el auto-posteo es idempotente: repetir el origen no duplica el movimiento', async () => {
+    const { service, created } = build([banco]);
+    await service.post(post());
+    await service.post(post());
+    expect(created).toHaveLength(1);
   });
 
   it('al anular una venta quita también los movimientos por canal (<id>:<canal>)', async () => {
     const { service, movements } = build([]);
     await service.reverse('sale', ['abc', 'abc:card']);
-    const filter = (movements.deleteMany.mock.calls[0] as unknown[])[0] as any;
-    expect(filter.sourceType).toBe('sale');
-    expect(filter.$or[0].sourceId.$in).toEqual(['abc', 'abc:card']);
-    expect(new RegExp(filter.$or[1].sourceId.$regex).test('abc:nequi')).toBe(true);
-    expect(new RegExp(filter.$or[1].sourceId.$regex).test('abcd:nequi')).toBe(false);
+    expect(movements.eliminarAutomaticos).toHaveBeenCalledWith('sale', ['abc', 'abc:card'], {
+      conDerivados: true,
+    });
   });
 
   it('otros orígenes no se tocan por prefijo', async () => {
     const { service, movements } = build([]);
     await service.reverse('expense', 'e1');
-    const filter = (movements.deleteMany.mock.calls[0] as unknown[])[0] as any;
-    expect(filter.$or).toBeUndefined();
-    expect(filter.sourceId).toEqual({ $in: ['e1'] });
+    expect(movements.eliminarAutomaticos).toHaveBeenCalledWith('expense', ['e1'], {
+      conDerivados: false,
+    });
   });
 });

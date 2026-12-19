@@ -34,14 +34,11 @@ import {
 } from './infrastructure/schemas/finance-budget.schema';
 import { Sale, SaleSchema } from '../sales/infrastructure/schemas/sale.schema';
 import {
-  Product,
-  ProductSchema,
-} from '../inventory/infrastructure/schemas/product.schema';
-import {
   PayrollRun,
   PayrollRunSchema,
 } from '../payroll/infrastructure/schemas/payroll-run.schema';
-import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
+import { SedesModule } from '../sedes/sedes.module';
+import { InventoryModule } from '../inventory/inventory.module';
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { CajaModule } from '../caja/caja.module';
 import { CoreLedgerModule } from '../core-ledger/core-ledger.module';
@@ -56,6 +53,20 @@ import {
   PaymentSettlementSchema,
 } from './infrastructure/schemas/payment-settlement.schema';
 import { RecurringExpenseScheduler } from './application/recurring-expense.scheduler';
+import { CATEGORIA_FINANZAS_REPOSITORY } from './domain/repositories/categoria-finanzas.repository';
+import { GASTO_REPOSITORY } from './domain/repositories/gasto.repository';
+import { GASTO_RECURRENTE_REPOSITORY } from './domain/repositories/gasto-recurrente.repository';
+import { CUENTA_PAGAR_REPOSITORY } from './domain/repositories/cuenta-pagar.repository';
+import { CUENTA_COBRAR_REPOSITORY } from './domain/repositories/cuenta-cobrar.repository';
+import { PRESUPUESTO_REPOSITORY } from './domain/repositories/presupuesto.repository';
+import { CONCILIACION_PAGO_REPOSITORY } from './domain/repositories/conciliacion-pago.repository';
+import { CategoriaFinanzasMongoRepository } from './infrastructure/mongo/categoria-finanzas.mongo-repository';
+import { GastoMongoRepository } from './infrastructure/mongo/gasto.mongo-repository';
+import { GastoRecurrenteMongoRepository } from './infrastructure/mongo/gasto-recurrente.mongo-repository';
+import { CuentaPagarMongoRepository } from './infrastructure/mongo/cuenta-pagar.mongo-repository';
+import { CuentaCobrarMongoRepository } from './infrastructure/mongo/cuenta-cobrar.mongo-repository';
+import { PresupuestoMongoRepository } from './infrastructure/mongo/presupuesto.mongo-repository';
+import { ConciliacionPagoMongoRepository } from './infrastructure/mongo/conciliacion-pago.mongo-repository';
 import { FinanceController } from './infrastructure/finance.controller';
 
 @Module({
@@ -66,6 +77,11 @@ import { FinanceController } from './infrastructure/finance.controller';
     CustomersModule,
     ControlModule,
     CoreParamsModule,
+    // Sedes (responsabilidad de IVA) e inventario (costo estándar): por sus
+    // servicios y repositorios exportados, no por sus modelos.
+    SedesModule,
+    InventoryModule,
+    // Cuentas y movimientos de tesorería: sus repositorios salen de aquí.
     TreasuryModule,
     TenantMongooseModule.forFeature([
       { name: FinanceCategory.name, schema: FinanceCategorySchema },
@@ -81,13 +97,22 @@ import { FinanceController } from './infrastructure/finance.controller';
       { name: FinanceBudget.name, schema: FinanceBudgetSchema },
       { name: PaymentSettlement.name, schema: PaymentSettlementSchema },
       { name: Sale.name, schema: SaleSchema },
-      { name: Product.name, schema: ProductSchema },
       { name: PayrollRun.name, schema: PayrollRunSchema },
-      { name: Sede.name, schema: SedeSchema },
     ]),
   ],
   controllers: [FinanceController],
-  providers: [FinanceService, PaymentReconciliationService, RecurringExpenseScheduler],
+  providers: [
+    FinanceService,
+    PaymentReconciliationService,
+    RecurringExpenseScheduler,
+    { provide: CATEGORIA_FINANZAS_REPOSITORY, useClass: CategoriaFinanzasMongoRepository },
+    { provide: GASTO_REPOSITORY, useClass: GastoMongoRepository },
+    { provide: GASTO_RECURRENTE_REPOSITORY, useClass: GastoRecurrenteMongoRepository },
+    { provide: CUENTA_PAGAR_REPOSITORY, useClass: CuentaPagarMongoRepository },
+    { provide: CUENTA_COBRAR_REPOSITORY, useClass: CuentaCobrarMongoRepository },
+    { provide: PRESUPUESTO_REPOSITORY, useClass: PresupuestoMongoRepository },
+    { provide: CONCILIACION_PAGO_REPOSITORY, useClass: ConciliacionPagoMongoRepository },
+  ],
   // Lo usa el módulo de facturas por foto para registrar los renglones que no
   // son mercancía (fletes, servicios).
   // El scheduler se exporta para que CronModule lo dispare desde Vercel Cron.
