@@ -1,14 +1,12 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { BusinessService } from '../../control/application/business.service';
-import { CONTROL_CONNECTION } from '../../control/domain/control.constants';
 import {
   ADD_ONS,
   BUSINESS_PLANS,
@@ -22,17 +20,15 @@ import {
   roundPrice,
 } from '../../control/domain/plans';
 import {
-  Subscription,
-  SubscriptionDocument,
-} from '../infrastructure/schemas/subscription.schema';
+  SUSCRIPCION_REPOSITORY,
+  type SuscripcionRepository,
+} from '../domain/repositories/suscripcion.repository';
+import { PAGO_REPOSITORY, type PagoRepository } from '../domain/repositories/pago.repository';
 import {
-  Payment,
-  PaymentDocument,
-} from '../infrastructure/schemas/payment.schema';
-import {
-  PaymentMethod,
-  PaymentMethodDocument,
-} from '../infrastructure/schemas/payment-method.schema';
+  METODO_PAGO_REPOSITORY,
+  type MetodoPagoRepository,
+} from '../domain/repositories/metodo-pago.repository';
+import type { MetodoPagoData, PagoData, SuscripcionData } from '../domain/suscripcion';
 import {
   WompiCardSource,
   WompiClient,
@@ -79,12 +75,9 @@ export class BillingService {
   constructor(
     private readonly businesses: BusinessService,
     private readonly wompi: WompiClient,
-    @InjectModel(Subscription.name, CONTROL_CONNECTION)
-    private readonly subs: Model<SubscriptionDocument>,
-    @InjectModel(Payment.name, CONTROL_CONNECTION)
-    private readonly payments: Model<PaymentDocument>,
-    @InjectModel(PaymentMethod.name, CONTROL_CONNECTION)
-    private readonly paymentMethods: Model<PaymentMethodDocument>,
+    @Inject(SUSCRIPCION_REPOSITORY) private readonly subs: SuscripcionRepository,
+    @Inject(PAGO_REPOSITORY) private readonly payments: PagoRepository,
+    @Inject(METODO_PAGO_REPOSITORY) private readonly paymentMethods: MetodoPagoRepository,
   ) {}
 
   /**
@@ -181,10 +174,7 @@ export class BillingService {
     const amountInCents = this.recurringAmountCents(plan, cycle, addOns);
     const reference = `sub-${businessId}-${Date.now()}`;
 
-    const sub = await this.subs.findOneAndUpdate(
-      { businessId },
-      {
-        businessId,
+    const sub = await this.subs.guardarAlta(businessId, {
         plan,
         billingCycle: cycle,
         addOns,
@@ -194,13 +184,11 @@ export class BillingService {
         status: 'pending',
         lastChargeAttemptAt: new Date(),
         failedAttempts: 0,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    );
+    });
 
-    const payment = await this.payments.create({
+    const payment = await this.payments.crear({
       businessId,
-      subscriptionId: sub._id.toString(),
+      subscriptionId: sub.id,
       reference,
       kind: 'subscription',
       amountInCents,
@@ -217,7 +205,7 @@ export class BillingService {
       paymentSourceId,
     });
     payment.wompiTransactionId = tx.id;
-    await payment.save();
+    await this.payments.fijarTransaccion(payment.id, tx.id);
 
     // El sandbox suele resolver síncrono; en prod llega por webhook.
     await this.syncTransaction(payment, tx.status);
@@ -235,21 +223,21 @@ export class BillingService {
   async savePaymentMethod(
     businessId: string,
     dto: SavePaymentMethodDto,
-  ): Promise<PaymentMethodDocument> {
+  ): Promise<MetodoPagoData> {
     this.ensureConfigured();
     const business = await this.businesses.findById(businessId);
     if (!business) throw new NotFoundException('Empresa no encontrada');
     const email = dto.customerEmail ?? business.ownerEmail;
     await this.registerCard(businessId, email, dto.cardToken, dto);
 
-    const saved = await this.paymentMethods.findOne({ businessId }).exec();
+    const saved = await this.paymentMethods.buscarPorEmpresa(businessId);
     // `registerCard` acaba de hacer el upsert, así que esto no puede faltar.
     return saved!;
   }
 
   /** Tarjeta guardada de una empresa, o `null` si nunca registró una. */
-  async findPaymentMethod(businessId: string): Promise<PaymentMethodDocument | null> {
-    return this.paymentMethods.findOne({ businessId }).exec();
+  async findPaymentMethod(businessId: string): Promise<MetodoPagoData | null> {
+    return this.paymentMethods.buscarPorEmpresa(businessId);
   }
 
   /**
@@ -267,9 +255,7 @@ export class BillingService {
     businessId: string,
     reference: string,
   ): Promise<{ reference: string; status: string; applied: boolean }> {
-    const payment = await this.payments
-      .findOne({ businessId, reference })
-      .exec();
+    const payment = await this.payments.buscarDeEmpresaPorReferencia(businessId, reference);
     if (!payment) throw new NotFoundException('Pago no encontrado');
 
     if (
@@ -302,7 +288,7 @@ export class BillingService {
   /** Compra única de paquetes de documentos contra la tarjeta ya guardada. */
   async purchaseDocs(businessId: string, packages: number): Promise<ChargeResult> {
     this.ensureConfigured();
-    const sub = await this.subs.findOne({ businessId }).exec();
+    const sub = await this.subs.buscarPorEmpresa(businessId);
     if (!sub || sub.status === 'canceled') {
       throw new BadRequestException(
         'Necesitas una suscripción activa con tarjeta registrada para comprar documentos.',
@@ -310,9 +296,9 @@ export class BillingService {
     }
     const amountInCents = DOCS_PACKAGE_PRICE * packages * 100;
     const reference = `doc-${businessId}-${Date.now()}`;
-    const payment = await this.payments.create({
+    const payment = await this.payments.crear({
       businessId,
-      subscriptionId: sub._id.toString(),
+      subscriptionId: sub.id,
       reference,
       kind: 'docPackage',
       amountInCents,
@@ -326,7 +312,7 @@ export class BillingService {
       paymentSourceId: sub.paymentSourceId,
     });
     payment.wompiTransactionId = tx.id;
-    await payment.save();
+    await this.payments.fijarTransaccion(payment.id, tx.id);
     await this.syncTransaction(payment, tx.status);
     return { reference, transactionId: tx.id, status: tx.status };
   }
@@ -356,7 +342,7 @@ export class BillingService {
     const tx = event.data?.transaction;
     if (!tx?.reference || !tx.status) return { received: true };
 
-    const payment = await this.payments.findOne({ reference: tx.reference }).exec();
+    const payment = await this.payments.buscarPorReferencia(tx.reference);
     if (!payment) return { received: true };
 
     // La firma prueba que el evento salió de Wompi, no que siga siendo cierto:
@@ -382,7 +368,7 @@ export class BillingService {
     }
     if (!payment.wompiTransactionId) {
       payment.wompiTransactionId = txId;
-      await payment.save();
+      await this.payments.fijarTransaccion(payment.id, txId);
     }
     await this.syncTransaction(payment, status);
     return { received: true };
@@ -395,7 +381,7 @@ export class BillingService {
    * menor) no puede activar ni suspender este pago.
    */
   private verifiedStatus(
-    payment: PaymentDocument,
+    payment: PagoData,
     real: WompiTransaction,
     txId: string,
   ): string | null {
@@ -417,19 +403,15 @@ export class BillingService {
 
   /** Estado de facturación de una empresa (para el panel). */
   async status(businessId: string): Promise<{
-    subscription: SubscriptionDocument | null;
-    paymentMethod: PaymentMethodDocument | null;
-    payments: PaymentDocument[];
+    subscription: SuscripcionData | null;
+    paymentMethod: MetodoPagoData | null;
+    payments: PagoData[];
     documents: { used: number; base: number; credits: number; period: string };
   }> {
     const [subscription, paymentMethod, payments, documents] = await Promise.all([
-      this.subs.findOne({ businessId }).exec(),
-      this.paymentMethods.findOne({ businessId }).exec(),
-      this.payments
-        .find({ businessId })
-        .sort({ createdAt: -1 })
-        .limit(20)
-        .exec(),
+      this.subs.buscarPorEmpresa(businessId),
+      this.paymentMethods.buscarPorEmpresa(businessId),
+      this.payments.listarRecientesDeEmpresa(businessId, 20),
       this.businesses.documentUsage(businessId),
     ]);
     return { subscription, paymentMethod, payments, documents };
@@ -443,8 +425,8 @@ export class BillingService {
    * o ya venció) pierde el acceso en el acto. Del resto se encarga el barrido
    * cuando llegue la fecha; ver `revokeEndedSubscriptions`.
    */
-  async cancel(businessId: string): Promise<SubscriptionDocument> {
-    const sub = await this.subs.findOne({ businessId }).exec();
+  async cancel(businessId: string): Promise<SuscripcionData> {
+    const sub = await this.subs.buscarPorEmpresa(businessId);
     if (!sub) throw new NotFoundException('No hay suscripción activa');
     sub.status = 'canceled';
     sub.canceledAt = new Date();
@@ -453,12 +435,17 @@ export class BillingService {
     if (pagadoHasta <= Date.now()) {
       await this.revokeAccess(sub);
     }
-    await sub.save();
+    await this.subs.actualizar(sub.id, {
+      status: sub.status,
+      canceledAt: sub.canceledAt,
+      nextChargeAt: null,
+      accessEndedAt: sub.accessEndedAt,
+    });
     return sub;
   }
 
   /** Suspende la empresa y deja constancia de cuándo se le retiró el acceso. */
-  private async revokeAccess(sub: SubscriptionDocument): Promise<void> {
+  private async revokeAccess(sub: SuscripcionData): Promise<void> {
     if (sub.accessEndedAt) return; // idempotente: no se suspende dos veces
     sub.accessEndedAt = new Date();
     await this.businesses.updatePlan(sub.businessId, { status: 'suspended' });
@@ -491,9 +478,7 @@ export class BillingService {
     const reconciled =
       (await this.reconcilePending()) + (await this.resumeUnfinishedApprovals());
 
-    const due = await this.subs
-      .find({ status: 'active', nextChargeAt: { $lte: now } })
-      .exec();
+    const due = await this.subs.listarPorCobrar(now);
     for (const sub of due) {
       try {
         if (await this.chargeRenewal(sub, now)) charged++;
@@ -506,7 +491,7 @@ export class BillingService {
       }
     }
 
-    const pastDue = await this.subs.find({ status: 'past_due' }).exec();
+    const pastDue = await this.subs.listarEnMora();
     for (const sub of pastDue) {
       if ((sub.failedAttempts ?? 0) >= MAX_CHARGE_RETRIES) {
         // Aquí no hay período pagado que respetar: el cobro falló. Se corta el
@@ -515,7 +500,11 @@ export class BillingService {
         sub.status = 'canceled';
         sub.canceledAt = now;
         await this.revokeAccess(sub);
-        await sub.save();
+        await this.subs.actualizar(sub.id, {
+          status: sub.status,
+          canceledAt: sub.canceledAt,
+          accessEndedAt: sub.accessEndedAt,
+        });
         suspended++;
         continue;
       }
@@ -548,28 +537,15 @@ export class BillingService {
    */
   private async reconcilePending(): Promise<number> {
     const limite = new Date(Date.now() - PENDING_RECONCILE_AFTER_MS);
-    const pendientes = await this.payments
-      .find({
-        status: 'pending',
-        wompiTransactionId: { $ne: null },
-        createdAt: { $lte: limite },
-      })
-      // Primero los que hace más tiempo no se consultan (nunca = primero): si
-      // no, un centenar de pagos atascados acapararía el cupo cada día y los
-      // nuevos no se revisarían nunca.
-      .sort({ lastReconcileAt: 1, createdAt: 1 })
-      .limit(PENDING_RECONCILE_LIMIT)
-      .exec();
+    const pendientes = await this.payments.listarPendientesParaConciliar(
+      limite,
+      PENDING_RECONCILE_LIMIT,
+    );
 
     let resueltos = 0;
     for (const payment of pendientes) {
       try {
-        await this.payments
-          .updateOne(
-            { _id: payment._id },
-            { $set: { lastReconcileAt: new Date() } },
-          )
-          .exec();
+        await this.payments.marcarConciliado(payment.id, new Date());
         const txId = payment.wompiTransactionId!;
         const tx = await this.wompi.getTransaction(txId);
         const status = this.verifiedStatus(payment, tx, txId);
@@ -594,18 +570,11 @@ export class BillingService {
    */
   private async resumeUnfinishedApprovals(): Promise<number> {
     const caducada = new Date(Date.now() - APPLY_LEASE_MS);
-    const aMedias = await this.payments
-      .find({
-        status: 'approved',
-        applied: { $ne: true },
-        // Solo los que reservó este protocolo: uno aprobado por el código
-        // anterior no dice qué efectos hizo y re-aplicarlo podría duplicarlos.
-        applyVersion: APPLY_VERSION,
-        $or: [{ applyingAt: null }, { applyingAt: { $lte: caducada } }],
-      })
-      .sort({ updatedAt: 1 })
-      .limit(PENDING_RECONCILE_LIMIT)
-      .exec();
+    const aMedias = await this.payments.listarAprobadosSinTerminar(
+      APPLY_VERSION,
+      caducada,
+      PENDING_RECONCILE_LIMIT,
+    );
 
     let retomados = 0;
     for (const payment of aMedias) {
@@ -628,19 +597,13 @@ export class BillingService {
    * venció. Cancelar no corta en el acto: el servicio dura hasta donde se pagó.
    */
   private async revokeEndedSubscriptions(now: Date): Promise<number> {
-    const vencidas = await this.subs
-      .find({
-        status: 'canceled',
-        accessEndedAt: null,
-        currentPeriodEnd: { $lte: now },
-      })
-      .exec();
+    const vencidas = await this.subs.listarCanceladasSinRetirar(now);
 
     let retirados = 0;
     for (const sub of vencidas) {
       try {
         await this.revokeAccess(sub);
-        await sub.save();
+        await this.subs.actualizar(sub.id, { accessEndedAt: sub.accessEndedAt });
         retirados++;
       } catch (err) {
         this.logger.error(
@@ -658,7 +621,7 @@ export class BillingService {
    * barrido ya reservó este intento y aquí no se cobró nada.
    */
   private async chargeRenewal(
-    sub: SubscriptionDocument,
+    sub: SuscripcionData,
     now: Date,
   ): Promise<boolean> {
     // Reserva atómica del intento. El cerrojo del scheduler es en memoria y por
@@ -668,18 +631,16 @@ export class BillingService {
     // De paso adelanta el próximo cobro de las activas (optimista: si declina,
     // syncTransaction la pasa a past_due y el reintento lo maneja el cooldown).
     const attemptAt = new Date();
-    const filtro: Record<string, unknown> = {
-      _id: sub._id,
-      status: sub.status,
-      lastChargeAttemptAt: sub.lastChargeAttemptAt ?? null,
+    const cambios: { lastChargeAttemptAt: Date; nextChargeAt?: Date } = {
+      lastChargeAttemptAt: attemptAt,
     };
-    const cambios: Record<string, unknown> = { lastChargeAttemptAt: attemptAt };
-    if (sub.status === 'active') {
-      filtro.nextChargeAt = { $lte: now };
-      cambios.nextChargeAt = this.nextChargeFrom(sub);
-    }
-    const reserva = await this.subs.updateOne(filtro, { $set: cambios }).exec();
-    if (reserva.modifiedCount !== 1) {
+    if (sub.status === 'active') cambios.nextChargeAt = this.nextChargeFrom(sub);
+    const reservado = await this.subs.reservarIntentoDeCobro(
+      sub,
+      attemptAt,
+      cambios.nextChargeAt ? { ahora: now, proximoCobro: cambios.nextChargeAt } : undefined,
+    );
+    if (!reservado) {
       this.logger.warn(
         `Cobro de ${sub.businessId} omitido: otro barrido ya lo reservó.`,
       );
@@ -694,9 +655,9 @@ export class BillingService {
     const dia = attemptAt.toISOString().slice(0, 10).replace(/-/g, '');
     const reference = `ren-${sub.businessId}-${dia}-${sub.failedAttempts ?? 0}`;
 
-    const payment = await this.payments.create({
+    const payment = await this.payments.crear({
       businessId: sub.businessId,
-      subscriptionId: sub._id.toString(),
+      subscriptionId: sub.id,
       reference,
       kind: 'renewal',
       amountInCents: sub.amountInCents,
@@ -712,7 +673,7 @@ export class BillingService {
       paymentSourceId: sub.paymentSourceId,
     });
     payment.wompiTransactionId = tx.id;
-    await payment.save();
+    await this.payments.fijarTransaccion(payment.id, tx.id);
     await this.syncTransaction(payment, tx.status);
     return true;
   }
@@ -721,7 +682,7 @@ export class BillingService {
 
   /** Refleja el estado de una transacción Wompi en el pago y aplica efectos. */
   private async syncTransaction(
-    payment: PaymentDocument,
+    payment: PagoData,
     wompiStatus: string,
   ): Promise<void> {
     const status = mapWompiStatus(wompiStatus);
@@ -733,27 +694,21 @@ export class BillingService {
     // Transición atómica desde `pending`: la copia en memoria puede estar
     // vieja (otro proceso ya lo aprobó) y un evento de rechazo repetido no
     // debe sumar otro intento fallido ni acelerar la cancelación.
-    const transicion = await this.payments
-      .findOneAndUpdate(
-        { _id: payment._id, status: 'pending', applied: { $ne: true } },
-        { $set: { status } },
-        { new: true },
-      )
-      .exec();
+    const transicion = await this.payments.pasarDePendienteA(payment.id, status);
     if (!transicion) return;
     payment.status = status;
 
     if (status === 'declined' || status === 'error' || status === 'voided') {
-      const sub = await this.subs.findOne({ businessId: payment.businessId }).exec();
+      const sub = await this.subs.buscarPorEmpresa(payment.businessId);
       if (!sub) return;
       if (payment.kind === 'renewal') {
-        sub.status = 'past_due';
-        sub.failedAttempts = (sub.failedAttempts ?? 0) + 1;
-        await sub.save();
+        await this.subs.actualizar(sub.id, {
+          status: 'past_due',
+          failedAttempts: (sub.failedAttempts ?? 0) + 1,
+        });
       } else if (payment.kind === 'subscription' && sub.status === 'pending') {
         // El alta falló: la suscripción queda pendiente (el dueño puede reintentar).
-        sub.failedAttempts = (sub.failedAttempts ?? 0) + 1;
-        await sub.save();
+        await this.subs.actualizar(sub.id, { failedAttempts: (sub.failedAttempts ?? 0) + 1 });
       }
     }
   }
@@ -775,35 +730,15 @@ export class BillingService {
    * ese paso se repite al retomar. Es preferible a perderlo (cobrado sin
    * servicio) y exige una caída exactamente entre dos escrituras.
    */
-  private async applyApproved(payment: PaymentDocument): Promise<void> {
+  private async applyApproved(payment: PagoData): Promise<void> {
     if (payment.applied) return;
     const ahora = new Date();
-    const reservado = await this.payments
-      .findOneAndUpdate(
-        {
-          _id: payment._id,
-          applied: { $ne: true },
-          $and: [
-            {
-              $or: [
-                { applyingAt: null },
-                {
-                  applyingAt: {
-                    $lte: new Date(ahora.getTime() - APPLY_LEASE_MS),
-                  },
-                },
-              ],
-            },
-            // Un `approved` sin versión es del código anterior: no se toca.
-            { $or: [{ status: { $ne: 'approved' } }, { applyVersion: APPLY_VERSION }] },
-          ],
-        },
-        {
-          $set: { status: 'approved', applyingAt: ahora, applyVersion: APPLY_VERSION },
-        },
-        { new: true },
-      )
-      .exec();
+    const reservado = await this.payments.reservarAplicacion(
+      payment.id,
+      ahora,
+      new Date(ahora.getTime() - APPLY_LEASE_MS),
+      APPLY_VERSION,
+    );
     payment.status = 'approved';
     if (!reservado) return; // otro proceso lo aplicó o lo está aplicando
 
@@ -811,9 +746,7 @@ export class BillingService {
     const paso = async (nombre: string, efecto: () => Promise<unknown>) => {
       if (hechos.has(nombre)) return;
       await efecto();
-      await this.payments
-        .updateOne({ _id: payment._id }, { $addToSet: { effectsDone: nombre } })
-        .exec();
+      await this.payments.anotarEfecto(payment.id, nombre);
       hechos.add(nombre);
     };
 
@@ -823,7 +756,7 @@ export class BillingService {
           this.businesses.addDocCredits(
             payment.businessId,
             (payment.docPackages ?? 0) * DOCS_PER_PACKAGE,
-            String(payment._id),
+            payment.id,
           ),
         );
       } else {
@@ -840,28 +773,17 @@ export class BillingService {
     } catch (err) {
       // Se suelta la reserva (solo si sigue siendo nuestra) para que el
       // reintento no espere a que caduque.
-      await this.payments
-        .updateOne(
-          { _id: payment._id, applyingAt: ahora },
-          { $set: { applyingAt: null } },
-        )
-        .exec()
-        .catch(() => undefined);
+      await this.payments.soltarReserva(payment.id, ahora).catch(() => undefined);
       throw err;
     }
 
-    await this.payments
-      .updateOne(
-        { _id: payment._id },
-        { $set: { applied: true, applyingAt: null } },
-      )
-      .exec();
+    await this.payments.cerrarAplicacion(payment.id);
     payment.applied = true;
   }
 
   /** Deja la suscripción al día y abre el período que paga este cobro. */
-  private async advancePeriod(payment: PaymentDocument): Promise<void> {
-    const sub = await this.subs.findOne({ businessId: payment.businessId }).exec();
+  private async advancePeriod(payment: PagoData): Promise<void> {
+    const sub = await this.subs.buscarPorEmpresa(payment.businessId);
     if (!sub) return;
     const from =
       sub.currentPeriodEnd && sub.currentPeriodEnd > new Date()
@@ -873,19 +795,20 @@ export class BillingService {
     // Los pagos anteriores al campo caen al de la suscripción.
     const cycle = (payment.billingCycle ?? sub.billingCycle) as BillingCycle;
     const end = this.advance(from, cycle);
-    sub.billingCycle = cycle;
     // El monto, el plan y los complementos también salen del pago: si no, un
     // `subscribe` posterior que falló dejaba la suscripción cobrando otra
     // cosa que lo que se pagó (4.11).
-    sub.amountInCents = payment.amountInCents;
-    if (payment.plan) sub.plan = payment.plan;
-    if (payment.addOns) sub.addOns = payment.addOns;
-    sub.status = 'active';
-    sub.currentPeriodEnd = end;
-    sub.nextChargeAt = end;
-    sub.failedAttempts = 0;
-    sub.lastTransactionId = payment.wompiTransactionId;
-    await sub.save();
+    await this.subs.actualizar(sub.id, {
+      billingCycle: cycle,
+      amountInCents: payment.amountInCents,
+      plan: payment.plan || undefined,
+      addOns: payment.addOns || undefined,
+      status: 'active',
+      currentPeriodEnd: end,
+      nextChargeAt: end,
+      failedAttempts: 0,
+      lastTransactionId: payment.wompiTransactionId ?? null,
+    });
   }
 
   /**
@@ -915,30 +838,21 @@ export class BillingService {
       acceptPersonalAuth: acceptance.acceptPersonalAuth,
     });
 
-    await this.paymentMethods
-      .updateOne(
-        { businessId },
-        {
-          businessId,
-          paymentSourceId: card.id,
-          customerEmail,
-          brand: card.brand ?? null,
-          lastFour: card.lastFour ?? null,
-        },
-        { upsert: true, setDefaultsOnInsert: true },
-      )
-      .exec();
+    await this.paymentMethods.guardar(businessId, {
+      paymentSourceId: card.id,
+      customerEmail,
+      brand: card.brand ?? null,
+      lastFour: card.lastFour ?? null,
+    });
 
-    await this.subs
-      .updateOne({ businessId }, { paymentSourceId: card.id, customerEmail })
-      .exec();
+    await this.subs.apuntarATarjeta(businessId, card.id, customerEmail);
 
     return card;
   }
 
   /** Fuente de pago guardada de la empresa; falla claro si no hay tarjeta. */
   private async savedPaymentSourceId(businessId: string): Promise<number> {
-    const saved = await this.paymentMethods.findOne({ businessId }).exec();
+    const saved = await this.paymentMethods.buscarPorEmpresa(businessId);
     if (!saved) {
       throw new BadRequestException(
         'No hay una tarjeta registrada. Agrega una antes de contratar el plan.',
@@ -1016,7 +930,7 @@ export class BillingService {
    * si un barrido corre tarde. Nunca queda en el pasado: si se saltaron varios
    * períodos, avanza hasta el primero que esté por venir.
    */
-  private nextChargeFrom(sub: SubscriptionDocument): Date {
+  private nextChargeFrom(sub: SuscripcionData): Date {
     const cycle = sub.billingCycle as BillingCycle;
     const now = Date.now();
     let next = this.advance(sub.nextChargeAt ?? new Date(), cycle);

@@ -17,6 +17,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 import { PENDING_RECONCILE_AFTER_MS } from '../domain/billing.constants';
 
 /**
@@ -126,12 +130,34 @@ describe('BillingService · ciclo de vida del cobro', () => {
           ),
       })),
       findOneAndUpdate: vi.fn(),
+      // Aplica el `update` a las suscripciones de prueba con ese `_id`.
+      updateOne: vi.fn((filtro: any, update: any) => ({
+        exec: async () => {
+          for (const s of [sub, ...(opts.canceladas ?? [])]) {
+            if (s._id === filtro._id) aplicarUpdate(s, update);
+          }
+          return { modifiedCount: 1 };
+        },
+      })),
     };
     payments = {
       // Reserva atómica de `applyApproved`: aquí siempre la gana este proceso
       // (la carrera entre dos procesos se prueba en billing.service.webhook.spec).
-      findOneAndUpdate: vi.fn(() => ({ exec: () => Promise.resolve({}) })),
-      updateOne: vi.fn(() => ({ exec: () => Promise.resolve({ modifiedCount: 1 }) })),
+      // Las transiciones y la reserva se reflejan en el pago de prueba.
+      findOneAndUpdate: vi.fn((filtro: any, update: any) => ({
+        exec: async () => {
+          const p = (opts.pendientes ?? []).find((x) => x._id === filtro._id);
+          if (p) aplicarUpdate(p, update);
+          return p ?? {};
+        },
+      })),
+      updateOne: vi.fn((filtro: any, update: any) => ({
+        exec: async () => {
+          const p = (opts.pendientes ?? []).find((x) => x._id === filtro._id);
+          if (p) aplicarUpdate(p, update);
+          return { modifiedCount: 1 };
+        },
+      })),
       create: vi.fn(),
       findOne: vi.fn(() => ({ exec: () => Promise.resolve(pagoPendiente()) })),
       // Solo el barrido de pendientes recibe pagos; el de aprobados a medias no.
@@ -156,9 +182,9 @@ describe('BillingService · ciclo de vida del cobro', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
     return sub;
   }
@@ -323,7 +349,6 @@ describe('BillingService · ciclo de vida del cobro', () => {
         status: 'suspended',
       });
       expect(vencida.accessEndedAt).toBeInstanceOf(Date);
-      expect(vencida.save).toHaveBeenCalled();
       expect(r.suspended).toBe(1);
     });
 

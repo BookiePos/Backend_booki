@@ -17,6 +17,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 
 /**
  * Webhook de la pasarela de pagos: es quien decide si una empresa queda activa
@@ -137,6 +141,12 @@ describe('BillingService.handleWebhook', () => {
     subs = {
       findOne: vi.fn(() => ({ exec: () => Promise.resolve(sub) })),
       find: vi.fn(() => ({ exec: () => Promise.resolve([]) })),
+      updateOne: vi.fn((_f: unknown, update: any) => ({
+        exec: async () => {
+          aplicarUpdate(sub, update);
+          return { modifiedCount: 1 };
+        },
+      })),
     };
     ordenes = [];
     payments = {
@@ -181,9 +191,9 @@ describe('BillingService.handleWebhook', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
     return { doc, sub };
   }
@@ -501,7 +511,7 @@ describe('BillingService.handleWebhook', () => {
       ]);
 
       expect(businesses.updatePlan).toHaveBeenCalledOnce();
-      expect(sub.save).toHaveBeenCalledOnce();
+      expect(subs.updateOne).toHaveBeenCalledOnce();
     });
 
     it('webhook y consulta del frontend a la vez no acreditan dos veces', async () => {
@@ -528,12 +538,12 @@ describe('BillingService.handleWebhook', () => {
 
       await expect(service.handleWebhook(evento('APPROVED'))).rejects.toThrow();
       expect(doc.applied).toBe(false);
-      expect(sub.save).not.toHaveBeenCalled();
+      expect(subs.updateOne).not.toHaveBeenCalled();
 
       // Wompi reintenta al no recibir 200: esta vez sí se aplica, una vez.
       await service.handleWebhook(evento('APPROVED'));
       expect(doc.applied).toBe(true);
-      expect(sub.save).toHaveBeenCalledOnce();
+      expect(subs.updateOne).toHaveBeenCalledOnce();
     });
 
     it('si acreditar documentos falla, el reintento los acredita una sola vez', async () => {
@@ -573,7 +583,7 @@ describe('BillingService.handleWebhook', () => {
       await service.runBillingCycle();
 
       expect(businesses.updatePlan).toHaveBeenCalledOnce();
-      expect(sub.save).toHaveBeenCalledOnce();
+      expect(subs.updateOne).toHaveBeenCalledOnce();
       expect(doc.applied).toBe(true);
     });
 

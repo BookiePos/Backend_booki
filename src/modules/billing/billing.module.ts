@@ -11,6 +11,12 @@ import {
   PaymentMethod,
   PaymentMethodSchema,
 } from './infrastructure/schemas/payment-method.schema';
+import { SUSCRIPCION_REPOSITORY } from './domain/repositories/suscripcion.repository';
+import { PAGO_REPOSITORY } from './domain/repositories/pago.repository';
+import { METODO_PAGO_REPOSITORY } from './domain/repositories/metodo-pago.repository';
+import { SuscripcionMongoRepository } from './infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from './infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from './infrastructure/mongo/metodo-pago.mongo-repository';
 import { WompiClient } from './infrastructure/wompi.client';
 import { BillingService } from './application/billing.service';
 import { BillingScheduler } from './application/billing.scheduler';
@@ -34,7 +40,14 @@ import { BillingController } from './infrastructure/billing.controller';
     ),
   ],
   controllers: [BillingController],
-  providers: [WompiClient, BillingService, BillingScheduler],
+  providers: [
+    WompiClient,
+    BillingService,
+    BillingScheduler,
+    { provide: SUSCRIPCION_REPOSITORY, useClass: SuscripcionMongoRepository },
+    { provide: PAGO_REPOSITORY, useClass: PagoMongoRepository },
+    { provide: METODO_PAGO_REPOSITORY, useClass: MetodoPagoMongoRepository },
+  ],
   // El scheduler se exporta para que CronModule lo dispare desde Vercel Cron.
   exports: [BillingService, BillingScheduler],
 })

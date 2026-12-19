@@ -17,6 +17,9 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 
 /**
  * Tarjeta guardada y confirmación de un cobro pendiente.
@@ -148,9 +151,9 @@ describe('BillingService · tarjeta guardada y confirmación del cobro', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
   }
 

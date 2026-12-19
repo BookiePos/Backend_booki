@@ -13,6 +13,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 
 /**
  * Ítem 4.11: el período que abre un pago aprobado sale del ciclo de ESE pago.
@@ -24,11 +28,19 @@ const BIZ = '68b0f3c2a1d4e5f6a7b8c9d0';
 const DIA = 86_400_000;
 
 function service(sub: any) {
-  const subs = { findOne: vi.fn(() => ({ exec: () => Promise.resolve(sub) })) };
+  const subs = {
+    findOne: vi.fn(() => ({ exec: () => Promise.resolve(sub) })),
+    updateOne: vi.fn((_f: unknown, update: any) => ({
+      exec: async () => {
+        aplicarUpdate(sub, update);
+        return { modifiedCount: 1 };
+      },
+    })),
+  };
   return new BillingService(
     {} as never,
     { configured: true } as never,
-    subs as never,
+    new SuscripcionMongoRepository(subs as never) as never,
     {} as never,
     {} as never,
   ) as unknown as { advancePeriod(p: unknown): Promise<void> };
@@ -36,17 +48,16 @@ function service(sub: any) {
 
 describe('BillingService · el período sale del ciclo pagado', () => {
   it('pago mensual con la suscripción ya cambiada a anual → 1 mes, no 12', async () => {
-    const sub = { billingCycle: 'annual', save: vi.fn() } as any;
+    const sub = { billingCycle: 'annual' } as any;
     await service(sub).advancePeriod({ businessId: BIZ, billingCycle: 'monthly' });
     const dias = (sub.currentPeriodEnd.getTime() - Date.now()) / DIA;
     expect(dias).toBeGreaterThan(27);
     expect(dias).toBeLessThan(32);
     expect(sub.billingCycle).toBe('monthly');
-    expect(sub.save).toHaveBeenCalled();
   });
 
   it('copia también monto, plan y complementos del pago', async () => {
-    const sub = { billingCycle: 'annual', plan: 'basico', amountInCents: 1, addOns: {}, save: vi.fn() } as any;
+    const sub = { billingCycle: 'annual', plan: 'basico', amountInCents: 1, addOns: {} } as any;
     const addOns = { nomina: true };
     await service(sub).advancePeriod({
       businessId: BIZ,
@@ -61,7 +72,7 @@ describe('BillingService · el período sale del ciclo pagado', () => {
   });
 
   it('un pago sin ciclo (anterior al campo) usa el de la suscripción', async () => {
-    const sub = { billingCycle: 'annual', save: vi.fn() } as any;
+    const sub = { billingCycle: 'annual' } as any;
     await service(sub).advancePeriod({ businessId: BIZ });
     const dias = (sub.currentPeriodEnd.getTime() - Date.now()) / DIA;
     expect(dias).toBeGreaterThan(360);

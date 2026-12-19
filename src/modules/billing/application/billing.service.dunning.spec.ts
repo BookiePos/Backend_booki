@@ -16,6 +16,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 import {
   MAX_CHARGE_RETRIES,
   RETRY_COOLDOWN_MS,
@@ -105,8 +109,14 @@ describe('BillingService.runBillingCycle · cobro y mora', () => {
         exec: () => Promise.resolve([...vencidas, ...enMora][0] ?? null),
       })),
       // Reserva atómica del intento: por defecto siempre la gana este barrido.
-      updateOne: vi.fn(() => ({
-        exec: () => Promise.resolve({ modifiedCount: 1 }),
+      // Aplica el `update` a las suscripciones de prueba con ese `_id`.
+      updateOne: vi.fn((filtro: any, update: any) => ({
+        exec: async () => {
+          for (const s of [...vencidas, ...enMora, ...canceladas]) {
+            if (s._id === filtro._id) aplicarUpdate(s, update);
+          }
+          return { modifiedCount: 1 };
+        },
       })),
     };
     payments = {
@@ -140,9 +150,9 @@ describe('BillingService.runBillingCycle · cobro y mora', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
   }
 

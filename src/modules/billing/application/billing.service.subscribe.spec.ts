@@ -17,6 +17,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 import {
   ADD_ONS,
   CYCLE_BILLED_MONTHS,
@@ -84,7 +88,12 @@ describe('BillingService.subscribe', () => {
         return Promise.resolve(suscripcion);
       }),
       findOne: vi.fn(() => ({ exec: () => Promise.resolve(suscripcion) })),
-      updateOne: vi.fn(() => ({ exec: () => Promise.resolve(undefined) })),
+      updateOne: vi.fn((_f: unknown, update: any) => ({
+        exec: async () => {
+          aplicarUpdate(suscripcion, update);
+          return { modifiedCount: 1 };
+        },
+      })),
     };
     payments = {
       // Reserva atómica de `applyApproved`: aquí siempre la gana este proceso
@@ -106,9 +115,9 @@ describe('BillingService.subscribe', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
   }
 
@@ -404,8 +413,10 @@ describe('BillingService.subscribe', () => {
     it('anota el identificador de la transacción en el pago', async () => {
       await service.subscribe(BIZ, alta as never);
 
-      expect(pago.wompiTransactionId).toBe('tx-1');
-      expect(pago.save).toHaveBeenCalled();
+      expect(payments.updateOne).toHaveBeenCalledWith(
+        { _id: 'pay1' },
+        { $set: { wompiTransactionId: 'tx-1' } },
+      );
     });
 
     it('devuelve al cliente lo que necesita para seguir el cobro', async () => {

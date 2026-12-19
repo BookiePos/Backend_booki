@@ -17,6 +17,10 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { BillingService } from './billing.service';
+import { aplicarUpdate } from '../testing/aplicar-update.test';
+import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
+import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
+import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 import { ADD_ONS, DOCS_PER_PACKAGE } from '../../control/domain/plans';
 
 /**
@@ -82,7 +86,12 @@ describe('BillingService · documentos, estado y cancelación', () => {
     subs = {
       findOne: vi.fn(() => ({ exec: () => Promise.resolve(sub) })),
       findOneAndUpdate: vi.fn(),
-      updateOne: vi.fn(() => ({ exec: () => Promise.resolve(undefined) })),
+      updateOne: vi.fn((_f: unknown, update: any) => ({
+        exec: async () => {
+          if (sub) aplicarUpdate(sub, update);
+          return { modifiedCount: 1 };
+        },
+      })),
     };
     payments = {
       // Reserva atómica de `applyApproved`: aquí siempre la gana este proceso
@@ -107,9 +116,9 @@ describe('BillingService · documentos, estado y cancelación', () => {
     service = new BillingService(
       businesses as never,
       wompi as never,
-      subs as never,
-      payments as never,
-      paymentMethods as never,
+      new SuscripcionMongoRepository(subs as never) as never,
+      new PagoMongoRepository(payments as never) as never,
+      new MetodoPagoMongoRepository(paymentMethods as never) as never,
     );
   }
 
@@ -189,7 +198,7 @@ describe('BillingService · documentos, estado y cancelación', () => {
       await service.purchaseDocs(BIZ, 5);
 
       expect(businesses.addDocCredits).not.toHaveBeenCalled();
-      expect(pago.status).toBe('declined');
+      expect(payments.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { status: 'declined' } });
     });
 
     it('sin suscripción no hay tarjeta contra la cual cobrar', async () => {
@@ -265,7 +274,7 @@ describe('BillingService · documentos, estado y cancelación', () => {
 
       expect(sub.status).toBe('canceled');
       expect(sub.canceledAt).toBeInstanceOf(Date);
-      expect(sub.save).toHaveBeenCalledOnce();
+      expect(subs.updateOne).toHaveBeenCalledOnce();
     });
 
     it('deja de programar cobros: cancelar no vuelve a cobrar', async () => {
