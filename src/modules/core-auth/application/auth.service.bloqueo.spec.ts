@@ -15,6 +15,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { HttpException, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { FALLOS_PARA_BLOQUEO, IntentosLoginService } from './intentos-login.service';
+import { IntentosLoginMongoRepository } from '../infrastructure/mongo/intentos-login.mongo-repository';
 import { coleccionFalsa } from '../../../shared/throttle/coleccion-falsa';
 
 /**
@@ -36,7 +37,9 @@ describe('AuthService · bloqueo por cuenta tras fallos de login', () => {
       }),
       deleteOne: vi.fn(async (f: { _id: string }) => base.docs.delete(f._id)),
     });
-    const intentos = new IntentosLoginService({ collection: () => col } as never);
+    const intentos = new IntentosLoginService(
+      new IntentosLoginMongoRepository({ collection: () => col } as never),
+    );
     users = {
       findByEmail: vi.fn(async () => ({ id: 'u1', active: true })),
       findByUsername: vi.fn(async () => null),

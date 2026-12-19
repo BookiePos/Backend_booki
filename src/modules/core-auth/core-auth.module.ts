@@ -22,6 +22,8 @@ import { USER_REPOSITORY } from './domain/repositories/user.repository';
 import { ROLE_REPOSITORY } from './domain/repositories/role.repository';
 import { INVITATION_REPOSITORY } from './domain/repositories/invitation.repository';
 import { REFRESH_TOKEN_REPOSITORY } from './domain/repositories/refresh-token.repository';
+import { INTENTOS_LOGIN_REPOSITORY } from './domain/repositories/intentos-login.repository';
+import { IntentosLoginMongoRepository } from './infrastructure/mongo/intentos-login.mongo-repository';
 import { UserMongoRepository } from './infrastructure/mongo/user.mongo-repository';
 import { RoleMongoRepository } from './infrastructure/mongo/role.mongo-repository';
 import { InvitationMongoRepository } from './infrastructure/mongo/invitation.mongo-repository';
@@ -83,6 +85,7 @@ import { FeatureGuard } from './infrastructure/guards/feature.guard';
     { provide: ROLE_REPOSITORY, useClass: RoleMongoRepository },
     { provide: INVITATION_REPOSITORY, useClass: InvitationMongoRepository },
     { provide: REFRESH_TOKEN_REPOSITORY, useClass: RefreshTokenMongoRepository },
+    { provide: INTENTOS_LOGIN_REPOSITORY, useClass: IntentosLoginMongoRepository },
     UsersService,
     RolesService,
     AuthService,
