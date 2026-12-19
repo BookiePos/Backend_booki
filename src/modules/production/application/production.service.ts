@@ -1,24 +1,30 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  BillOfMaterials,
-  BillOfMaterialsDocument,
-} from '../infrastructure/schemas/bill-of-materials.schema';
+  RECETA_LOTE_REPOSITORY,
+  type RecetaLoteRepository,
+} from '../domain/repositories/receta-lote.repository';
 import {
-  ProductionOrder,
-  ProductionOrderDocument,
-} from '../infrastructure/schemas/production-order.schema';
+  ORDEN_PRODUCCION_REPOSITORY,
+  type OrdenProduccionRepository,
+} from '../domain/repositories/orden-produccion.repository';
+import type {
+  OrdenProduccionData,
+  ProductoRef,
+  RecetaLineaNueva,
+  RecetaLoteData,
+  RenglonOrdenData,
+} from '../domain/produccion';
 import {
-  Counter,
-  CounterDocument,
-} from '../../sales/infrastructure/schemas/counter.schema';
+  CONTADOR_REPOSITORY,
+  type ContadorRepository,
+} from '../../sales/domain/repositories/contador.repository';
 import { ProductsService } from '../../inventory/application/products.service';
 import type { ProductoData } from '../../inventory/domain/producto';
 import { CatalogService } from '../../catalog/application/catalog.service';
@@ -26,10 +32,7 @@ import {
   ConsumedLine,
   StockService,
 } from '../../inventory/application/stock.service';
-import {
-  Product,
-  ProductDocument,
-} from '../../inventory/infrastructure/schemas/product.schema';
+
 import { cop, sumBy, sumCop, redondearA } from '../../finance/domain/money.util';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import {
@@ -57,15 +60,7 @@ import { LedgerPostingService } from '../../core-ledger/application/ledger-posti
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
 
 /** Renglón de insumo tal como se persiste en la orden. */
-interface BuiltLine {
-  productId: Types.ObjectId;
-  description: string;
-  unit: string;
-  qty: number;
-  qtyConsumed: number;
-  unitCost: number;
-  subtotal: number;
-}
+type BuiltLine = RenglonOrdenData;
 
 /**
  * Cantidades de insumo redondeadas a 4 decimales.
@@ -80,15 +75,20 @@ function qtyRound(n: number): number {
 }
 
 /**
- * Id de una referencia que `populate` pudo haber convertido en documento.
- * Las mismas consultas se usan pobladas y sin poblar, y un `toString()` sobre
- * el documento devuelve su JSON, no su id.
+ * Id de una referencia que el repositorio pudo haber resuelto a su ítem.
+ * Las mismas consultas se usan resueltas y sin resolver, y un `toString()`
+ * sobre el objeto devuelve "[object Object]", no su id.
  */
 function refId(ref: unknown): string {
   if (ref && typeof ref === 'object' && '_id' in ref) {
     return String((ref as { _id: unknown })._id);
   }
   return String(ref);
+}
+
+/** El ítem que el repositorio resolvió dentro de una receta, o `null` si solo viene su id. */
+function resuelto(ref: unknown): ProductoRef | null {
+  return ref && typeof ref === 'object' ? (ref as ProductoRef) : null;
 }
 
 /** Resumen de la última orden terminada de un producto. */
@@ -153,90 +153,53 @@ export class ProductionService {
   private readonly logger = new Logger(ProductionService.name);
 
   constructor(
-    @InjectModel(BillOfMaterials.name)
-    private readonly boms: Model<BillOfMaterialsDocument>,
-    @InjectModel(ProductionOrder.name)
-    private readonly orders: Model<ProductionOrderDocument>,
-    @InjectModel(Counter.name)
-    private readonly counterModel: Model<CounterDocument>,
+    @Inject(RECETA_LOTE_REPOSITORY)
+    private readonly boms: RecetaLoteRepository,
+    @Inject(ORDEN_PRODUCCION_REPOSITORY)
+    private readonly orders: OrdenProduccionRepository,
+    @Inject(CONTADOR_REPOSITORY)
+    private readonly contadores: ContadorRepository,
     private readonly products: ProductsService,
     private readonly stock: StockService,
     private readonly catalog: CatalogService,
-    /**
-     * Modelo referenciado por `populate`. Va EXPLÍCITO en cada populate porque
-     * los modelos se compilan de forma perezosa sobre la base de cada empresa:
-     * si el referenciado todavía no lo estaba, mongoose lanzaba
-     * MissingSchemaError y la pantalla salía en 500 hasta que otra petición lo
-     * compilara. Se declara al final para no mover el orden de los parámetros
-     * ya existentes (varias pruebas construyen el servicio posicionalmente).
-     */
-    @InjectModel(Product.name)
-    private readonly productModel: Model<unknown>,
     /** Asiento del cierre de la orden (ítem 1.20). */
     private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
   // ─── Recetas de lote (BOM) ─────────────────────────────────────────────────
 
-  listBoms(includeInactive = false): Promise<BillOfMaterialsDocument[]> {
-    const filter = includeInactive ? {} : { active: true };
-    return this.boms
-      .find(filter)
-      .populate({
-        path: 'productId',
-        select: 'sku name unit itemType perishable cost active',
-        model: this.productModel,
-      })
-      .populate({
-        path: 'lines.productId',
-        select: 'sku name unit cost active',
-        model: this.productModel,
-      })
-      .sort({ name: 1 })
-      .exec();
+  /** Con terminado e insumos resueltos (el `productId` viene como el ítem). */
+  listBoms(includeInactive = false): Promise<RecetaLoteData[]> {
+    return this.boms.listarConRefs(includeInactive);
   }
 
-  async getBom(id: string): Promise<BillOfMaterialsDocument> {
-    const bom = await this.boms
-      .findById(id)
-      .populate({
-        path: 'productId',
-        select: 'sku name unit itemType perishable cost active',
-        model: this.productModel,
-      })
-      .populate({
-        path: 'lines.productId',
-        select: 'sku name unit cost active',
-        model: this.productModel,
-      })
-      .exec();
+  async getBom(id: string): Promise<RecetaLoteData> {
+    const bom = await this.boms.buscarConRefs(id);
     if (!bom) throw new NotFoundException('Receta no encontrada');
     return bom;
   }
 
   /** Receta vigente de un terminado, o null si no tiene. */
-  bomForProduct(productId: string): Promise<BillOfMaterialsDocument | null> {
-    return this.boms
-      .findOne({ productId: new Types.ObjectId(productId), active: true })
-      .exec();
+  bomForProduct(productId: string): Promise<RecetaLoteData | null> {
+    return this.boms.buscarVigentePorProducto(productId);
   }
 
-  async createBom(dto: CreateBomDto): Promise<BillOfMaterialsDocument> {
+  async createBom(dto: CreateBomDto): Promise<RecetaLoteData> {
     const output = await this.products.getOrFail(dto.productId);
     if (!output.active) {
       throw new BadRequestException('El terminado está inactivo');
     }
     const lines = await this.validateBomLines(dto.lines, output);
 
-    const exists = await this.boms.exists({ productId: new Types.ObjectId(output.id) }).exec();
+    const exists = await this.boms.existeParaProducto(output.id);
     if (exists) {
       throw new ConflictException(
         `${output.name} ya tiene una receta; edítala en vez de crear otra`,
       );
     }
 
-    const created = await this.boms.create({
-      productId: new Types.ObjectId(output.id),
+    const created = await this.boms.crear({
+      productId: output.id,
       name: dto.name.trim(),
       outputQty: dto.outputQty,
       lines,
@@ -245,39 +208,37 @@ export class ProductionService {
       note: dto.note,
       active: true,
     });
-    return this.getBom(created._id.toString());
+    return this.getBom(created.id);
   }
 
-  async updateBom(
-    id: string,
-    dto: UpdateBomDto,
-  ): Promise<BillOfMaterialsDocument> {
-    const bom = await this.boms.findById(id).exec();
+  async updateBom(id: string, dto: UpdateBomDto): Promise<RecetaLoteData> {
+    const bom = await this.boms.buscarPorId(id);
     if (!bom) throw new NotFoundException('Receta no encontrada');
 
-    if (dto.name !== undefined) bom.name = dto.name.trim();
-    if (dto.outputQty !== undefined) bom.outputQty = dto.outputQty;
-    if (dto.extraCost !== undefined) bom.extraCost = cop(dto.extraCost);
-    if (dto.packagingCost !== undefined) {
-      bom.packagingCost = cop(dto.packagingCost);
-    }
-    if (dto.note !== undefined) bom.note = dto.note;
-    if (dto.active !== undefined) bom.active = dto.active;
-    if (dto.lines) {
-      const output = await this.products.getOrFail(bom.productId.toString());
-      bom.lines = (await this.validateBomLines(
-        dto.lines,
-        output,
-      )) as unknown as typeof bom.lines;
-    }
-    await bom.save();
-    return this.getBom(bom._id.toString());
+    const lines = dto.lines
+      ? await this.validateBomLines(
+          dto.lines,
+          await this.products.getOrFail(refId(bom.productId)),
+        )
+      : undefined;
+    const actualizada = await this.boms.actualizar(id, {
+      name: dto.name !== undefined ? dto.name.trim() : undefined,
+      outputQty: dto.outputQty,
+      extraCost: dto.extraCost !== undefined ? cop(dto.extraCost) : undefined,
+      packagingCost:
+        dto.packagingCost !== undefined ? cop(dto.packagingCost) : undefined,
+      note: dto.note,
+      active: dto.active,
+      lines,
+    });
+    if (!actualizada) throw new NotFoundException('Receta no encontrada');
+    return this.getBom(id);
   }
 
   async removeBom(id: string): Promise<void> {
-    const bom = await this.boms.findById(id).exec();
+    const bom = await this.boms.buscarPorId(id);
     if (!bom) throw new NotFoundException('Receta no encontrada');
-    await bom.deleteOne();
+    await this.boms.eliminar(id);
   }
 
   /**
@@ -288,10 +249,9 @@ export class ProductionService {
   private async validateBomLines(
     lines: { productId: string; qty: number; note?: string }[],
     output: ProductoData,
-  ): Promise<{ productId: Types.ObjectId; qty: number; note?: string }[]> {
+  ): Promise<RecetaLineaNueva[]> {
     const seen = new Set<string>();
-    const result: { productId: Types.ObjectId; qty: number; note?: string }[] =
-      [];
+    const result: RecetaLineaNueva[] = [];
     for (const line of lines) {
       if (line.productId === output.id) {
         throw new BadRequestException(
@@ -309,7 +269,7 @@ export class ProductionService {
         throw new BadRequestException(`El insumo ${input.name} está inactivo`);
       }
       result.push({
-        productId: new Types.ObjectId(input.id),
+        productId: input.id,
         qty: qtyRound(line.qty),
         note: line.note,
       });
@@ -324,47 +284,37 @@ export class ProductionService {
    * misma colección de contadores que usan ventas y compras.
    */
   private async nextNumber(): Promise<string> {
-    const counter = await this.counterModel
-      .findOneAndUpdate(
-        { _id: PRODUCTION_COUNTER_KEY },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true },
-      )
-      .exec();
-    return `${PRODUCTION_ORDER_PREFIX}-${String(counter.seq).padStart(6, '0')}`;
+    const seq = await this.contadores.siguiente(PRODUCTION_COUNTER_KEY);
+    return `${PRODUCTION_ORDER_PREFIX}-${String(seq).padStart(6, '0')}`;
   }
 
   list(
     user: JwtUser,
     query: { sedeId?: string; status?: ProductionOrderStatus },
-  ): Promise<ProductionOrderDocument[]> {
-    const filter: Record<string, unknown> = {};
+  ): Promise<OrdenProduccionData[]> {
+    let sedeIds: readonly string[] | null;
     if (query.sedeId) {
       assertSedeAccess(user, query.sedeId);
-      filter.sedeId = new Types.ObjectId(query.sedeId);
+      sedeIds = [query.sedeId];
     } else {
-      const allowed = allowedSedeIds(user);
-      if (allowed) {
-        filter.sedeId = { $in: allowed.map((id) => new Types.ObjectId(id)) };
-      }
+      sedeIds = allowedSedeIds(user);
     }
-    if (query.status) filter.status = query.status;
-    return this.orders.find(filter).sort({ createdAt: -1 }).exec();
+    return this.orders.listar({ sedeIds, estado: query.status });
   }
 
-  async get(id: string, user: JwtUser): Promise<ProductionOrderDocument> {
-    const order = await this.orders.findById(id).exec();
+  async get(id: string, user: JwtUser): Promise<OrdenProduccionData> {
+    const order = await this.orders.buscarPorId(id);
     if (!order) {
       throw new NotFoundException('Orden de producción no encontrada');
     }
-    assertSedeAccess(user, order.sedeId.toString());
+    assertSedeAccess(user, order.sedeId);
     return order;
   }
 
   async create(
     dto: CreateProductionOrderDto,
     user: JwtUser,
-  ): Promise<ProductionOrderDocument> {
+  ): Promise<OrdenProduccionData> {
     assertSedeAccess(user, dto.sedeId);
     const output = await this.products.getOrFail(dto.productId);
     if (!output.active) {
@@ -379,13 +329,13 @@ export class ProductionService {
       dto.packagingCost,
     );
 
-    return this.orders.create({
+    return this.orders.crear({
       number: await this.nextNumber(),
-      sedeId: new Types.ObjectId(dto.sedeId),
+      sedeId: dto.sedeId,
       status: dto.start ? 'in_progress' : 'draft',
       date: dto.date,
       bomId,
-      productId: new Types.ObjectId(output.id),
+      productId: output.id,
       productName: output.name,
       unit: output.unit,
       plannedQty: qtyRound(dto.plannedQty),
@@ -405,59 +355,69 @@ export class ProductionService {
     id: string,
     dto: UpdateProductionOrderDto,
     user: JwtUser,
-  ): Promise<ProductionOrderDocument> {
+  ): Promise<OrdenProduccionData> {
     const order = await this.get(id, user);
     if (order.status !== 'draft') {
       throw new BadRequestException(
         'Solo se puede editar una orden en borrador',
       );
     }
-    if (dto.date !== undefined) order.date = dto.date;
-    if (dto.note !== undefined) order.note = dto.note;
 
     // Cambiar la cantidad reexplota la receta: producir el doble con los mismos
     // insumos no es una orden válida, y dejar que se guarde así es fabricar un
     // costo unitario falso que después nadie sabe de dónde salió.
     const nextQty = dto.plannedQty ?? order.plannedQty;
+    let insumos;
     if (
       dto.plannedQty !== undefined ||
       dto.lines ||
       dto.extraCost !== undefined ||
       dto.packagingCost !== undefined
     ) {
-      const output = await this.products.getOrFail(order.productId.toString());
-      const { lines, extraCost, packagingCost, bomId } =
-        await this.resolveLines(
-          output,
-          nextQty,
-          dto.lines,
-          // Con insumos explícitos no hay receta de la que prorratear la mano de
-          // obra, así que se conserva la que ya tenía la orden en vez de dejarla
-          // en cero por omisión y falsear el costo del lote.
-          dto.extraCost ?? (dto.lines ? order.extraCost : undefined),
-          dto.packagingCost ?? (dto.lines ? order.packagingCost : undefined),
-        );
-      order.lines = lines as unknown as typeof order.lines;
-      order.extraCost = extraCost;
-      order.packagingCost = packagingCost;
-      order.bomId = bomId;
+      const output = await this.products.getOrFail(order.productId);
+      insumos = await this.resolveLines(
+        output,
+        nextQty,
+        dto.lines,
+        // Con insumos explícitos no hay receta de la que prorratear la mano de
+        // obra, así que se conserva la que ya tenía la orden en vez de dejarla
+        // en cero por omisión y falsear el costo del lote.
+        dto.extraCost ?? (dto.lines ? order.extraCost : undefined),
+        dto.packagingCost ?? (dto.lines ? order.packagingCost : undefined),
+      );
     }
-    order.plannedQty = qtyRound(nextQty);
-    await order.save();
+    const actualizada = await this.orders.actualizar(id, {
+      date: dto.date,
+      note: dto.note,
+      plannedQty: qtyRound(nextQty),
+      insumos,
+    });
+    if (!actualizada) {
+      throw new NotFoundException('Orden de producción no encontrada');
+    }
+    return actualizada;
+  }
+
+  private async cambiarEstado(
+    id: string,
+    estado: ProductionOrderStatus,
+  ): Promise<OrdenProduccionData> {
+    const order = await this.orders.cambiarEstado(id, estado);
+    if (!order) {
+      throw new NotFoundException('Orden de producción no encontrada');
+    }
     return order;
   }
 
-  async start(id: string, user: JwtUser): Promise<ProductionOrderDocument> {
+  async start(id: string, user: JwtUser): Promise<OrdenProduccionData> {
     const order = await this.get(id, user);
     if (order.status !== 'draft') {
       throw new BadRequestException('La orden ya fue iniciada o cerrada');
     }
-    order.status = 'in_progress';
-    await order.save();
-    return order;
+    return this.cambiarEstado(id, 'in_progress');
   }
 
-  async cancel(id: string, user: JwtUser): Promise<ProductionOrderDocument> {
+  async cancel(id: string, user: JwtUser): Promise<OrdenProduccionData> {
     const order = await this.get(id, user);
     if (order.status === 'done') {
       throw new BadRequestException(
@@ -465,9 +425,7 @@ export class ProductionService {
       );
     }
     if (order.status === 'cancelled') return order;
-    order.status = 'cancelled';
-    await order.save();
-    return order;
+    return this.cambiarEstado(id, 'cancelled');
   }
 
   /**
@@ -496,7 +454,7 @@ export class ProductionService {
     id: string,
     dto: CompleteProductionOrderDto,
     user: JwtUser,
-  ): Promise<ProductionOrderDocument> {
+  ): Promise<OrdenProduccionData> {
     const order = await this.get(id, user);
     if (!OPEN_PRODUCTION_STATUSES.includes(order.status)) {
       throw new BadRequestException(
@@ -509,7 +467,7 @@ export class ProductionService {
       throw new BadRequestException('La orden no tiene insumos que consumir');
     }
 
-    const output = await this.products.getOrFail(order.productId.toString());
+    const output = await this.products.getOrFail(order.productId);
     const producedQty = qtyRound(dto.producedQty ?? order.plannedQty);
     if (!(producedQty > 0)) {
       throw new BadRequestException('La cantidad producida debe ser mayor a 0');
@@ -519,7 +477,7 @@ export class ProductionService {
         `${output.name} es perecedero: indica la fecha de vencimiento del lote producido`,
       );
     }
-    const sedeId = order.sedeId.toString();
+    const sedeId = order.sedeId;
     const extraCost = cop(dto.extraCost ?? order.extraCost);
     const packagingCost = cop(dto.packagingCost ?? order.packagingCost);
 
@@ -529,28 +487,17 @@ export class ProductionService {
     // 2. Reserva atómica del cierre.
     const lotCode =
       dto.lotCode?.trim() || `${PRODUCTION_LOT_PREFIX}-${order.number}`;
-    const reserved = await this.orders
-      .findOneAndUpdate(
-        { _id: order._id, status: { $in: OPEN_PRODUCTION_STATUSES } },
-        {
-          $set: {
-            status: 'done',
-            producedQty,
-            extraCost,
-            packagingCost,
-            lotCode,
-            expiresAt: dto.expiresAt,
-            note: dto.note ?? order.note,
-            completedAt: new Date(),
-            completedByEmail: user.email,
-            ...Object.fromEntries(
-              order.lines.map((l, i) => [`lines.${i}.qtyConsumed`, l.qty]),
-            ),
-          },
-        },
-        { new: true },
-      )
-      .exec();
+    const reserved = await this.orders.reservarCierre(order.id, {
+      producedQty,
+      extraCost,
+      packagingCost,
+      lotCode,
+      expiresAt: dto.expiresAt,
+      note: dto.note ?? order.note,
+      completedAt: new Date(),
+      completedByEmail: user.email,
+      consumidos: order.lines.map((l) => l.qty),
+    });
     if (!reserved) {
       // Otra llamada (o un reintento) ya cerró la orden: no re-consumir.
       return this.get(id, user);
@@ -563,7 +510,7 @@ export class ProductionService {
         'production_out',
         sedeId,
         order.lines.map((l) => ({
-          productId: l.productId.toString(),
+          productId: l.productId,
           qty: l.qty,
         })),
         user,
@@ -598,7 +545,7 @@ export class ProductionService {
     try {
       await this.stock.entry(
         {
-          productId: order.productId.toString(),
+          productId: order.productId,
           sedeId,
           qty: producedQty,
           unitCost,
@@ -618,22 +565,26 @@ export class ProductionService {
       throw err;
     }
 
-    reserved.materialsCost = materialsCost;
-    reserved.totalCost = totalCost;
-    reserved.unitCost = unitCost;
-    reserved.lines.forEach((line, i) => {
-      const cost = lineCosts[i] ?? 0;
-      line.subtotal = cost;
-      line.unitCost = line.qty > 0 ? cop(cost / line.qty) : 0;
-    });
-    await reserved.save();
+    const costeada =
+      (await this.orders.registrarCosteo(reserved.id, {
+        materialsCost,
+        totalCost,
+        unitCost,
+        renglones: reserved.lines.map((line, i) => {
+          const cost = lineCosts[i] ?? 0;
+          return {
+            subtotal: cost,
+            unitCost: line.qty > 0 ? cop(cost / line.qty) : 0,
+          };
+        }),
+      })) ?? reserved;
 
     // Libro: el terminado entra a la 1435 con mano de obra y empaque, que ya
     // estaban en gastos; se trasladan acreditando costos absorbidos (ítem
     // 1.20). Best-effort e idempotente por la orden, como el resto del libro.
     await this.ledgerPosting.postProductionOrder({
-      orderId: reserved._id.toString(),
-      number: reserved.number,
+      orderId: costeada.id,
+      number: costeada.number,
       date: fechaColombia(),
       sedeId,
       valorTerminado: totalCost,
@@ -641,20 +592,17 @@ export class ProductionService {
       manoDeObra: extraCost,
       userEmail: user.email,
     });
-    return reserved;
+    return costeada;
   }
 
   /** Falla con un mensaje accionable si algún insumo no alcanza en la sede. */
   private async assertMaterialsAvailable(
-    order: ProductionOrderDocument,
+    order: OrdenProduccionData,
     sedeId: string,
   ): Promise<void> {
     const missing: string[] = [];
     for (const line of order.lines) {
-      const available = await this.stock.availableQty(
-        line.productId.toString(),
-        sedeId,
-      );
+      const available = await this.stock.availableQty(line.productId, sedeId);
       if (available < line.qty) {
         missing.push(
           `${line.description}: hay ${available} ${line.unit} y se necesitan ${line.qty}`,
@@ -682,7 +630,7 @@ export class ProductionService {
     lines: BuiltLine[];
     extraCost: number;
     packagingCost: number;
-    bomId?: Types.ObjectId;
+    bomId?: string;
   }> {
     const build = async (
       raw: { productId: string; qty: number }[],
@@ -712,7 +660,7 @@ export class ProductionService {
           );
         }
         lines.push({
-          productId: new Types.ObjectId(input.id),
+          productId: input.id,
           // Snapshot legible: la orden debe entenderse dentro de un año aunque
           // el producto haya cambiado de nombre o salido del catálogo.
           description: `${input.name} · ${input.sku}`,
@@ -748,7 +696,7 @@ export class ProductionService {
     const factor = plannedQty / bom.outputQty;
     const lines = await build(
       bom.lines.map((l) => ({
-        productId: l.productId.toString(),
+        productId: refId(l.productId),
         qty: qtyRound(l.qty * factor),
       })),
     );
@@ -758,7 +706,7 @@ export class ProductionService {
       // El empaque se prorratea como la mano de obra: media tanda gasta la
       // mitad de las bolsas.
       packagingCost: cop(packagingCost ?? (bom.packagingCost ?? 0) * factor),
-      bomId: bom._id,
+      bomId: bom.id,
     };
   }
 
@@ -793,10 +741,10 @@ export class ProductionService {
     ]);
 
     return boms.map((bom) => {
-      const product = bom.productId as unknown as ProductDocument | null;
+      const product = resuelto(bom.productId);
       const productId = refId(bom.productId);
       const lines = bom.lines.map((l) => {
-        const input = l.productId as unknown as ProductDocument | null;
+        const input = resuelto(l.productId);
         return {
           productId: refId(l.productId),
           sku: input?.sku ?? '',
@@ -824,7 +772,7 @@ export class ProductionService {
       const salePrice = sellable?.salePrice;
 
       return {
-        bomId: bom._id.toString(),
+        bomId: bom.id,
         name: bom.name,
         outputQty: bom.outputQty,
         extraCost: bom.extraCost,
@@ -847,7 +795,7 @@ export class ProductionService {
         lastOrder,
         sellable: sellable
           ? {
-              _id: sellable._id.toString(),
+              _id: sellable._id,
               sku: sellable.sku,
               name: sellable.name,
               salePrice: sellable.salePrice,
@@ -904,13 +852,13 @@ export class ProductionService {
       salePrice: dto.salePrice,
       ivaRate: dto.ivaRate,
       ivaType: dto.ivaType,
-      categoryId: dto.categoryId ?? product.categoryId?.toString(),
+      categoryId: dto.categoryId ?? product.categoryId,
       sourceType: 'inventory',
       inventoryProductId: productId,
       qtyPerUnit: 1,
     });
     return {
-      _id: created._id.toString(),
+      _id: created._id,
       sku: created.sku,
       name: created.name,
       salePrice: created.salePrice,
@@ -921,38 +869,18 @@ export class ProductionService {
   private async lastCompletedByProduct(
     productIds: string[],
   ): Promise<Map<string, LastProductionOrder>> {
-    const rows = await this.orders.aggregate<{
-      _id: Types.ObjectId;
-      order: {
-        _id: Types.ObjectId;
-        number: string;
-        date: string;
-        completedAt?: Date;
-        producedQty: number;
-        unitCost: number;
-        totalCost: number;
-      };
-    }>([
-      {
-        $match: {
-          productId: { $in: productIds.map((id) => new Types.ObjectId(id)) },
-          status: 'done',
-        },
-      },
-      { $sort: { completedAt: -1 } },
-      { $group: { _id: '$productId', order: { $first: '$$ROOT' } } },
-    ]);
+    const rows = await this.orders.ultimasTerminadasPorProducto(productIds);
     return new Map(
       rows.map((r) => [
-        r._id.toString(),
+        r.productId,
         {
-          _id: r.order._id.toString(),
-          number: r.order.number,
-          date: r.order.date,
-          completedAt: r.order.completedAt?.toISOString(),
-          producedQty: r.order.producedQty,
-          unitCost: r.order.unitCost,
-          totalCost: r.order.totalCost,
+          _id: r.id,
+          number: r.number,
+          date: r.date,
+          completedAt: r.completedAt?.toISOString(),
+          producedQty: r.producedQty,
+          unitCost: r.unitCost,
+          totalCost: r.totalCost,
         },
       ]),
     );

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Types } from 'mongoose';
+import { nuevoIdDePrueba, ordenesProduccionEnMemoria } from '../testing/ordenes-en-memoria.test';
+import type { OrdenProduccionData } from '../domain/produccion';
 
 // SWC emite `Object` como metadata de tipo para los @Prop() con uniones de
 // literales, y @nestjs/mongoose lanza al no poder inferirlo. Estos tests no
@@ -32,32 +33,32 @@ import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
  *
  * Se instancia el servicio DIRECTAMENTE con dependencias mockeadas (sin DI de
  * Nest ni Mongo real). El constructor es:
- *   (boms, orders, counterModel, products, stock, catalog)
+ *   (boms, orders, contadores, products, stock, catalog, ledgerPosting)
  *
  * Lo que se protege aquí es lo que duele si se rompe: que un reintento no
  * consuma los insumos dos veces, y que el costo del terminado salga del costo
  * REAL de los lotes consumidos y no de un promedio del catálogo.
  */
 describe('ProductionService.complete', () => {
-  const sedeId = new Types.ObjectId();
-  const orderId = new Types.ObjectId();
-  const harinaId = new Types.ObjectId();
-  const levaduraId = new Types.ObjectId();
-  const panId = new Types.ObjectId();
+  const sedeId = nuevoIdDePrueba();
+  const orderId = nuevoIdDePrueba();
+  const harinaId = nuevoIdDePrueba();
+  const levaduraId = nuevoIdDePrueba();
+  const panId = nuevoIdDePrueba();
 
   const user: JwtUser = {
     userId: 'u1',
     email: 'panadero@bookipos.local',
     name: 'Panadero',
     role: 'manager',
-    sedeIds: [sedeId.toString()],
+    sedeIds: [sedeId],
     permissions: [],
   } as unknown as JwtUser;
 
   /** Orden abierta: 120 panes con 25 kg de harina y 0.5 kg de levadura. */
   function openOrderDoc() {
     return {
-      _id: orderId,
+      id: orderId,
       sedeId,
       status: 'in_progress',
       number: 'OP-000007',
@@ -91,48 +92,32 @@ describe('ProductionService.complete', () => {
           subtotal: 0,
         },
       ],
-      save: vi.fn().mockResolvedValue(undefined),
     };
   }
 
   let boms: any;
-  let orders: any;
-  let counterModel: any;
+  let orders: ReturnType<typeof ordenesProduccionEnMemoria>;
+  let contadores: any;
   let products: any;
   let stock: any;
   let ledgerPosting: any;
   let service: ProductionService;
-  let order: ReturnType<typeof openOrderDoc>;
+  /** La orden guardada (el repositorio entrega copias). */
+  let order: OrdenProduccionData;
 
   beforeEach(() => {
-    order = openOrderDoc();
+    // La reserva del cierre aplica los cambios sobre la fila, como Mongo con
+    // `{ new: true }`: devuelve la orden YA cerrada. Sin esto el test
+    // comprobaría el stub, no el servicio.
+    orders = ordenesProduccionEnMemoria([openOrderDoc() as never]);
+    order = orders.filas[0]!;
 
-    boms = { find: vi.fn(), findOne: vi.fn(), findById: vi.fn(), exists: vi.fn() };
-    orders = {
-      findById: vi.fn(() => ({ exec: () => Promise.resolve(order) })),
-      // Reserva atómica con `{ new: true }`: Mongo devuelve el documento YA
-      // actualizado, así que el mock aplica el $set en vez de devolver el
-      // original. Sin esto el test comprobaría el stub, no el servicio.
-      findOneAndUpdate: vi.fn((_filter: unknown, update: any) => ({
-        exec: () => {
-          for (const [key, value] of Object.entries(update.$set ?? {})) {
-            const lineMatch = /^lines\.(\d+)\.(\w+)$/.exec(key);
-            if (lineMatch) {
-              const line = order.lines[Number(lineMatch[1])] as any;
-              if (line) line[lineMatch[2] as string] = value;
-            } else {
-              (order as any)[key] = value;
-            }
-          }
-          return Promise.resolve(order);
-        },
-      })),
-      aggregate: vi.fn().mockResolvedValue([]),
-    };
-    counterModel = {};
+    boms = {};
+    contadores = {};
     products = {
       getOrFail: vi.fn(async (id: string) => ({
-        _id: new Types.ObjectId(id),
+        id,
+        _id: id,
         name: 'Pan francés',
         unit: 'und',
         perishable: false,
@@ -163,12 +148,11 @@ describe('ProductionService.complete', () => {
 
     service = new ProductionService(
       boms,
-      orders,
-      counterModel,
+      orders as never,
+      contadores,
       products,
       stock,
       {} as any,
-      {} as any, // productModel: solo lo recibe populate, que aquí está simulado
       ledgerPosting,
     );
   });
@@ -176,11 +160,11 @@ describe('ProductionService.complete', () => {
   it('asienta lo que el terminado vale de más que sus insumos (ítem 1.20)', async () => {
     order.packagingCost = 24_000;
 
-    await service.complete(orderId.toString(), {}, user);
+    await service.complete(orderId, {}, user);
 
     expect(ledgerPosting.postProductionOrder).toHaveBeenCalledWith(
       expect.objectContaining({
-        orderId: orderId.toString(),
+        orderId,
         valorTerminado: 141_960,
         materiales: 88_000,
         manoDeObra: 30_000,
@@ -189,7 +173,7 @@ describe('ProductionService.complete', () => {
   });
 
   it('costea el terminado con el costo real de los lotes consumidos', async () => {
-    const result = await service.complete(orderId.toString(), {}, user);
+    const result = await service.complete(orderId, {}, user);
 
     // Harina: 10×3.000 + 15×3.200 = 78.000. Levadura: 0,5×20.000 = 10.000.
     expect(result.materialsCost).toBe(88_000);
@@ -207,7 +191,7 @@ describe('ProductionService.complete', () => {
     // La receta cobra 24.000 de bolsas por lote, aparte de la mano de obra.
     order.packagingCost = 24_000;
 
-    const result = await service.complete(orderId.toString(), {}, user);
+    const result = await service.complete(orderId, {}, user);
 
     // 88.000 de materiales + 30.000 de mano de obra + 24.000 de empaque.
     expect(result.totalCost).toBe(141_960);
@@ -219,7 +203,7 @@ describe('ProductionService.complete', () => {
     // decir lo mismo que el inventario valora, no 40 pesos que nadie ve.
     order.packagingCost = 24_000;
 
-    const result = await service.complete(orderId.toString(), {}, user);
+    const result = await service.complete(orderId, {}, user);
 
     expect(result.unitCost).toBe(1_183);
     expect(result.totalCost).toBe(result.unitCost * 120);
@@ -232,7 +216,7 @@ describe('ProductionService.complete', () => {
     // cero es lo que deja intactos los costos que ya estaban calculados.
     expect(order.packagingCost).toBeUndefined();
 
-    const result = await service.complete(orderId.toString(), {}, user);
+    const result = await service.complete(orderId, {}, user);
 
     expect(result.totalCost).toBe(117_960);
   });
@@ -240,7 +224,7 @@ describe('ProductionService.complete', () => {
   it('reparte el costo entre la salida REAL, no entre la planeada', async () => {
     // Se planearon 120 panes pero salieron 114: el costo unitario sube.
     const result = await service.complete(
-      orderId.toString(),
+      orderId,
       { producedQty: 114 },
       user,
     );
@@ -255,14 +239,14 @@ describe('ProductionService.complete', () => {
   });
 
   it('descuenta los insumos como salida de producción, no como venta', async () => {
-    await service.complete(orderId.toString(), {}, user);
+    await service.complete(orderId, {}, user);
 
     expect(stock.consumeLines).toHaveBeenCalledWith(
       'production_out',
-      sedeId.toString(),
+      sedeId,
       [
-        { productId: harinaId.toString(), qty: 25 },
-        { productId: levaduraId.toString(), qty: 0.5 },
+        { productId: harinaId, qty: 25 },
+        { productId: levaduraId, qty: 0.5 },
       ],
       user,
       { note: 'Producción OP-000007' },
@@ -270,11 +254,11 @@ describe('ProductionService.complete', () => {
   });
 
   it('no vuelve a consumir si la reserva atómica no gana la carrera', async () => {
-    // Otra llamada cerró la orden entre medias: findOneAndUpdate no encuentra
-    // ninguna orden abierta y devuelve null.
-    orders.findOneAndUpdate = vi.fn(() => ({ exec: () => Promise.resolve(null) }));
+    // Otra llamada cerró la orden entre medias: la reserva condicionada al
+    // estado abierto no encuentra ninguna orden y devuelve null.
+    orders.reservarCierre.mockResolvedValue(null);
 
-    await service.complete(orderId.toString(), {}, user);
+    await service.complete(orderId, {}, user);
 
     expect(stock.consumeLines).not.toHaveBeenCalled();
     expect(stock.entry).not.toHaveBeenCalled();
@@ -282,20 +266,21 @@ describe('ProductionService.complete', () => {
 
   it('rechaza el cierre si falta algún insumo, sin tocar el inventario', async () => {
     stock.availableQty = vi.fn(async (productId: string) =>
-      productId === harinaId.toString() ? 4 : 1_000,
+      productId === harinaId ? 4 : 1_000,
     );
 
     await expect(
-      service.complete(orderId.toString(), {}, user),
+      service.complete(orderId, {}, user),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     // La orden sigue abierta y nada se movió.
-    expect(orders.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(orders.reservarCierre).not.toHaveBeenCalled();
     expect(stock.consumeLines).not.toHaveBeenCalled();
   });
 
   it('exige vencimiento cuando el terminado es perecedero', async () => {
     products.getOrFail = vi.fn().mockResolvedValue({
+      id: panId,
       _id: panId,
       name: 'Pan francés',
       unit: 'und',
@@ -305,7 +290,7 @@ describe('ProductionService.complete', () => {
     });
 
     await expect(
-      service.complete(orderId.toString(), {}, user),
+      service.complete(orderId, {}, user),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(stock.consumeLines).not.toHaveBeenCalled();
   });
@@ -314,21 +299,22 @@ describe('ProductionService.complete', () => {
     order.status = 'done';
 
     await expect(
-      service.complete(orderId.toString(), {}, user),
+      service.complete(orderId, {}, user),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(stock.consumeLines).not.toHaveBeenCalled();
   });
 });
 
 describe('ProductionService · empaque de la receta al planear la orden', () => {
-  const panId = new Types.ObjectId();
-  const harinaId = new Types.ObjectId();
-  const output = { _id: panId, name: 'Pan francés' };
+  const panId = nuevoIdDePrueba();
+  const harinaId = nuevoIdDePrueba();
+  const output = { id: panId, _id: panId, name: 'Pan francés' };
 
   function servicio(bom: Record<string, unknown> | null) {
     const products = {
       getOrFail: vi.fn(async (id: string) => ({
-        _id: new Types.ObjectId(id),
+        id,
+        _id: id,
         name: 'Harina',
         sku: '10001',
         unit: 'kg',
@@ -342,7 +328,6 @@ describe('ProductionService · empaque de la receta al planear la orden', () => 
       products as any,
       {} as any,
       {} as any,
-      {} as any,
       {} as any, // ledgerPosting: create() no asienta
     );
     vi.spyOn(service, 'bomForProduct').mockResolvedValue(bom as any);
@@ -350,7 +335,7 @@ describe('ProductionService · empaque de la receta al planear la orden', () => 
   }
 
   const receta = {
-    _id: new Types.ObjectId(),
+    id: nuevoIdDePrueba(),
     outputQty: 100,
     extraCost: 30_000,
     packagingCost: 10_001,

@@ -12,14 +12,15 @@ import {
   ProductionOrderSchema,
 } from './infrastructure/schemas/production-order.schema';
 import {
-  Counter,
-  CounterSchema,
-} from '../sales/infrastructure/schemas/counter.schema';
-import {
   Product,
   ProductSchema,
 } from '../inventory/infrastructure/schemas/product.schema';
+import { SalesModule } from '../sales/sales.module';
 import { ProductionService } from './application/production.service';
+import { RECETA_LOTE_REPOSITORY } from './domain/repositories/receta-lote.repository';
+import { ORDEN_PRODUCCION_REPOSITORY } from './domain/repositories/orden-produccion.repository';
+import { RecetaLoteMongoRepository } from './infrastructure/mongo/receta-lote.mongo-repository';
+import { OrdenProduccionMongoRepository } from './infrastructure/mongo/orden-produccion.mongo-repository';
 import { ProductionController } from './infrastructure/production.controller';
 
 /**
@@ -46,11 +47,11 @@ import { ProductionController } from './infrastructure/production.controller';
     // El catálogo vendible es el otro extremo del puente: producción consulta
     // si el terminado ya se vende y puede publicarlo.
     CatalogModule,
+    // Consecutivo OP-000001: el contador compartido lo exporta ventas.
+    SalesModule,
     TenantMongooseModule.forFeature([
       { name: BillOfMaterials.name, schema: BillOfMaterialsSchema },
       { name: ProductionOrder.name, schema: ProductionOrderSchema },
-      // Consecutivo OP-000001 sobre la colección de contadores compartida.
-      { name: Counter.name, schema: CounterSchema },
       // Referenciado por `populate` en las recetas (mismo token que en
       // InventoryModule): se pasa explícito para no depender de que "Product"
       // ya esté compilado en la base de la empresa activa.
@@ -58,7 +59,11 @@ import { ProductionController } from './infrastructure/production.controller';
     ]),
   ],
   controllers: [ProductionController],
-  providers: [ProductionService],
-  exports: [ProductionService],
+  providers: [
+    ProductionService,
+    { provide: RECETA_LOTE_REPOSITORY, useClass: RecetaLoteMongoRepository },
+    { provide: ORDEN_PRODUCCION_REPOSITORY, useClass: OrdenProduccionMongoRepository },
+  ],
+  exports: [ProductionService, RECETA_LOTE_REPOSITORY, ORDEN_PRODUCCION_REPOSITORY],
 })
 export class ProductionModule {}
