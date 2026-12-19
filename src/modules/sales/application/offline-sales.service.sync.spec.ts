@@ -33,8 +33,6 @@ import {
   ventasEnMemoria,
 } from '../testing/repositorios-en-memoria.test';
 
-const exec = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
-
 /**
  * Sincronización offline (ítem 6.3) con repositorios simulados: qué hace con
  * cada clase de error de la venta y con el candado. La concurrencia real

@@ -533,7 +533,7 @@ describe('BillingService.handleWebhook', () => {
 
   describe('efectos que fallan a mitad', () => {
     it('si activar el plan falla, el pago NO queda aplicado y el reintento lo completa', async () => {
-      const { doc, sub } = build(pago());
+      const { doc } = build(pago());
       businesses.updatePlan.mockRejectedValueOnce(new Error('control-plane caído'));
 
       await expect(service.handleWebhook(evento('APPROVED'))).rejects.toThrow();
@@ -578,7 +578,7 @@ describe('BillingService.handleWebhook', () => {
     });
 
     it('el barrido retoma un pago aprobado que quedó sin efectos', async () => {
-      const { doc, sub } = build(pago({ status: 'approved', applyVersion: 2 }));
+      const { doc } = build(pago({ status: 'approved', applyVersion: 2 }));
 
       await service.runBillingCycle();
 

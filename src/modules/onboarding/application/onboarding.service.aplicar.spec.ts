@@ -49,15 +49,6 @@ describe('OnboardingService.aplicar', () => {
   let svc: OnboardingService;
   const dueno = { ...user, role: 'owner' } as unknown as JwtUser;
 
-  const coincide = (sku: string, filtro: any): boolean => {
-    if (!filtro?.sku) return true;
-    const f = filtro.sku;
-    if (f instanceof RegExp) return f.test(sku);
-    if (f.$not) return !f.$not.test(sku);
-    return sku === f;
-  };
-  const exec = <T>(v: T) => ({ exec: async () => v });
-
   function armar() {
     const vendibles: any = {
       buscarPorSku: async (sku: string) =>

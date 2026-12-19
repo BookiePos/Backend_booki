@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 // SWC emite `Object` como metadata de tipo para los @Prop() con uniones de
 // literales, y @nestjs/mongoose lanza al no poder inferir el tipo cuando se
@@ -38,7 +37,6 @@ import { nuevoIdDePrueba, ventaDePrueba, ventasEnMemoria } from '../testing/repo
 describe('SalesService.void (anulación atómica)', () => {
   const sedeId = nuevoIdDePrueba();
   const saleId = nuevoIdDePrueba();
-  const saleObjId = new Types.ObjectId(saleId);
 
   const user: JwtUser = {
     userId: 'u1',

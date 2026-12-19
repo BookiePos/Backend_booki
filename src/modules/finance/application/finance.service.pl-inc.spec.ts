@@ -37,13 +37,6 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  function q_sin_uso(docs: unknown[]) {
-    return {
-      select: () => ({ exec: () => Promise.resolve(docs) }),
-      exec: () => Promise.resolve(docs),
-    };
-  }
-
   /** Libro sin recepciones de compra: el descontable es solo el de los gastos. */
   const sinCompras = { ivaDescontableDeCompras: async () => 0 };
 

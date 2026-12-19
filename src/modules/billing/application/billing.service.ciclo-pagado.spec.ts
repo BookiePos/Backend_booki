@@ -15,8 +15,6 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { BillingService } from './billing.service';
 import { aplicarUpdate } from '../testing/aplicar-update.test';
 import { SuscripcionMongoRepository } from '../infrastructure/mongo/suscripcion.mongo-repository';
-import { PagoMongoRepository } from '../infrastructure/mongo/pago.mongo-repository';
-import { MetodoPagoMongoRepository } from '../infrastructure/mongo/metodo-pago.mongo-repository';
 
 /**
  * Ítem 4.11: el período que abre un pago aprobado sale del ciclo de ESE pago.

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- los fakes de cuentas son genéricos sobre CxP y CxC */
 import { vi } from 'vitest';
 import { FinanceService } from '../application/finance.service';
 import {

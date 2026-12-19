@@ -52,13 +52,6 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
     permissions: [],
   } as unknown as JwtUser;
 
-  function q(docs: unknown) {
-    return {
-      select: () => ({ exec: () => Promise.resolve(docs) }),
-      exec: () => Promise.resolve(docs),
-    };
-  }
-
   function build(tipoNegocio: BusinessType, responsabilidadFiscal: string) {
     const libro: PostEntryInput[] = [];
     const posting = new LedgerPostingService({
