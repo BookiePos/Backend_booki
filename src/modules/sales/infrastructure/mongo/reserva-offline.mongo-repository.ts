@@ -22,7 +22,13 @@ export class ReservaOfflineMongoRepository implements ReservaOfflineRepository {
   ) {}
 
   async crear(datos: NuevaReservaOffline): Promise<ReservaOfflineData> {
-    const doc = await this.reservas.create(datos as never);
+    // Las referencias van como ObjectId, igual que antes del repositorio: las
+    // consultas filtran con `oid(...)` y no dependen de que el esquema convierta.
+    const doc = await this.reservas.create({
+      ...datos,
+      sedeId: oid(datos.sedeId),
+      cajaSessionId: oid(datos.cajaSessionId),
+    } as never);
     return plano(doc);
   }
 
