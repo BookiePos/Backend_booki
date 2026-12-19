@@ -40,6 +40,9 @@ export interface CorridaNominaRepository {
   /** Corridas de ese periodo (cualquier estado) con alguno de esos empleados, sin colillas. */
   listarDelPeriodoConEmpleados(period: string, employeeIds: readonly string[]): Promise<CorridaResumenData[]>;
 
+  /** Todas las corridas de ese periodo (cualquier estado y cobertura), con sus colillas. */
+  listarDelPeriodo(period: string): Promise<CorridaData[]>;
+
   /** Colillas de un empleado en las corridas de esos periodos y estados. */
   colillasDeEmpleado(filtro: FiltroColillasDeEmpleado): Promise<ColillasDeEmpleado[]>;
 

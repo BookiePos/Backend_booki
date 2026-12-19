@@ -15,6 +15,9 @@ export interface LiquidacionRepository {
   /** La liquidación aprobada del empleado, si la hay. */
   buscarAprobadaDe(employeeId: string): Promise<LiquidacionData | null>;
 
+  /** La aprobada del empleado cuyo retiro cae entre `desde` y `hasta` (YYYY-MM-DD), completa. */
+  buscarAprobadaConRetiroEntre(employeeId: string, desde: string, hasta: string): Promise<LiquidacionData | null>;
+
   /** Las borrador o aprobadas cuyo retiro cae entre `desde` y `hasta` (YYYY-MM-DD). */
   listarVigentesDelRetiro(desde: string, hasta: string): Promise<LiquidacionData[]>;
 

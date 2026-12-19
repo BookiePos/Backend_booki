@@ -19,6 +19,9 @@ export interface PagoPrestacionRepository {
   /** Un pago registrado de ese trabajador y prestación cuyo tramo se cruza con [desde, hasta]. */
   buscarCruzado(employeeId: string, tipo: TipoPrestacion, desde: string, hasta: string): Promise<PagoPrestacionData | null>;
 
+  /** Los registrados (vivos) con fecha de pago entre `desde` y `hasta` (YYYY-MM-DD), sin tope. */
+  listarRegistradosPagadosEntre(desde: string, hasta: string): Promise<PagoPrestacionData[]>;
+
   /** Por fecha de pago, el más reciente primero, hasta 300. */
   listar(filtro: FiltroPagosPrestaciones): Promise<PagoPrestacionData[]>;
 

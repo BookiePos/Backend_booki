@@ -83,6 +83,11 @@ export class CorridaNominaMongoRepository implements CorridaNominaRepository {
     return docs.map(resumen);
   }
 
+  async listarDelPeriodo(period: string): Promise<CorridaData[]> {
+    const docs = await this.model.find({ period }).lean().exec();
+    return docs.map((d) => aPlano<CorridaData>(d as unknown as Record<string, unknown>));
+  }
+
   async colillasDeEmpleado(filtro: FiltroColillasDeEmpleado): Promise<ColillasDeEmpleado[]> {
     const docs = await this.model
       .find({

@@ -57,6 +57,11 @@ export class PagoPrestacionMongoRepository implements PagoPrestacionRepository {
     return doc ? llano(doc) : null;
   }
 
+  async listarRegistradosPagadosEntre(desde: string, hasta: string): Promise<PagoPrestacionData[]> {
+    const docs = await this.model.find({ estado: 'registrado', 'pago.fecha': { $gte: desde, $lte: hasta } }).lean().exec();
+    return docs.map(llano);
+  }
+
   async listar(filtro: FiltroPagosPrestaciones): Promise<PagoPrestacionData[]> {
     const f: Record<string, unknown> = {};
     if (filtro.employeeIds) f.employeeId = { $in: [...filtro.employeeIds] };
