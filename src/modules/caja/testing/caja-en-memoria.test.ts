@@ -42,6 +42,11 @@ export function sesionesEnMemoria(leer: () => SesionCaja[] = () => []) {
   const dentro = (s: SesionCaja, sedeIds: readonly string[] | null) => !sedeIds || sedeIds.includes(s.sedeId);
   return {
     buscarAbierta: vi.fn(async (sedeId: string) => leer().find((s) => s.status === 'open' && s.sedeId === sedeId) ?? null),
+    buscarPorId: vi.fn(async (id: string) => leer().find((s) => s.id === id) ?? null),
+    agregarNotaOffline: vi.fn(async (id: string, nota: string) => {
+      const s = leer().find((x) => x.id === id);
+      if (s) s.offlineNotes = [...(s.offlineNotes ?? []), nota];
+    }),
     abrir: vi.fn(async (n: NuevaSesionCaja): Promise<SesionCaja> => {
       const id = nuevoIdDePrueba();
       return { ...n, id, _id: id, status: 'open' };

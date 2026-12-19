@@ -1,6 +1,6 @@
-import { Model, Types } from 'mongoose';
-import { SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
-import { PayrollRunDocument } from '../../payroll/infrastructure/schemas/payroll-run.schema';
+import type { VentaRepository } from '../../sales/domain/repositories/venta.repository';
+import type { CorridaNominaRepository } from '../../payroll/domain/repositories/corrida-nomina.repository';
+import type { CorridaResumenData } from '../../payroll/domain/nomina';
 import type { GastoRepository } from './repositories/gasto.repository';
 import { CategoryKind } from './finance.constants';
 import { cop, sumBy } from './money.util';
@@ -28,10 +28,12 @@ export interface DateRange {
   to: string; // YYYY-MM-DD (inclusive)
 }
 
-/** Modelos que necesita el cálculo del "Real". */
+/** Fuentes que necesita el cálculo del "Real". */
 export interface ActualsModels {
-  sales: Model<SaleDocument>;
-  runs: Model<PayrollRunDocument>;
+  /** Ventas completadas del rango (solo el cálculo, nunca se escribe). */
+  sales: Pick<VentaRepository, 'listarCompletadasDelRango'>;
+  /** Corridas de nómina. */
+  runs: Pick<CorridaNominaRepository, 'listarParaResultados'>;
   /** Gastos: ya no son un modelo de Mongoose sino un repositorio. */
   gastos: Pick<GastoRepository, 'listarParaResultados'>;
   /**
@@ -70,13 +72,16 @@ function endExclusive(dateStr: string): Date {
   return new Date(startOfDay(dateStr).getTime() + 24 * 60 * 60 * 1000);
 }
 
-/** Filtro de sede reutilizable: si hay sedeIds, restringe; si null, no filtra. */
-function sedeMatch(sedeIds: string[] | null): Record<string, unknown> {
-  if (!sedeIds || sedeIds.length === 0) return {};
-  return { sedeId: { $in: sedeIds.map((id) => new Types.ObjectId(id)) } };
+/** Ventas completadas del rango (el día final inclusive) y de esas sedes; sin sedes (o lista vacía) no se filtra por sede. */
+function filtroDeVentas(range: DateRange, sedeIds: string[] | null) {
+  return {
+    desde: startOfDay(range.from),
+    hasta: endExclusive(range.to),
+    sedeIds: sedeIdsONulo(sedeIds),
+  };
 }
 
-/** Sin sedes (o lista vacía) no se filtra: el mismo criterio de `sedeMatch`. */
+/** Sin sedes (o lista vacía) no se filtra: mismo criterio que `filtroDeVentas`. */
 function sedeIdsONulo(sedeIds: string[] | null): string[] | null {
   return !sedeIds || sedeIds.length === 0 ? null : sedeIds;
 }
@@ -100,14 +105,7 @@ async function incomeActual(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<number> {
-  const sales = await models.sales
-    .find({
-      status: 'completed',
-      createdAt: { $gte: startOfDay(range.from), $lt: endExclusive(range.to) },
-      ...sedeMatch(sedeIds),
-    })
-    .select('taxableBase deliveryFee deliveryTax')
-    .exec();
+  const sales = await models.sales.listarCompletadasDelRango(filtroDeVentas(range, sedeIds), 'ingresos');
   return cop(
     sales.reduce(
       (a, s) => a + (s.taxableBase || 0) + (s.deliveryFee || 0) - (s.deliveryTax || 0),
@@ -122,14 +120,7 @@ async function cogsActual(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<number> {
-  const sales = await models.sales
-    .find({
-      status: 'completed',
-      createdAt: { $gte: startOfDay(range.from), $lt: endExclusive(range.to) },
-      ...sedeMatch(sedeIds),
-    })
-    .select('components.cost')
-    .exec();
+  const sales = await models.sales.listarCompletadasDelRango(filtroDeVentas(range, sedeIds), 'costos');
   let total = 0;
   for (const s of sales) {
     for (const c of s.components ?? []) total += c.cost || 0;
@@ -143,13 +134,13 @@ async function cogsActual(
  * consolidado (sedeIds null), suma todas las corridas del período.
  */
 /** ¿La corrida `a` es la que debe contar frente a `b` (mismo período+sede)? */
-function betterRun(a: PayrollRunDocument, b: PayrollRunDocument): boolean {
+function betterRun(a: CorridaResumenData, b: CorridaResumenData): boolean {
   // Preferir la cerrada sobre el borrador; a igualdad, la más reciente.
   const closedA = a.status === 'cerrada';
   const closedB = b.status === 'cerrada';
   if (closedA !== closedB) return closedA;
-  const ta = (a as unknown as { createdAt?: Date }).createdAt?.getTime() ?? 0;
-  const tb = (b as unknown as { createdAt?: Date }).createdAt?.getTime() ?? 0;
+  const ta = a.createdAt?.getTime() ?? 0;
+  const tb = b.createdAt?.getTime() ?? 0;
   return ta > tb;
 }
 
@@ -158,24 +149,21 @@ async function payrollActual(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<number> {
-  const runs = await models.runs
-    .find({})
-    .select('period sedeId coverage status createdAt totals.costo')
-    .exec();
+  const runs = await models.runs.listarParaResultados();
   const allowed = sedeIds ? new Set(sedeIds) : null;
 
   // Puede haber varias corridas del mismo período (p. ej. al regenerar sin
   // borrar la anterior). Se cuenta UNA sola por período+cobertura+sede (la
   // cerrada; si no, la más reciente), para no duplicar el costo de nómina.
-  const chosen = new Map<string, PayrollRunDocument>();
+  const chosen = new Map<string, CorridaResumenData>();
   for (const r of runs) {
     if (!periodInRange(r.period, range)) continue;
     if (allowed) {
       // Por sede: solo corridas de una sede concreta incluida en el alcance.
       if (r.coverage !== 'sede') continue;
-      if (!r.sedeId || !allowed.has(r.sedeId.toString())) continue;
+      if (!r.sedeId || !allowed.has(r.sedeId)) continue;
     }
-    const key = `${r.period}|${r.coverage}|${r.sedeId ? r.sedeId.toString() : ''}`;
+    const key = `${r.period}|${r.coverage}|${r.sedeId ?? ''}`;
     const prev = chosen.get(key);
     if (!prev || betterRun(r, prev)) chosen.set(key, r);
   }
@@ -221,17 +209,7 @@ export async function ivaEIncDeVentas(
   range: DateRange,
   sedeIds: string[] | null,
 ): Promise<{ iva: number; inc: number; ivaBase: number; incBase: number; incBolsas: number }> {
-  const sales = await models.sales
-    .find({
-      status: 'completed',
-      createdAt: { $gte: startOfDay(range.from), $lt: endExclusive(range.to) },
-      ...sedeMatch(sedeIds),
-    })
-    .select(
-      'taxTotal lines.taxKind lines.taxAmount lines.taxBase deliveryTaxKind deliveryTaxBase ' +
-        'deliveryTax bagTaxTotal',
-    )
-    .exec();
+  const sales = await models.sales.listarCompletadasDelRango(filtroDeVentas(range, sedeIds), 'impuestos');
   let iva = 0;
   let inc = 0;
   let ivaBase = 0;

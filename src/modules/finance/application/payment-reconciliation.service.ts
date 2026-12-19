@@ -1,7 +1,8 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
+import {
+  VENTA_REPOSITORY,
+  type VentaRepository,
+} from '../../sales/domain/repositories/venta.repository';
 import { SedesService } from '../../sedes/application/sedes.service';
 import { BusinessService } from '../../control/application/business.service';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
@@ -61,7 +62,7 @@ export class PaymentReconciliationService {
   private readonly logger = new Logger(PaymentReconciliationService.name);
 
   constructor(
-    @InjectModel(Sale.name) private readonly sales: Model<SaleDocument>,
+    @Inject(VENTA_REPOSITORY) private readonly sales: VentaRepository,
     @Inject(CONCILIACION_PAGO_REPOSITORY)
     private readonly settlements: ConciliacionPagoRepository,
     private readonly sedes: SedesService,
@@ -85,23 +86,18 @@ export class PaymentReconciliationService {
 
   private async expected(sedeId: string, from: string, to: string): Promise<ExpectedRow[]> {
     const { gte, lt } = this.range(from, to);
-    const sales = await this.sales
-      .find({
-        sedeId: new Types.ObjectId(sedeId),
-        status: 'completed',
-        createdAt: { $gte: gte, $lt: lt },
-      })
-      .select('total tip deliveryFee payment payments createdAt')
-      .lean()
-      .exec();
+    const sales = await this.sales.listarCompletadasDelRango(
+      { desde: gte, hasta: lt, sedeIds: [sedeId] },
+      'cobros',
+    );
     return expectedByDay(
       sales.map((s) => ({
-        total: s.total,
+        total: s.total as number,
         tip: s.tip,
         deliveryFee: s.deliveryFee,
-        payment: s.payment,
+        payment: s.payment as never,
         payments: s.payments,
-        createdAt: (s as unknown as { createdAt: Date }).createdAt,
+        createdAt: s.createdAt as Date,
       })),
       fechaColombia,
     );

@@ -11,10 +11,6 @@ import {
   CounterSchema,
 } from './infrastructure/schemas/counter.schema';
 import {
-  CajaSession,
-  CajaSessionSchema,
-} from '../caja/infrastructure/schemas/caja-session.schema';
-import {
   FinanceReceivable,
   FinanceReceivableSchema,
 } from '../finance/infrastructure/schemas/finance-receivable.schema';
@@ -86,6 +82,8 @@ import {
 import { NOTA_SIN_REFERENCIA_REPOSITORY } from './domain/repositories/nota-sin-referencia.repository';
 import { DEVOLUCION_REPOSITORY } from './domain/repositories/devolucion.repository';
 import { VENTA_REPOSITORY } from './domain/repositories/venta.repository';
+import { CUENTA_COBRAR_REPOSITORY } from '../finance/domain/repositories/cuenta-cobrar.repository';
+import { CuentaCobrarMongoRepository } from '../finance/infrastructure/mongo/cuenta-cobrar.mongo-repository';
 import { ContadorMongoRepository } from './infrastructure/mongo/contador.mongo-repository';
 import { CuentaMongoRepository } from './infrastructure/mongo/cuenta.mongo-repository';
 import { ReservaOfflineMongoRepository } from './infrastructure/mongo/reserva-offline.mongo-repository';
@@ -135,7 +133,6 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
       { name: SaldoFavorMovimiento.name, schema: SaldoFavorMovimientoSchema },
       { name: Order.name, schema: OrderSchema },
       { name: Counter.name, schema: CounterSchema },
-      { name: CajaSession.name, schema: CajaSessionSchema },
       { name: FinanceReceivable.name, schema: FinanceReceivableSchema },
       // Modo sin conexión (ítem 6.3).
       { name: OfflineReservation.name, schema: OfflineReservationSchema },
@@ -171,6 +168,10 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
     { provide: NOTA_SIN_REFERENCIA_REPOSITORY, useClass: NotaSinReferenciaMongoRepository },
     { provide: DEVOLUCION_REPOSITORY, useClass: DevolucionMongoRepository },
     { provide: VENTA_REPOSITORY, useClass: VentaMongoRepository },
+    // El fiado (CxC) es de finanzas, pero finanzas ya importa a ventas (el «Real»
+    // lee ventas): importar FinanceModule aquí cerraría un ciclo. Se instancia el
+    // mismo repositorio con el esquema registrado arriba (sin estado propio).
+    { provide: CUENTA_COBRAR_REPOSITORY, useClass: CuentaCobrarMongoRepository },
   ],
   // CONTADOR_REPOSITORY: compras y producción toman sus consecutivos de aquí.
   exports: [SalesService, OrdersService, SaleReturnsService, DevolucionesVaradasBarrido, CONTADOR_REPOSITORY, VENTA_REPOSITORY],

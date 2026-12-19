@@ -34,6 +34,16 @@ export class SesionCajaMongoRepository implements SesionCajaRepository {
     return doc ? aSesion(doc) : null;
   }
 
+  async buscarPorId(id: string): Promise<SesionCaja | null> {
+    if (!Types.ObjectId.isValid(id)) return null;
+    const doc = await this.sessions.findOne({ _id: new Types.ObjectId(id) }).exec();
+    return doc ? aSesion(doc) : null;
+  }
+
+  async agregarNotaOffline(id: string, nota: string): Promise<void> {
+    await this.sessions.updateOne({ _id: new Types.ObjectId(id) }, { $push: { offlineNotes: nota } }).exec();
+  }
+
   async abrir(nueva: NuevaSesionCaja): Promise<SesionCaja> {
     try {
       const doc = await this.sessions.create({

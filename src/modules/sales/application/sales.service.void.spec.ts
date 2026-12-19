@@ -93,8 +93,9 @@ describe('SalesService.void (anulación atómica)', () => {
     sembrar();
     // Sin CxC, sin consumo de empleado y sin devoluciones: venta de contado.
     receivableModel = {
-      findOneAndUpdate: vi.fn().mockReturnValue({ exec: () => Promise.resolve(null) }),
-      findOne: vi.fn().mockReturnValue({ exec: () => Promise.resolve(null) }),
+      anularSiSinAbonos: vi.fn().mockResolvedValue(false),
+      buscarDeVenta: vi.fn().mockResolvedValue(null),
+      reabrirAnulada: vi.fn().mockResolvedValue(undefined),
     };
     payroll = { cancelSaleDeduction: vi.fn().mockResolvedValue(undefined) };
     devoluciones = { contarDeVenta: vi.fn().mockResolvedValue(0) };
@@ -165,16 +166,13 @@ describe('SalesService.void (anulación atómica)', () => {
 
   it('fiado a cliente sin abonos: anula la CxC (solo si sigue sin abonos) y revierte', async () => {
     comoFiado();
-    receivableModel.findOneAndUpdate.mockReturnValue({
-      exec: () => Promise.resolve({ _id: new Types.ObjectId(), status: 'void' }),
-    });
+    receivableModel.anularSiSinAbonos.mockResolvedValue(true);
 
     await service.void(saleId, user);
 
-    expect(receivableModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    const [filtro, cambio] = receivableModel.findOneAndUpdate.mock.calls[0];
-    expect(filtro).toMatchObject({ saleId: saleObjId, paidAmount: 0 });
-    expect(cambio).toEqual({ $set: { status: 'void' } });
+    // La anulación es condicional (solo sin abonos) dentro del repositorio.
+    expect(receivableModel.anularSiSinAbonos).toHaveBeenCalledTimes(1);
+    expect(receivableModel.anularSiSinAbonos).toHaveBeenCalledWith(saleId);
     // El fiado era de un cliente: la nómina no tiene nada que ver.
     expect(payroll.cancelSaleDeduction).not.toHaveBeenCalled();
     expect(stock.reverseSale).toHaveBeenCalledTimes(1);
@@ -184,10 +182,7 @@ describe('SalesService.void (anulación atómica)', () => {
   it('fiado a cliente CON abonos: rechaza, deshace el flip y no toca stock ni libro', async () => {
     comoFiado();
     // El flip condicional (paidAmount 0) no encuentra nada: la CxC tiene abonos.
-    receivableModel.findOne.mockReturnValue({
-      exec: () =>
-        Promise.resolve({ status: 'partial', amount: 20_000, paidAmount: 5_000 }),
-    });
+    receivableModel.buscarDeVenta.mockResolvedValue({ status: 'partial', amount: 20_000, paidAmount: 5_000 });
 
     await expect(service.void(saleId, user)).rejects.toBeInstanceOf(BadRequestException);
 
@@ -223,21 +218,13 @@ describe('SalesService.void (anulación atómica)', () => {
 
   it('fiado a cliente: si falla la reversa de stock, la CxC vuelve a open y la venta a completed', async () => {
     comoFiado();
-    receivableModel.findOneAndUpdate.mockReturnValue({
-      exec: () => Promise.resolve({ _id: new Types.ObjectId(), status: 'void' }),
-    });
-    receivableModel.updateOne = vi
-      .fn()
-      .mockReturnValue({ exec: () => Promise.resolve({ modifiedCount: 1 }) });
+    receivableModel.anularSiSinAbonos.mockResolvedValue(true);
     stock.reverseSale.mockRejectedValue(new Error('producto borrado'));
 
     await expect(service.void(saleId, user)).rejects.toThrow('producto borrado');
 
     // Se deshace solo lo que esta anulación anuló, y solo si sigue sin abonos.
-    expect(receivableModel.updateOne).toHaveBeenCalledWith(
-      { saleId: saleObjId, status: 'void', paidAmount: 0 },
-      { $set: { status: 'open' } },
-    );
+    expect(receivableModel.reabrirAnulada).toHaveBeenCalledWith(saleId);
     expect(ventas.deshacerAnulacion).toHaveBeenCalledWith(saleId);
     // El reintento puede volver a anular: no quedó nada a medias en el libro.
     expect(ledgerPosting.reverseSale).not.toHaveBeenCalled();
@@ -267,7 +254,7 @@ describe('SalesService.void (anulación atómica)', () => {
 
   it('venta de contado no toca CxC ni nómina', async () => {
     await service.void(saleId, user);
-    expect(receivableModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(receivableModel.anularSiSinAbonos).not.toHaveBeenCalled();
     expect(payroll.cancelSaleDeduction).not.toHaveBeenCalled();
   });
 
@@ -291,7 +278,7 @@ describe('SalesService.void (anulación atómica)', () => {
     await expect(service.void(saleId, user)).rejects.toBeInstanceOf(BadRequestException);
 
     expect(ventas.deshacerAnulacion).toHaveBeenCalledWith(saleId);
-    expect(receivableModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(receivableModel.anularSiSinAbonos).not.toHaveBeenCalled();
     expect(stock.reverseSale).not.toHaveBeenCalled();
     expect(ledgerPosting.reverseSale).not.toHaveBeenCalled();
   });
@@ -403,11 +390,9 @@ describe('SalesService.void (anulación atómica)', () => {
         { method: 'credit', amount: 39_000 },
         { method: 'card', amount: 20_000 },
       ]);
-      receivableModel.findOneAndUpdate.mockReturnValue({
-        exec: () => Promise.resolve({ _id: new Types.ObjectId(), status: 'void' }),
-      });
+      receivableModel.anularSiSinAbonos.mockResolvedValue(true);
       await service.void(saleId, user);
-      expect(receivableModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(receivableModel.anularSiSinAbonos).toHaveBeenCalledTimes(1);
       expect(stock.reverseSale).toHaveBeenCalledTimes(1);
     });
   });

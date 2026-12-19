@@ -11,12 +11,24 @@ import type {
   PorCobrarDePlataforma,
   VentaRepository,
   VentasDePlataforma,
+  VistaVentasDelRango,
 } from '../../domain/repositories/venta.repository';
 import type { VentaData } from '../../domain/venta';
 import { Sale, SaleDocument } from '../schemas/sale.schema';
 import { aPlano, conObjectIds, esClaveDuplicada, idValido, oid } from './plano';
 
 const plano = (doc: SaleDocument): VentaData => aPlano<VentaData>(doc);
+
+/** Campos que baja cada vista de `listarCompletadasDelRango`. */
+const CAMPOS_DE_VISTA: Record<VistaVentasDelRango, string> = {
+  ingresos: 'taxableBase deliveryFee deliveryTax',
+  costos: 'components.cost',
+  costosYTotal: 'total components.productId components.qty components.cost',
+  impuestos:
+    'taxTotal lines.taxKind lines.taxAmount lines.taxBase deliveryTaxKind deliveryTaxBase deliveryTax bagTaxTotal',
+  total: 'total',
+  cobros: 'total tip deliveryFee payment payments createdAt',
+};
 
 /** Qué restricción única chocó, según el índice que reporta Mongo. */
 function restriccionDe(err: { keyPattern?: Record<string, unknown>; message?: string }): RestriccionUnica {
@@ -77,6 +89,20 @@ export class VentaMongoRepository implements VentaRepository {
   async buscarPorLlave(llave: string): Promise<VentaData | null> {
     const doc = await this.ventas.findOne({ offlineId: llave }).exec();
     return doc ? plano(doc) : null;
+  }
+
+  async listarCompletadasDelRango(
+    filtro: { desde: Date; hasta: Date; sedeIds: readonly string[] | null },
+    vista: VistaVentasDelRango,
+  ): Promise<Partial<VentaData>[]> {
+    const query: Record<string, unknown> = {
+      status: 'completed',
+      createdAt: { $gte: filtro.desde, $lt: filtro.hasta },
+    };
+    // Una lista vacía no ve nada (no es «sin restricción»: eso es `null`).
+    if (filtro.sedeIds) query.sedeId = { $in: filtro.sedeIds.map(oid) };
+    const docs = await this.ventas.find(query).select(CAMPOS_DE_VISTA[vista]).exec();
+    return docs.map((d) => aPlano<Partial<VentaData>>(d));
   }
 
   async listarQueConsumieronLote(

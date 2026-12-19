@@ -32,6 +32,18 @@ export type FaltanteOfflineEstado = NonNullable<
 >;
 
 /**
+ * Qué campos trae `listarCompletadasDelRango` (cada vista es lo que necesita un
+ * cálculo de finanzas; no se baja la venta entera).
+ * - ingresos: taxableBase, deliveryFee, deliveryTax
+ * - costos: components.cost
+ * - costosYTotal: total y components.productId/qty/cost
+ * - impuestos: taxTotal, lines.taxKind/taxAmount/taxBase y los del domicilio y las bolsas
+ * - total: total
+ * - cobros: total, tip, deliveryFee, payment, payments, createdAt
+ */
+export type VistaVentasDelRango = 'ingresos' | 'costos' | 'costosYTotal' | 'impuestos' | 'total' | 'cobros';
+
+/**
  * Ventas de la empresa activa. Los candados y los cambios de estado son
  * condiciones DENTRO de la misma escritura (anular, liquidar, regularizar): no
  * se lee, se decide y se escribe. Los índices únicos (consecutivo por sede,
@@ -57,6 +69,15 @@ export interface VentaRepository {
    * recientes primero, hasta `limite`. `sedeIds` `null` = sin restricción de sede.
    */
   listarQueConsumieronLote(loteId: string, sedeIds: readonly string[] | null, limite: number): Promise<VentaData[]>;
+
+  /**
+   * Ventas COMPLETADAS creadas en [desde, hasta) (de esas sedes, o de todas con
+   * `null`; una lista vacía no ve nada), solo con los campos de la vista pedida.
+   */
+  listarCompletadasDelRango(
+    filtro: { desde: Date; hasta: Date; sedeIds: readonly string[] | null },
+    vista: VistaVentasDelRango,
+  ): Promise<Partial<VentaData>[]>;
 
   /** Ventas de la sede, las más recientes primero, y cuántas hay en total. */
   listarDeSede(sedeId: string, pagina: number, limite: number): Promise<{ total: number; rows: VentaData[] }>;

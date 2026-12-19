@@ -750,6 +750,18 @@ export function ventasEnMemoria(inicial: VentaData[] = []) {
       const f = filas.find((x) => x.id === id);
       if (f?.offlineOverride) delete f.offlineOverride.regularizandoAt;
     }),
+    listarCompletadasDelRango: vi.fn(
+      async (filtro: { desde: Date; hasta: Date; sedeIds: readonly string[] | null }) =>
+        filas
+          .filter(
+            (v) =>
+              v.status === 'completed' &&
+              (!filtro.sedeIds || filtro.sedeIds.includes(v.sedeId)) &&
+              (v.createdAt ?? new Date(0)) >= filtro.desde &&
+              (v.createdAt ?? new Date(0)) < filtro.hasta,
+          )
+          .map(copia),
+    ),
     listarQueConsumieronLote: vi.fn(async (loteId: string, sedeIds: readonly string[] | null) =>
       filas
         .filter(

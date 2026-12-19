@@ -177,6 +177,9 @@ export interface CuentaCobrarData extends Registro {
   note?: string;
   createdByEmail: string;
 }
+/** Un descuento a la cartera (devolución, rebaja o descuento sin referencia). */
+export type AjusteCartera = CuentaCobrarData['ajustes'][number];
+
 export type NuevaCuentaCobrar = Omit<Nuevo<CuentaCobrarData>, 'ajustes'> & {
   ajustes?: CuentaCobrarData['ajustes'];
 };

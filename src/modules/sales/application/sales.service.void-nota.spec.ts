@@ -67,8 +67,9 @@ describe('SalesService.void · nota de anulación (Fase 6B)', () => {
     };
     const sesionesCaja = { buscarAbierta: vi.fn().mockResolvedValue(null) };
     const receivableModel = {
-      findOneAndUpdate: vi.fn().mockReturnValue({ exec: () => Promise.resolve(null) }),
-      findOne: vi.fn().mockReturnValue({ exec: () => Promise.resolve(null) }),
+      anularSiSinAbonos: vi.fn().mockResolvedValue(false),
+      buscarDeVenta: vi.fn().mockResolvedValue(null),
+      reabrirAnulada: vi.fn().mockResolvedValue(undefined),
     };
     const devoluciones = { contarDeVenta: vi.fn().mockResolvedValue(0) };
     service = new SalesService(

@@ -533,3 +533,37 @@ describe('VentaMongoRepository · ventas de un lote', () => {
     expect(limit).toHaveBeenCalledWith(500);
   });
 });
+
+describe('VentaMongoRepository · completadas del rango (finanzas)', () => {
+  const consulta = () => {
+    const select = vi.fn(() => ({ exec: () => Promise.resolve([]) }));
+    const find = vi.fn(() => ({ select }));
+    return { find, select };
+  };
+
+  it('filtra por completadas, rango [desde, hasta) y sedes como ObjectId, con los campos de la vista', async () => {
+    const sede = new Types.ObjectId();
+    const m = consulta();
+    const desde = new Date('2026-10-01');
+    const hasta = new Date('2026-11-01');
+    await new VentaMongoRepository(m as any).listarCompletadasDelRango(
+      { desde, hasta, sedeIds: [String(sede)] },
+      'costos',
+    );
+    const filtro = (m.find.mock.calls[0] as any)[0];
+    expect(filtro.status).toBe('completed');
+    expect(filtro.createdAt).toEqual({ $gte: desde, $lt: hasta });
+    expect(filtro.sedeId.$in[0]).toBeInstanceOf(Types.ObjectId);
+    expect(m.select).toHaveBeenCalledWith('components.cost');
+  });
+
+  it('sin sedes (null) no filtra por sede; una lista vacía no ve nada', async () => {
+    const m = consulta();
+    const repo = new VentaMongoRepository(m as any);
+    const rango = { desde: new Date(), hasta: new Date() };
+    await repo.listarCompletadasDelRango({ ...rango, sedeIds: null }, 'total');
+    await repo.listarCompletadasDelRango({ ...rango, sedeIds: [] }, 'total');
+    expect((m.find.mock.calls[0] as any)[0].sedeId).toBeUndefined();
+    expect((m.find.mock.calls[1] as any)[0].sedeId).toEqual({ $in: [] });
+  });
+});

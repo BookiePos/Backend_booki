@@ -75,7 +75,7 @@ describe('SalesService.create · pagos mixtos', () => {
     creada = undefined;
     ledger = { postSale: vi.fn().mockResolvedValue(undefined) };
     treasury = { post: vi.fn().mockResolvedValue(undefined) };
-    receivableModel = { create: vi.fn().mockResolvedValue({}) };
+    receivableModel = { crear: vi.fn().mockResolvedValue({}) };
     payroll = {
       createDeduction: vi.fn().mockResolvedValue({}),
       assertEmpleadoParaConsumo: vi.fn().mockResolvedValue(undefined),
@@ -324,7 +324,7 @@ describe('SalesService.create · pagos mixtos', () => {
       }),
       user,
     );
-    expect(receivableModel.create).toHaveBeenCalledWith(
+    expect(receivableModel.crear).toHaveBeenCalledWith(
       expect.objectContaining({ amount: 7_900 }),
     );
     expect(payroll.createDeduction).not.toHaveBeenCalled();
@@ -356,7 +356,7 @@ describe('SalesService.create · pagos mixtos', () => {
       user,
       { sinAlcanceDeSede: true },
     );
-    expect(receivableModel.create).not.toHaveBeenCalled();
+    expect(receivableModel.crear).not.toHaveBeenCalled();
   });
 
   it('parte fiada sin deudor: 400 antes de tocar el inventario', async () => {

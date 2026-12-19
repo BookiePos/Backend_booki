@@ -388,3 +388,89 @@ describe('PresupuestoMongoRepository', () => {
     expect(sort).toHaveBeenCalledWith({ fiscalYear: -1, name: 1 });
   });
 });
+
+const esOid = (v: unknown, esperado: Types.ObjectId) => v instanceof Types.ObjectId && v.equals(esperado);
+
+describe('CuentaCobrarMongoRepository · fiado de la venta y descuentos a la cartera', () => {
+  const crea = (model: any) => new CuentaCobrarMongoRepository(model);
+
+  it('las búsquedas por venta y por cliente filtran con ObjectId (el esquema deja Mixed saleId y customerId)', async () => {
+    const venta = id();
+    const cliente = id();
+    const findOne = vi.fn(() => exec(null));
+    const chain = { sort: vi.fn(() => ({ exec: () => Promise.resolve([]) })), exec: () => Promise.resolve([]) };
+    const find = vi.fn(() => chain);
+    const repo = crea({ findOne, find });
+    await repo.buscarDeVenta(String(venta));
+    await repo.buscarNoAnuladaDeVenta(String(venta));
+    await repo.listarAbiertasDeCliente(String(cliente));
+    await repo.listarConAjuste('sin_referencia:x', String(cliente));
+
+    expect(esOid((findOne.mock.calls[0] as any)[0].saleId, venta)).toBe(true);
+    const noAnulada = (findOne.mock.calls[1] as any)[0];
+    expect(esOid(noAnulada.saleId, venta)).toBe(true);
+    expect(noAnulada.status).toEqual({ $ne: 'void' });
+    const abiertas = (find.mock.calls[0] as any)[0];
+    expect(esOid(abiertas.customerId, cliente)).toBe(true);
+    expect(abiertas.status).toEqual({ $in: ['open', 'partial'] });
+    expect(chain.sort).toHaveBeenCalledWith({ dueDate: 1, issueDate: 1 });
+    const conAjuste = (find.mock.calls[1] as any)[0];
+    expect(esOid(conAjuste.customerId, cliente)).toBe(true);
+    expect(conAjuste['ajustes.returnId']).toBe('sin_referencia:x');
+  });
+
+  it('anularSiSinAbonos es una sola operación condicionada a abierta y sin abonos', async () => {
+    const venta = id();
+    const findOneAndUpdate = vi.fn(() => exec(doc({ _id: id() })));
+    expect(await crea({ findOneAndUpdate }).anularSiSinAbonos(String(venta))).toBe(true);
+    const [filtro, cambio] = findOneAndUpdate.mock.calls[0] as any[];
+    expect(esOid(filtro.saleId, venta)).toBe(true);
+    expect(filtro).toMatchObject({ status: 'open', paidAmount: 0 });
+    expect(cambio).toEqual({ $set: { status: 'void' } });
+
+    const sinCaso = vi.fn(() => exec(null));
+    expect(await crea({ findOneAndUpdate: sinCaso }).anularSiSinAbonos(String(venta))).toBe(false);
+  });
+
+  it('reabrirAnulada solo reabre la anulada sin abonos', async () => {
+    const venta = id();
+    const updateOne = vi.fn(() => exec({}));
+    await crea({ updateOne }).reabrirAnulada(String(venta));
+    const [filtro, cambio] = updateOne.mock.calls[0] as any[];
+    expect(esOid(filtro.saleId, venta)).toBe(true);
+    expect(filtro).toMatchObject({ status: 'void', paidAmount: 0 });
+    expect(cambio).toEqual({ $set: { status: 'open' } });
+  });
+
+  it('descontar baja el monto y deja constancia, condicionado a lo leído y a no estar anulada', async () => {
+    const cuenta = id();
+    const findOneAndUpdate = vi.fn(() => exec(doc({ _id: cuenta, amount: 7_000 })));
+    const ajuste = { date: '2026-11-30', amount: 3_000, returnId: 'r1', motivo: 'm', userEmail: 'a@b.c' };
+    const r = await crea({ findOneAndUpdate }).descontar(
+      { id: String(cuenta), amount: 10_000, paidAmount: 7_000 },
+      ajuste,
+      'paid',
+    );
+    const [filtro, cambio, opts] = findOneAndUpdate.mock.calls[0] as any[];
+    expect(esOid(filtro._id, cuenta)).toBe(true);
+    expect(filtro).toMatchObject({ amount: 10_000, paidAmount: 7_000, status: { $ne: 'void' } });
+    expect(cambio).toEqual({ $inc: { amount: -3_000 }, $push: { ajustes: ajuste }, $set: { status: 'paid' } });
+    expect(opts).toEqual({ new: true });
+    expect(r?.id).toBe(String(cuenta));
+  });
+
+  it('revertirAjuste devuelve el abono y quita la constancia, por cuenta o por venta', async () => {
+    const cuenta = id();
+    const venta = id();
+    const findOneAndUpdate = vi.fn(() => exec(doc({ _id: cuenta })));
+    const repo = crea({ findOneAndUpdate });
+    await repo.revertirAjuste({ cuentaId: String(cuenta) }, 'r1', 3_000);
+    await repo.revertirAjuste({ ventaId: String(venta) }, 'r1', 3_000);
+    const [f1, c1] = findOneAndUpdate.mock.calls[0] as any[];
+    expect(esOid(f1._id, cuenta)).toBe(true);
+    expect(f1['ajustes.returnId']).toBe('r1');
+    expect(c1).toEqual({ $inc: { amount: 3_000 }, $pull: { ajustes: { returnId: 'r1' } } });
+    const [f2] = findOneAndUpdate.mock.calls[1] as any[];
+    expect(esOid(f2.saleId, venta)).toBe(true);
+  });
+});

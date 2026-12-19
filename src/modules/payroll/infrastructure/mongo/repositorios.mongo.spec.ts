@@ -506,3 +506,26 @@ describe('ParametrosNominaMongoRepository', () => {
     expect(await repo.actualizar('no-es-id', { smmlv: 3 })).toBeNull();
   });
 });
+
+describe('CorridaNominaMongoRepository · lectura para finanzas', () => {
+  it('ultimaDeAlcance con sedes: las de esas sedes (ObjectId) y las consolidadas, la más reciente', async () => {
+    const sede = new Types.ObjectId();
+    const exec = () => Promise.resolve(null);
+    const sort = vi.fn(() => ({ exec }));
+    const select = vi.fn(() => ({ sort }));
+    const findOne = vi.fn(() => ({ select }));
+    await new CorridaNominaMongoRepository({ findOne } as any).ultimaDeAlcance([String(sede)]);
+    const filtro = (findOne.mock.calls[0] as any)[0];
+    expect(filtro.$or[0].coverage).toBe('sede');
+    expect(filtro.$or[0].sedeId.$in[0]).toBeInstanceOf(Types.ObjectId);
+    expect(filtro.$or[1]).toEqual({ coverage: 'all' });
+    expect(sort).toHaveBeenCalledWith({ period: -1, createdAt: -1 });
+    expect(select).toHaveBeenCalledWith('-slips');
+  });
+
+  it('ultimaDeAlcance sin restricción no filtra', async () => {
+    const findOne = vi.fn(() => ({ select: () => ({ sort: () => ({ exec: () => Promise.resolve(null) }) }) }));
+    expect(await new CorridaNominaMongoRepository({ findOne } as any).ultimaDeAlcance(null)).toBeNull();
+    expect((findOne.mock.calls[0] as any)[0]).toEqual({});
+  });
+});

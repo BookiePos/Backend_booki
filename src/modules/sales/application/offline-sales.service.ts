@@ -8,7 +8,6 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
-import { Model, Types } from 'mongoose';
 import { DocumentoFiscalVentaService } from './documento-fiscal-venta.service';
 import type { VentaData } from '../domain/venta';
 import type { ReservaOfflineData } from '../domain/offline-registros';
@@ -26,11 +25,6 @@ import {
   SESION_CAJA_REPOSITORY,
   type SesionCajaRepository,
 } from '../../caja/domain/repositories/sesion-caja.repository';
-import { InjectModel } from '@nestjs/mongoose';
-import {
-  CajaSession,
-  CajaSessionDocument,
-} from '../../caja/infrastructure/schemas/caja-session.schema';
 import { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { assertSedeAccess } from '../../core-auth/domain/sede-access';
 import { PERMISSIONS } from '../../core-auth/domain/permissions';
@@ -112,13 +106,6 @@ export class OfflineSalesService {
     private readonly reclamos: ReclamoOfflineRepository,
     @Inject(VENTA_REPOSITORY)
     private readonly ventas: VentaRepository,
-    /**
-     * Turno de caja por id (abierto o cerrado) y su constancia offline: el
-     * repositorio de caja aún no las expone, así que se lee el modelo de caja
-     * solo para esos dos casos. Pendiente de moverse a `SesionCajaRepository`.
-     */
-    @InjectModel(CajaSession.name)
-    private readonly cajaSessionModel: Model<CajaSessionDocument>,
     private readonly sales: SalesService,
     @Inject(CONFLICTO_OFFLINE_REPOSITORY)
     private readonly conflictos: ConflictoOfflineRepository,
@@ -491,9 +478,7 @@ export class OfflineSalesService {
     // pide desde la bandeja (el efectivo está en el cajón actual).
     let cajaSessionId = reserva.cajaSessionId;
     let turnoOrigenId: string | undefined;
-    const turnoReserva = await this.cajaSessionModel
-      .findOne({ _id: reserva.cajaSessionId })
-      .exec();
+    const turnoReserva = await this.sesionesCaja.buscarPorId(reserva.cajaSessionId);
     if (
       turnoReserva?.openedAt &&
       !soldAtEnTurno(
@@ -573,18 +558,12 @@ export class OfflineSalesService {
       // cerró (su arqueo pudo dar sobrante) y la venta entra a este. Solo se
       // deja constancia en el turno: no se inventan asientos ni movimientos;
       // el traslado entre arqueos lo concilia quien cierra.
-      await this.cajaSessionModel
-        .updateOne(
-          { _id: new Types.ObjectId(cajaSessionId) },
-          {
-            $push: {
-              offlineNotes:
-                `${formatOfflineNumber(n)} se cobró sin conexión en el turno ${turnoOrigenId}, ` +
-                `ya cerrado: su efectivo (${dto.expectedGrandTotal} COP) pudo quedar contado en ese arqueo.`,
-            },
-          },
+      await this.sesionesCaja
+        .agregarNotaOffline(
+          cajaSessionId,
+          `${formatOfflineNumber(n)} se cobró sin conexión en el turno ${turnoOrigenId}, ` +
+            `ya cerrado: su efectivo (${dto.expectedGrandTotal} COP) pudo quedar contado en ese arqueo.`,
         )
-        .exec()
         .catch((e: Error) =>
           this.logger.warn(`No se pudo anotar el turno de ${dto.offlineId}: ${e.message}`),
         );

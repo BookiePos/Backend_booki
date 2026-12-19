@@ -37,7 +37,7 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
     permissions: [],
   } as unknown as JwtUser;
 
-  function q(docs: unknown[]) {
+  function q_sin_uso(docs: unknown[]) {
     return {
       select: () => ({ exec: () => Promise.resolve(docs) }),
       exec: () => Promise.resolve(docs),
@@ -59,14 +59,14 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
     taxTotal: number,
   ) {
     const sales = {
-      find: vi.fn(() =>
-        q([{ taxableBase: 10_000, taxTotal, lines: lineas, components: [] }]),
-      ),
+      listarCompletadasDelRango: vi.fn(async () => [
+        { taxableBase: 10_000, taxTotal, lines: lineas, components: [] },
+      ]),
     };
     const service = armarFinanceService({
       expenses: gastosDeOctubre(),
       sales,
-      runs: { find: vi.fn(() => q([])) },
+      runs: { listarParaResultados: vi.fn(async () => []), ultimaDeAlcance: vi.fn(async () => null) },
       sedes: sedesParaFinanzas(sedes as never),
       ledger: sinCompras,
     });
@@ -112,24 +112,22 @@ describe('FinanceService.profitAndLoss · INC aparte del IVA', () => {
 
   it('ivaPorPagar solo con IVA; el INC va en incGenerado/incPorPagar', async () => {
     const sales = {
-      find: vi.fn(() =>
-        q([
-          {
-            taxableBase: 27_778,
-            taxTotal: 2_222,
-            lines: [{ taxKind: 'inc', taxAmount: 2_222 }],
-            components: [],
-          },
-          {
-            taxableBase: 10_000,
-            taxTotal: 1_900,
-            lines: [{ taxKind: 'iva', taxAmount: 1_900 }],
-            components: [],
-          },
-        ]),
-      ),
+      listarCompletadasDelRango: vi.fn(async () => [
+        {
+          taxableBase: 27_778,
+          taxTotal: 2_222,
+          lines: [{ taxKind: 'inc', taxAmount: 2_222 }],
+          components: [],
+        },
+        {
+          taxableBase: 10_000,
+          taxTotal: 1_900,
+          lines: [{ taxKind: 'iva', taxAmount: 1_900 }],
+          components: [],
+        },
+      ]),
     };
-    const runs = { find: vi.fn(() => q([])) };
+    const runs = { listarParaResultados: vi.fn(async () => []), ultimaDeAlcance: vi.fn(async () => null) };
 
     const service = armarFinanceService({
       expenses: gastosDeOctubre(),

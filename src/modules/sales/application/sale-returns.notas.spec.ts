@@ -91,17 +91,23 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
     ledger = { postSaleReturn: vi.fn(async () => void orden.push('libro')) };
     cxc = null;
     receivables = {
-      findOne: vi.fn(() => ({ exec: async () => cxc })),
-      findOneAndUpdate: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          if (!cxc) return null;
-          if (f.amount !== undefined && (f.amount !== cxc.amount || f.paidAmount !== cxc.paidAmount)) return null;
-          cxc = { ...cxc, amount: cxc.amount + upd.$inc.amount, status: upd.$set?.status ?? cxc.status };
-          orden.push('cartera');
-          return cxc;
-        },
-      })),
-      updateOne: vi.fn(() => ({ exec: async () => ({}) })),
+      buscarNoAnuladaDeVenta: vi.fn(async () => cxc),
+      // Baja condicionada a lo leído, como la operación atómica de Mongo.
+      descontar: vi.fn(async (cuenta: any, ajuste: any, estado: string) => {
+        if (!cxc) return null;
+        if (cuenta.amount !== cxc.amount || cuenta.paidAmount !== cxc.paidAmount) return null;
+        cxc = { ...cxc, amount: cxc.amount - ajuste.amount, status: estado, ajustes: [...(cxc.ajustes ?? []), ajuste] };
+        orden.push('cartera');
+        return cxc;
+      }),
+      revertirAjuste: vi.fn(async (_donde: unknown, _returnId: string, abono: number) => {
+        if (!cxc) return null;
+        cxc = { ...cxc, amount: cxc.amount + abono };
+        return cxc;
+      }),
+      fijarEstado: vi.fn(async (_id: string, estado: string) => {
+        if (cxc) cxc = { ...cxc, status: estado };
+      }),
     };
     puerto = {
       emitirNota: vi.fn(async (s: any) => {
@@ -173,7 +179,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('el fiado entero no registró propina: no devuelve propina', async () => {
       build(venta({ tip: 4_000, payment: { method: 'credit' } }));
-      cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 0, status: 'open' };
+      cxc = { id: String(new Types.ObjectId()), amount: 40_000, paidAmount: 0, status: 'open' };
       const r: any = await service.create(saleId, devolucion(), user);
       expect(r.tipRefund).toBe(0);
       expect(ledger.postSaleReturn.mock.calls[0][0].tip).toBe(0);
@@ -353,7 +359,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       build(venta({ payment: { method: 'credit' } }));
       const returnId = nuevoId();
       cxc = {
-        _id: new Types.ObjectId(),
+        id: String(new Types.ObjectId()),
         amount: 25_000,
         paidAmount: 0,
         status: 'open',
@@ -384,7 +390,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
       };
       registros.push(r);
       await service.create(saleId, conLlave('k-f'), user);
-      expect(receivables.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(receivables.descontar).not.toHaveBeenCalled();
       expect(cxc.amount).toBe(25_000);
       expect(r.abonoCartera).toBe(15_000);
       expect(caja.movement).not.toHaveBeenCalled();
@@ -637,12 +643,12 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('baja la cartera en vez de sacar plata: sin salida de caja y el asiento contra la 1305', async () => {
       build(fiada());
-      cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 0, status: 'open' };
+      cxc = { id: String(new Types.ObjectId()), amount: 40_000, paidAmount: 0, status: 'open' };
       const r: any = await service.create(saleId, devolucion(), user);
       expect(cxc.amount).toBe(25_000);
       expect(cxc.status).toBe('open');
-      const upd = receivables.findOneAndUpdate.mock.calls[0][1];
-      expect(upd.$push.ajustes).toMatchObject({ amount: 15_000, returnId: String(r._id) });
+      const ajuste = receivables.descontar.mock.calls[0][1];
+      expect(ajuste).toMatchObject({ amount: 15_000, returnId: String(r._id) });
       expect(caja.movement).not.toHaveBeenCalled();
       expect(ledger.postSaleReturn.mock.calls[0][0].toReceivable).toBe(15_000);
       expect(r.abonoCartera).toBe(15_000);
@@ -650,7 +656,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('con abonos: baja hasta el saldo y solo el resto sale en efectivo', async () => {
       build(fiada());
-      cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 30_000, status: 'partial' };
+      cxc = { id: String(new Types.ObjectId()), amount: 40_000, paidAmount: 30_000, status: 'partial' };
       await service.create(saleId, devolucion(), user);
       expect(cxc.amount).toBe(30_000);
       expect(cxc.status).toBe('paid');
@@ -660,13 +666,7 @@ describe('SaleReturnsService · nota fiscal y fiado (Fase 6B)', () => {
 
     it('si la nota falla, la cartera vuelve a su valor y la devolución se retira', async () => {
       build(fiada());
-      cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 0, status: 'open' };
-      receivables.findOneAndUpdate.mockImplementation((f: any, upd: any) => ({
-        exec: async () => {
-          cxc = { ...cxc, amount: cxc.amount + upd.$inc.amount };
-          return cxc;
-        },
-      }));
+      cxc = { id: String(new Types.ObjectId()), amount: 40_000, paidAmount: 0, status: 'open' };
       puerto.emitirNota.mockRejectedValue(new ConflictException('sin PIN'));
       await expect(service.create(saleId, devolucion(), user)).rejects.toBeInstanceOf(ConflictException);
       expect(cxc.amount).toBe(40_000);

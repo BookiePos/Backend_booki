@@ -13,8 +13,7 @@ import { MENSAJE_SALDO_INSUFICIENTE, SaldoFavorService } from './saldo-favor.ser
 import type { NotaFiscalOperacion } from './emision-documento-fiscal.puerto';
 import { origenNotaAnulacion } from '../domain/documento-fiscal';
 import { MENSAJE_FUERA_DE_SEMANA_POS, puedeAnularPos } from '../domain/ventana-anulacion';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { esIdValido } from '../domain/id-valido';
 import type { SedeRefData } from '../domain/venta';
 import type { VentaConSede, VentaData, VentaLeida } from '../domain/venta';
@@ -41,9 +40,9 @@ import {
   type DescuentoRepository,
 } from '../../discounts/domain/repositories/descuento.repository';
 import {
-  FinanceReceivable,
-  FinanceReceivableDocument,
-} from '../../finance/infrastructure/schemas/finance-receivable.schema';
+  CUENTA_COBRAR_REPOSITORY,
+  type CuentaCobrarRepository,
+} from '../../finance/domain/repositories/cuenta-cobrar.repository';
 import { StockService } from '../../inventory/application/stock.service';
 import { ProductsService } from '../../inventory/application/products.service';
 import { SedesService } from '../../sedes/application/sedes.service';
@@ -225,8 +224,8 @@ export class SalesService {
     private readonly sesionesCaja: SesionCajaRepository,
     @Inject(DESCUENTO_REPOSITORY)
     private readonly descuentos: DescuentoRepository,
-    @InjectModel(FinanceReceivable.name)
-    private readonly receivableModel: Model<FinanceReceivableDocument>,
+    @Inject(CUENTA_COBRAR_REPOSITORY)
+    private readonly cuentasPorCobrar: CuentaCobrarRepository,
     private readonly stock: StockService,
     private readonly products: ProductsService,
     private readonly sedes: SedesService,
@@ -1374,13 +1373,13 @@ export class SalesService {
           30,
           { sedeId: dto.sedeId },
         );
-        await this.receivableModel.create({
-          sedeId: new Types.ObjectId(dto.sedeId),
-          customerId: customer._id,
+        await this.cuentasPorCobrar.crear({
+          sedeId: dto.sedeId,
+          customerId: String(customer._id),
           customerName: customer.name,
           customerDoc: `${customer.docType} ${customer.docNumber}`,
           customerPhone: customer.phone,
-          saleId: new Types.ObjectId(sale.id),
+          saleId: sale.id,
           docNumber: saleNumber,
           issueDate: today,
           dueDate: credito.dueDate || this.addDays(today, diasGracia),
@@ -1836,16 +1835,10 @@ export class SalesService {
     // La venta no guarda el tipo de deudor: el fiado a cliente deja una CxC
     // enlazada a la venta y el de empleado no. Por eso se mira la CxC primero
     // y la nómina solo se toca cuando no hay CxC.
-    const anulada = await this.receivableModel
-      .findOneAndUpdate(
-        { saleId: new Types.ObjectId(sale.id), status: 'open', paidAmount: 0 },
-        { $set: { status: 'void' } },
-        { new: true },
-      )
-      .exec();
+    const anulada = await this.cuentasPorCobrar.anularSiSinAbonos(sale.id);
     if (anulada) return 'receivable';
 
-    const cxc = await this.receivableModel.findOne({ saleId: new Types.ObjectId(sale.id) }).exec();
+    const cxc = await this.cuentasPorCobrar.buscarDeVenta(sale.id);
     if (cxc) {
       if (cxc.status !== 'void') {
         throw new BadRequestException(
@@ -1870,12 +1863,7 @@ export class SalesService {
     fiado: FiadoCancelado,
   ): Promise<void> {
     if (fiado === 'receivable') {
-      await this.receivableModel
-        .updateOne(
-          { saleId: new Types.ObjectId(sale.id), status: 'void', paidAmount: 0 },
-          { $set: { status: 'open' } },
-        )
-        .exec();
+      await this.cuentasPorCobrar.reabrirAnulada(sale.id);
     } else if (fiado === 'deduction') {
       await this.payroll.restoreSaleDeduction(sale._id.toString());
     }

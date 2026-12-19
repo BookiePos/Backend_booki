@@ -68,9 +68,7 @@ describe('PaymentReconciliationService', () => {
       reverse: vi.fn().mockResolvedValue(undefined),
     };
     const salesModel = {
-      find: vi.fn(() => ({
-        select: () => ({ lean: () => ({ exec: () => Promise.resolve(ventas) }) }),
-      })),
+      listarCompletadasDelRango: vi.fn(async () => ventas),
     };
     // Conciliaciones con el índice único (sede, día, canal) del repositorio de Mongo.
     const settlements = {

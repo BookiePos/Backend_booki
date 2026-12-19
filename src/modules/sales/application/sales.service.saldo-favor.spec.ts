@@ -85,7 +85,7 @@ describe('SalesService.create · pagos mixtos', () => {
     };
     ledger = { postSale: vi.fn().mockResolvedValue(undefined) };
     treasury = { post: vi.fn().mockResolvedValue(undefined) };
-    receivableModel = { create: vi.fn().mockResolvedValue({}) };
+    receivableModel = { crear: vi.fn().mockResolvedValue({}) };
     payroll = {
       createDeduction: vi.fn().mockResolvedValue({}),
       assertEmpleadoParaConsumo: vi.fn().mockResolvedValue(undefined),

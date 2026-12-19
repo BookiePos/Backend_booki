@@ -41,13 +41,9 @@ describe('actuals · IVA e INC de las ventas por separado', () => {
     admiteIvaDescontable: (sedeId?: string) => boolean = () => true,
     ivaCompras = 0,
   ) {
-    const q = (docs: unknown[]) => ({
-      select: () => ({ exec: () => Promise.resolve(docs) }),
-      exec: () => Promise.resolve(docs),
-    });
     return {
-      sales: { find: vi.fn(() => q(sales)) },
-      runs: { find: vi.fn(() => q([])) },
+      sales: { listarCompletadasDelRango: vi.fn(async () => sales) },
+      runs: { listarParaResultados: vi.fn(async () => []), ultimaDeAlcance: vi.fn(async () => null) },
       gastos: { listarParaResultados: vi.fn(async () => expenses) },
       admiteIvaDescontable,
       ivaDescontableDeCompras: vi.fn(() => Promise.resolve(ivaCompras)),

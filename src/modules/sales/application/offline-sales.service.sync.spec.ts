@@ -55,7 +55,6 @@ describe('OfflineSalesService.sync', () => {
   let reclamos: ReturnType<typeof reclamosEnMemoria>;
   let ventas: ReturnType<typeof ventasEnMemoria>;
   let sales: any;
-  let cajas: any;
   let sesionesCaja: any;
   let conflictos: ReturnType<typeof conflictosEnMemoria>;
   let reservas: any;
@@ -80,7 +79,6 @@ describe('OfflineSalesService.sync', () => {
       reservas(creadaHace) as never,
       reclamos,
       ventas,
-      cajas as never,
       sales as never,
       conflictos,
       {} as never, // stock: solo lo usa la regularización de faltantes
@@ -110,14 +108,17 @@ describe('OfflineSalesService.sync', () => {
     sales = {
       create: vi.fn().mockResolvedValue({ id: idVenta, _id: idVenta, saleNumber: 'FVC-000003' }),
     };
-    // El turno por id (abierto o cerrado) y la constancia offline siguen en el modelo de caja.
-    cajas = {
-      findOne: vi.fn(() =>
-        exec({ _id: turno, status: 'open', openedAt: new Date(Date.now() - 7_200_000) }),
-      ),
-      updateOne: vi.fn(() => exec({})),
+    // El turno por id (abierto o cerrado) y la constancia offline salen del repositorio de caja.
+    sesionesCaja = {
+      buscarAbierta: vi.fn(async () => null),
+      buscarPorId: vi.fn(async () => ({
+        id: turno,
+        _id: turno,
+        status: 'open',
+        openedAt: new Date(Date.now() - 7_200_000),
+      })),
+      agregarNotaOffline: vi.fn(async () => undefined),
     };
-    sesionesCaja = { buscarAbierta: vi.fn(async () => null) };
     reservas = (creadaHace?: number) => ({ buscar: vi.fn(async () => reserva(creadaHace)) });
     service = construir();
   });
@@ -232,14 +233,13 @@ describe('OfflineSalesService.sync', () => {
   });
 
   it('cobro después del cierre del turno de la reserva: FECHA_INVALIDA', async () => {
-    cajas.findOne = vi.fn(() =>
-      exec({
-        _id: turno,
-        status: 'closed',
-        openedAt: new Date(Date.now() - 7_200_000),
-        closedAt: new Date(Date.now() - 1_800_000),
-      }),
-    );
+    sesionesCaja.buscarPorId = vi.fn(async () => ({
+      id: turno,
+      _id: turno,
+      status: 'closed',
+      openedAt: new Date(Date.now() - 7_200_000),
+      closedAt: new Date(Date.now() - 1_800_000),
+    }));
     const d = dto();
     d.useOpenShift = true;
     await expect(service.sync(d, user)).rejects.toMatchObject({
@@ -249,14 +249,13 @@ describe('OfflineSalesService.sync', () => {
 
   it('turno de la reserva cerrado + useOpenShift: entra al abierto y deja nota en ese turno', async () => {
     const abierto = nuevoIdDePrueba();
-    cajas.findOne = vi.fn(() =>
-      exec({
-        _id: turno,
-        status: 'closed',
-        openedAt: new Date(Date.now() - 7_200_000),
-        closedAt: new Date(Date.now() + 60_000),
-      }),
-    );
+    sesionesCaja.buscarPorId = vi.fn(async () => ({
+      id: turno,
+      _id: turno,
+      status: 'closed',
+      openedAt: new Date(Date.now() - 7_200_000),
+      closedAt: new Date(Date.now() + 60_000),
+    }));
     sesionesCaja.buscarAbierta.mockResolvedValue({ id: abierto, status: 'open' });
     const d = dto();
     d.useOpenShift = true;
@@ -264,9 +263,9 @@ describe('OfflineSalesService.sync', () => {
     const opts = sales.create.mock.calls[0][3].offline;
     expect(opts.cajaSessionId).toBe(abierto);
     expect(opts.turnoOrigenId).toBe(turno);
-    expect(cajas.updateOne).toHaveBeenCalledWith(
-      { _id: new Types.ObjectId(abierto) },
-      { $push: { offlineNotes: expect.stringContaining('FVC-000003') } },
+    expect(sesionesCaja.agregarNotaOffline).toHaveBeenCalledWith(
+      abierto,
+      expect.stringContaining('FVC-000003'),
     );
   });
 
@@ -405,7 +404,6 @@ describe('OfflineSalesService.sync', () => {
         {} as never,
         reclamos,
         ventas,
-        cajas as never,
         sales as never,
         conflictos,
         stock as never,

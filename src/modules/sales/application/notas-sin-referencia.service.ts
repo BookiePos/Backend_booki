@@ -6,8 +6,6 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import type { NotaSinReferenciaData } from '../domain/nota-sin-referencia';
 import { ClaveDuplicadaError } from '../domain/repositories/errores';
 import {
@@ -16,9 +14,9 @@ import {
   type NotaSinReferenciaRepository,
 } from '../domain/repositories/nota-sin-referencia.repository';
 import {
-  FinanceReceivable,
-  FinanceReceivableDocument,
-} from '../../finance/infrastructure/schemas/finance-receivable.schema';
+  CUENTA_COBRAR_REPOSITORY,
+  type CuentaCobrarRepository,
+} from '../../finance/domain/repositories/cuenta-cobrar.repository';
 import { CreateNotaSinReferenciaDto } from './dto/create-sale-rebate.dto';
 import { NotaFiscalVentaService } from './nota-fiscal-venta.service';
 import { SaldoFavorService } from './saldo-favor.service';
@@ -70,8 +68,8 @@ export class NotasSinReferenciaService {
     private readonly caja: CajaService,
     private readonly ledgerPosting: LedgerPostingService,
     @Optional()
-    @InjectModel(FinanceReceivable.name)
-    private readonly receivables?: Model<FinanceReceivableDocument>,
+    @Inject(CUENTA_COBRAR_REPOSITORY)
+    private readonly receivables?: CuentaCobrarRepository,
     /** Saldo a favor por cliente (Fase 6C). */
     @Optional()
     private readonly saldoFavor?: SaldoFavorService,
@@ -164,7 +162,7 @@ export class NotasSinReferenciaService {
   private async abonarCartera(registro: NotaSinReferenciaData, user: JwtUser): Promise<number> {
     if (!this.receivables) return 0;
     const llave = llaveCartera(registro.id);
-    const ya = await this.receivables.find({ customerId: registro.customerId, 'ajustes.returnId': llave } as never).exec();
+    const ya = await this.receivables.listarConAjuste(llave, registro.customerId);
     if (ya.length > 0) {
       return ya.reduce(
         (t, c) => t + (c.ajustes ?? []).filter((a) => a.returnId === llave).reduce((s, a) => s + a.amount, 0),
@@ -173,35 +171,24 @@ export class NotasSinReferenciaService {
     }
     let falta = registro.amount;
     let abonado = 0;
-    const abiertas = await this.receivables
-      .find({ customerId: registro.customerId, status: { $in: ['open', 'partial'] } } as never)
-      .sort({ dueDate: 1, issueDate: 1 })
-      .exec();
+    const abiertas = await this.receivables.listarAbiertasDeCliente(registro.customerId);
     for (const cxc of abiertas) {
       if (falta <= 0) break;
       const abono = Math.min(falta, clampNonNegative(cxc.amount - cxc.paidAmount));
       if (abono <= 0) continue;
       const nuevo = cxc.amount - abono;
       const status = cxc.paidAmount >= nuevo ? 'paid' : cxc.paidAmount > 0 ? 'partial' : 'open';
-      const hecho = await this.receivables
-        .findOneAndUpdate(
-          { _id: cxc._id, amount: cxc.amount, paidAmount: cxc.paidAmount, status: { $ne: 'void' } },
-          {
-            $inc: { amount: -abono },
-            $push: {
-              ajustes: {
-                date: fechaColombia(),
-                amount: abono,
-                returnId: llave,
-                motivo: `Descuento sin referencia (${registro.desde} a ${registro.hasta})`,
-                userEmail: user.email,
-              },
-            },
-            $set: { status },
-          },
-          { new: true },
-        )
-        .exec();
+      const hecho = await this.receivables.descontar(
+        cxc,
+        {
+          date: fechaColombia(),
+          amount: abono,
+          returnId: llave,
+          motivo: `Descuento sin referencia (${registro.desde} a ${registro.hasta})`,
+          userEmail: user.email,
+        },
+        status,
+      );
       if (!hecho) {
         // Un abono que entró a la vez: se deshace lo hecho y el cajero reintenta.
         if (abonado > 0) await this.revertirCartera(registro);
@@ -218,19 +205,13 @@ export class NotasSinReferenciaService {
     if (!this.receivables) return;
     const llave = llaveCartera(registro.id);
     try {
-      const cxcs = await this.receivables.find({ 'ajustes.returnId': llave }).exec();
+      const cxcs = await this.receivables.listarConAjuste(llave);
       for (const cxc of cxcs) {
         const abono = (cxc.ajustes ?? []).filter((a) => a.returnId === llave).reduce((s, a) => s + a.amount, 0);
-        const r = await this.receivables
-          .findOneAndUpdate(
-            { _id: cxc._id, 'ajustes.returnId': llave },
-            { $inc: { amount: abono }, $pull: { ajustes: { returnId: llave } } },
-            { new: true },
-          )
-          .exec();
+        const r = await this.receivables.revertirAjuste({ cuentaId: cxc.id }, llave, abono);
         if (r) {
           const status = r.paidAmount >= r.amount ? 'paid' : r.paidAmount > 0 ? 'partial' : 'open';
-          await this.receivables.updateOne({ _id: r._id }, { $set: { status } }).exec();
+          await this.receivables.fijarEstado(r.id, status);
         }
       }
     } catch (err) {

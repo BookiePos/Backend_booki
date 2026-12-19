@@ -5,13 +5,14 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { Sale, SaleDocument } from '../../sales/infrastructure/schemas/sale.schema';
 import {
-  PayrollRun,
-  PayrollRunDocument,
-} from '../../payroll/infrastructure/schemas/payroll-run.schema';
+  VENTA_REPOSITORY,
+  type VentaRepository,
+} from '../../sales/domain/repositories/venta.repository';
+import {
+  CORRIDA_NOMINA_REPOSITORY,
+  type CorridaNominaRepository,
+} from '../../payroll/domain/repositories/corrida-nomina.repository';
 import {
   PRODUCTO_REPOSITORY,
   type ProductoRepository,
@@ -317,13 +318,13 @@ export class FinanceService {
     private readonly movements: MovimientoTesoreriaRepository,
     @Inject(PRESUPUESTO_REPOSITORY)
     private readonly budgets: PresupuestoRepository,
-    @InjectModel(Sale.name)
-    private readonly sales: Model<SaleDocument>,
+    @Inject(VENTA_REPOSITORY)
+    private readonly sales: VentaRepository,
     /** Costo estándar de las fichas de inventario (para el COGS de los KPIs). */
     @Inject(PRODUCTO_REPOSITORY)
     private readonly products: ProductoRepository,
-    @InjectModel(PayrollRun.name)
-    private readonly runs: Model<PayrollRunDocument>,
+    @Inject(CORRIDA_NOMINA_REPOSITORY)
+    private readonly runs: CorridaNominaRepository,
     private readonly caja: CajaService,
     private readonly customers: CustomersService,
     private readonly ledgerPosting: LedgerPostingService,
@@ -1592,20 +1593,14 @@ export class FinanceService {
     range: DateRange,
     scope: string[] | null,
   ): Promise<{ grossSales: number; cogs: number }> {
-    const filter: Record<string, unknown> = {
-      status: 'completed',
-      createdAt: {
-        $gte: actualsRange.startOfDay(range.from),
-        $lt: actualsRange.endExclusive(range.to),
+    const sales = await this.sales.listarCompletadasDelRango(
+      {
+        desde: actualsRange.startOfDay(range.from),
+        hasta: actualsRange.endExclusive(range.to),
+        sedeIds: scope,
       },
-    };
-    if (scope) {
-      filter.sedeId = { $in: scope.map((id) => new Types.ObjectId(id)) };
-    }
-    const sales = await this.sales
-      .find(filter)
-      .select('total components.productId components.qty components.cost')
-      .exec();
+      'costosYTotal',
+    );
 
     const grossSales = sales.reduce((a, s) => a + (s.total || 0), 0);
 
@@ -1613,7 +1608,7 @@ export class FinanceService {
     const missing = new Set<string>();
     for (const s of sales) {
       for (const c of s.components ?? []) {
-        if (!(c.cost > 0)) missing.add(c.productId.toString());
+        if (!(c.cost > 0)) missing.add(c.productId);
       }
     }
     const costById = new Map<string, number>();
@@ -1630,7 +1625,7 @@ export class FinanceService {
         cogs +=
           c.cost > 0
             ? c.cost
-            : (c.qty || 0) * (costById.get(c.productId.toString()) ?? 0);
+            : (c.qty || 0) * (costById.get(c.productId) ?? 0);
       }
     }
     return { grossSales: cop(grossSales), cogs: cop(cogs) };
@@ -1741,7 +1736,6 @@ export class FinanceService {
     const dayMs = 24 * 60 * 60 * 1000;
     const weekMs = 7 * dayMs;
     const todayMs = today.getTime();
-    const sedeObjIds = scope ? scope.map((id) => new Types.ObjectId(id)) : null;
 
     // Saldo inicial: Σ saldos de cuentas de tesorería del alcance (+ las
     // consolidadas sin sede), igual que listAccounts.
@@ -1776,33 +1770,21 @@ export class FinanceService {
 
       // Nómina mensual estimada = costo − provisiones de la corrida más reciente
       // (las provisiones no son caja mensual).
-      const runFilter: Record<string, unknown> = {};
-      if (sedeObjIds) {
-        runFilter.$or = [
-          { coverage: 'sede', sedeId: { $in: sedeObjIds } },
-          { coverage: 'all' },
-        ];
-      }
-      const lastRun = await this.runs
-        .find(runFilter)
-        .sort({ period: -1, createdAt: -1 })
-        .limit(1)
-        .exec();
-      if (lastRun[0]) {
-        const t = lastRun[0].totals;
+      const lastRun = await this.runs.ultimaDeAlcance(scope);
+      if (lastRun) {
+        const t = lastRun.totals;
         monthlyPayroll = clampNonNegative((t?.costo || 0) - (t?.provisiones || 0));
       }
 
       // Ventas promedio/día de los últimos 30 días.
-      const salesFilter: Record<string, unknown> = {
-        status: 'completed',
-        createdAt: {
-          $gte: new Date(todayMs - 30 * dayMs),
-          $lt: new Date(todayMs + dayMs),
+      const sales = await this.sales.listarCompletadasDelRango(
+        {
+          desde: new Date(todayMs - 30 * dayMs),
+          hasta: new Date(todayMs + dayMs),
+          sedeIds: scope,
         },
-      };
-      if (sedeObjIds) salesFilter.sedeId = { $in: sedeObjIds };
-      const sales = await this.sales.find(salesFilter).select('total').exec();
+        'total',
+      );
       const sales30 = sales.reduce((a, s) => a + (s.total || 0), 0);
       avgDailySales = cop(sales30 / 30);
     }

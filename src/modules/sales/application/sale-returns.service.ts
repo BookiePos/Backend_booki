@@ -8,16 +8,16 @@ import {
   Optional,
 } from '@nestjs/common';
 import {
-  FinanceReceivable,
-  FinanceReceivableDocument,
-} from '../../finance/infrastructure/schemas/finance-receivable.schema';
+  CUENTA_COBRAR_REPOSITORY,
+  type CuentaCobrarRepository,
+} from '../../finance/domain/repositories/cuenta-cobrar.repository';
+import type { CuentaCobrarData } from '../../finance/domain/finanzas';
 import { NotaFiscalVentaService } from './nota-fiscal-venta.service';
 import { SaldoFavorService } from './saldo-favor.service';
 import type { NotaFiscalOperacion, SolicitudNotaVenta } from './emision-documento-fiscal.puerto';
 import { origenNotaDevolucion, origenNotaRebaja } from '../domain/documento-fiscal';
 import { hasCreditPart, propinaCobrada, salePartsOf } from '../domain/sale-payments';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
-import { Types } from 'mongoose';
 import type { DevolucionData } from '../domain/devolucion';
 import type { VentaLeida } from '../domain/venta';
 import { esIdValido } from '../domain/id-valido';
@@ -39,8 +39,6 @@ import {
   type ProductoVendido,
   type YaReconocido,
 } from '../domain/sale-rebate';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { SalesService } from './sales.service';
 import { CustomersService } from '../../customers/application/customers.service';
 import { StockService } from '../../inventory/application/stock.service';
@@ -98,8 +96,8 @@ export class SaleReturnsService {
      * (Fase 6B). Opcionales y al final para no mover las pruebas existentes.
      */
     @Optional()
-    @InjectModel(FinanceReceivable.name)
-    private readonly receivables?: Model<FinanceReceivableDocument>,
+    @Inject(CUENTA_COBRAR_REPOSITORY)
+    private readonly receivables?: CuentaCobrarRepository,
     /** Nota crédito / de ajuste de la devolución (Fase 6B). */
     @Optional()
     private readonly notas?: NotaFiscalVentaService,
@@ -1088,7 +1086,7 @@ export class SaleReturnsService {
   private async resolverCliente(
     indicado: string | undefined,
     sale: VentaLeida,
-    cxc: FinanceReceivableDocument | null,
+    cxc: CuentaCobrarData | null,
   ): Promise<string | undefined> {
     const deLaVenta = sale.customerId?.toString() ?? cxc?.customerId?.toString();
     if (!indicado) return deLaVenta;
@@ -1114,7 +1112,7 @@ export class SaleReturnsService {
   private assertTerceroParaSaldo(
     refundMethod: string,
     sale: VentaLeida,
-    cxc: FinanceReceivableDocument | null,
+    cxc: CuentaCobrarData | null,
     clienteId?: string,
   ): void {
     if (refundMethod !== 'credit_note' && refundMethod !== 'none') return;
@@ -1179,9 +1177,9 @@ export class SaleReturnsService {
   }
 
   /** CxC del fiado a cliente (la del empleado no deja CxC). */
-  private async cuentaPorCobrar(sale: VentaLeida): Promise<FinanceReceivableDocument | null> {
+  private async cuentaPorCobrar(sale: VentaLeida): Promise<CuentaCobrarData | null> {
     if (!this.receivables) return null;
-    return this.receivables.findOne({ saleId: new Types.ObjectId(sale.id), status: { $ne: 'void' } }).exec();
+    return this.receivables.buscarNoAnuladaDeVenta(sale.id);
   }
 
   /**
@@ -1208,25 +1206,17 @@ export class SaleReturnsService {
       if (abono <= 0) return 0;
       const nuevo = cxc.amount - abono;
       const status = cxc.paidAmount >= nuevo ? 'paid' : cxc.paidAmount > 0 ? 'partial' : 'open';
-      const hecho = await this.receivables!
-        .findOneAndUpdate(
-          { _id: cxc._id, amount: cxc.amount, paidAmount: cxc.paidAmount, status: { $ne: 'void' } },
-          {
-            $inc: { amount: -abono },
-            $push: {
-              ajustes: {
-                date: fechaColombia(),
-                amount: abono,
-                returnId: registro.id,
-                motivo: `Devolución de la venta ${sale.saleNumber}`,
-                userEmail: user.email,
-              },
-            },
-            $set: { status },
-          },
-          { new: true },
-        )
-        .exec();
+      const hecho = await this.receivables!.descontar(
+        cxc,
+        {
+          date: fechaColombia(),
+          amount: abono,
+          returnId: registro.id,
+          motivo: `Devolución de la venta ${sale.saleNumber}`,
+          userEmail: user.email,
+        },
+        status,
+      );
       if (hecho) return abono;
     }
     throw new ConflictException(
@@ -1242,16 +1232,10 @@ export class SaleReturnsService {
   ): Promise<void> {
     const returnId = registro.id;
     try {
-      const cxc = await this.receivables!
-        .findOneAndUpdate(
-          { saleId: new Types.ObjectId(sale.id), 'ajustes.returnId': returnId },
-          { $inc: { amount: abono }, $pull: { ajustes: { returnId } } },
-          { new: true },
-        )
-        .exec();
+      const cxc = await this.receivables!.revertirAjuste({ ventaId: sale.id }, returnId, abono);
       if (cxc) {
         const status = cxc.paidAmount >= cxc.amount ? 'paid' : cxc.paidAmount > 0 ? 'partial' : 'open';
-        await this.receivables!.updateOne({ _id: cxc._id }, { $set: { status } }).exec();
+        await this.receivables!.fijarEstado(cxc.id, status);
       }
     } catch (err) {
       this.logger.error(

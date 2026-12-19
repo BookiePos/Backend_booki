@@ -13,6 +13,12 @@ export interface SesionCajaRepository {
    */
   abrir(nueva: NuevaSesionCaja): Promise<SesionCaja>;
 
+  /** El turno por id (abierto o cerrado). `null` si no existe o el id no es válido. */
+  buscarPorId(id: string): Promise<SesionCaja | null>;
+
+  /** Agrega una constancia del modo sin conexión al turno, aunque ya esté cerrado. */
+  agregarNotaOffline(id: string, nota: string): Promise<void>;
+
   /** Congela el cierre en el turno y lo marca `closed`. */
   cerrar(id: string, cierre: CierreSesionCaja): Promise<SesionCaja>;
 

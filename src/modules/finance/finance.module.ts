@@ -32,15 +32,12 @@ import {
   FinanceBudget,
   FinanceBudgetSchema,
 } from './infrastructure/schemas/finance-budget.schema';
-import { Sale, SaleSchema } from '../sales/infrastructure/schemas/sale.schema';
-import {
-  PayrollRun,
-  PayrollRunSchema,
-} from '../payroll/infrastructure/schemas/payroll-run.schema';
 import { SedesModule } from '../sedes/sedes.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { CajaModule } from '../caja/caja.module';
+import { SalesModule } from '../sales/sales.module';
+import { PayrollModule } from '../payroll/payroll.module';
 import { CoreLedgerModule } from '../core-ledger/core-ledger.module';
 import { CustomersModule } from '../customers/customers.module';
 import { ControlModule } from '../control/control.module';
@@ -81,6 +78,10 @@ import { FinanceController } from './infrastructure/finance.controller';
     // servicios y repositorios exportados, no por sus modelos.
     SedesModule,
     InventoryModule,
+    // Ventas y corridas de nómina (el «Real», los KPIs y la conciliación las leen):
+    // por sus repositorios exportados. Ninguno importa a finanzas, así que no hay ciclo.
+    SalesModule,
+    PayrollModule,
     // Cuentas y movimientos de tesorería: sus repositorios salen de aquí.
     TreasuryModule,
     TenantMongooseModule.forFeature([
@@ -96,8 +97,6 @@ import { FinanceController } from './infrastructure/finance.controller';
       { name: FinanceMovement.name, schema: FinanceMovementSchema },
       { name: FinanceBudget.name, schema: FinanceBudgetSchema },
       { name: PaymentSettlement.name, schema: PaymentSettlementSchema },
-      { name: Sale.name, schema: SaleSchema },
-      { name: PayrollRun.name, schema: PayrollRunSchema },
     ]),
   ],
   controllers: [FinanceController],
@@ -117,6 +116,6 @@ import { FinanceController } from './infrastructure/finance.controller';
   // son mercancía (fletes, servicios).
   // El scheduler se exporta para que CronModule lo dispare desde Vercel Cron.
   // CUENTA_PAGAR_REPOSITORY: la recepción de compras crea la CxP por él.
-  exports: [FinanceService, RecurringExpenseScheduler, CUENTA_PAGAR_REPOSITORY],
+  exports: [FinanceService, RecurringExpenseScheduler, CUENTA_PAGAR_REPOSITORY, CUENTA_COBRAR_REPOSITORY],
 })
 export class FinanceModule {}

@@ -96,17 +96,23 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
     ledger = { postSaleReturn: vi.fn(async () => void orden.push('libro')) };
     cxc = null;
     receivables = {
-      findOne: vi.fn(() => ({ exec: async () => cxc })),
-      findOneAndUpdate: vi.fn((f: any, upd: any) => ({
-        exec: async () => {
-          if (!cxc) return null;
-          if (f.amount !== undefined && (f.amount !== cxc.amount || f.paidAmount !== cxc.paidAmount)) return null;
-          cxc = { ...cxc, amount: cxc.amount + upd.$inc.amount, status: upd.$set?.status ?? cxc.status };
-          orden.push('cartera');
-          return cxc;
-        },
-      })),
-      updateOne: vi.fn(() => ({ exec: async () => ({}) })),
+      buscarNoAnuladaDeVenta: vi.fn(async () => cxc),
+      // Baja condicionada a lo leído, como la operación atómica de Mongo.
+      descontar: vi.fn(async (cuenta: any, ajuste: any, estado: string) => {
+        if (!cxc) return null;
+        if (cuenta.amount !== cxc.amount || cuenta.paidAmount !== cxc.paidAmount) return null;
+        cxc = { ...cxc, amount: cxc.amount - ajuste.amount, status: estado, ajustes: [...(cxc.ajustes ?? []), ajuste] };
+        orden.push('cartera');
+        return cxc;
+      }),
+      revertirAjuste: vi.fn(async (_donde: unknown, _returnId: string, abono: number) => {
+        if (!cxc) return null;
+        cxc = { ...cxc, amount: cxc.amount + abono };
+        return cxc;
+      }),
+      fijarEstado: vi.fn(async (_id: string, estado: string) => {
+        if (cxc) cxc = { ...cxc, status: estado };
+      }),
     };
     puerto = {
       emitirNota: vi.fn(async (s: any) => {
@@ -253,7 +259,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
   it('devolución a favor de una venta fiada sin tercero en la venta: el tercero sale de la CxC y solo el excedente', async () => {
     build(venta({ payment: { method: 'credit' } }));
     const CLIENTE = nuevoId();
-    cxc = { _id: new Types.ObjectId(), customerId: CLIENTE, amount: 40_000, paidAmount: 38_000, status: 'partial' };
+    cxc = { id: String(new Types.ObjectId()), customerId: CLIENTE, amount: 40_000, paidAmount: 38_000, status: 'partial' };
     await service.create(saleId.toString(), devolucion({ refundMethod: 'credit_note' }), user);
     // Devuelve $15.000: $2.000 bajan la CxC y $13.000 quedan a favor.
     expect(saldoFavor.abonar).toHaveBeenCalledWith(expect.objectContaining({ customerId: CLIENTE, amount: 13_000 }));
@@ -261,7 +267,7 @@ describe('SaleReturnsService · rebaja posterior (Fase 6C)', () => {
 
   it('venta fiada: baja primero la CxC y solo el resto sale por el medio', async () => {
     build(venta({ payment: { method: 'credit' } }));
-    cxc = { _id: new Types.ObjectId(), amount: 40_000, paidAmount: 38_000, status: 'partial' };
+    cxc = { id: String(new Types.ObjectId()), amount: 40_000, paidAmount: 38_000, status: 'partial' };
     const r: any = await service.createRebaja(saleId.toString(), rebaja(), user);
     expect(r.abonoCartera).toBe(2_000);
     expect(caja.movement.mock.calls[0][0].amount).toBe(2_000);

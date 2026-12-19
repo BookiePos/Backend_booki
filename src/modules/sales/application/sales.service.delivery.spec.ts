@@ -87,7 +87,7 @@ describe('SalesService.create · domicilio', () => {
     creada = undefined;
     ledger = { postSale: vi.fn().mockResolvedValue(undefined) };
     treasury = { post: vi.fn().mockResolvedValue(undefined) };
-    receivableModel = { create: vi.fn().mockResolvedValue({}) };
+    receivableModel = { crear: vi.fn().mockResolvedValue({}) };
     payroll = {
       createDeduction: vi.fn().mockResolvedValue({}),
       assertEmpleadoParaConsumo: vi.fn().mockResolvedValue(undefined),
@@ -309,8 +309,8 @@ describe('SalesService.create · domicilio', () => {
       user,
     );
 
-    expect(receivableModel.create).toHaveBeenCalledTimes(1);
-    expect(receivableModel.create.mock.calls[0][0].amount).toBe(16_900);
+    expect(receivableModel.crear).toHaveBeenCalledTimes(1);
+    expect(receivableModel.crear.mock.calls[0][0].amount).toBe(16_900);
     const asiento = ledger.postSale.mock.calls[0][0];
     expect(asiento.total + asiento.deliveryFee).toBe(16_900);
   });

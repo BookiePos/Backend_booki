@@ -51,28 +51,29 @@ describe('NotasSinReferenciaService', () => {
     orden = [];
     cxcs = [];
     receivables = {
-      find: vi.fn((f: any) => ({
-        sort: () => ({ exec: async () => cxcs.filter((c) => ['open', 'partial'].includes(c.status)) }),
-        exec: async () =>
-          cxcs.filter((c) => (c.ajustes ?? []).some((a: any) => a.returnId === f['ajustes.returnId'])),
-      })),
-      findOneAndUpdate: vi.fn((f: any, u: any) => ({
-        exec: async () => {
-          const c = cxcs.find((x) => String(x._id) === String(f._id));
-          if (!c) return null;
-          if (u.$pull) {
-            c.amount += u.$inc.amount;
-            c.ajustes = c.ajustes.filter((a: any) => a.returnId !== u.$pull.ajustes.returnId);
-            return c;
-          }
-          if (f.amount !== c.amount || f.paidAmount !== c.paidAmount) return null;
-          c.amount += u.$inc.amount;
-          c.ajustes = [...(c.ajustes ?? []), u.$push.ajustes];
-          c.status = u.$set.status;
-          return c;
-        },
-      })),
-      updateOne: vi.fn(() => ({ exec: async () => ({}) })),
+      listarAbiertasDeCliente: vi.fn(async () => cxcs.filter((c) => ['open', 'partial'].includes(c.status))),
+      listarConAjuste: vi.fn(async (returnId: string) =>
+        cxcs.filter((c) => (c.ajustes ?? []).some((a: any) => a.returnId === returnId)),
+      ),
+      descontar: vi.fn(async (cuenta: any, ajuste: any, estado: string) => {
+        const c = cxcs.find((x) => x.id === cuenta.id);
+        if (!c || cuenta.amount !== c.amount || cuenta.paidAmount !== c.paidAmount) return null;
+        c.amount -= ajuste.amount;
+        c.ajustes = [...(c.ajustes ?? []), ajuste];
+        c.status = estado;
+        return c;
+      }),
+      revertirAjuste: vi.fn(async (donde: { cuentaId: string }, returnId: string, abono: number) => {
+        const c = cxcs.find((x) => x.id === donde.cuentaId);
+        if (!c) return null;
+        c.amount += abono;
+        c.ajustes = c.ajustes.filter((a: any) => a.returnId !== returnId);
+        return c;
+      }),
+      fijarEstado: vi.fn(async (id: string, estado: string) => {
+        const c = cxcs.find((x) => x.id === id);
+        if (c) c.status = estado;
+      }),
     };
     puerto = {
       emitirNota: vi.fn(),
@@ -145,7 +146,7 @@ describe('NotasSinReferenciaService', () => {
   });
 
   it('cartera viva: abona primero las CxC del cliente (1305) y solo el excedente sale por el medio', async () => {
-    cxcs = [{ _id: new Types.ObjectId(), customerId, amount: 10_000, paidAmount: 7_000, status: 'partial', ajustes: [] }];
+    cxcs = [{ id: String(new Types.ObjectId()), customerId, amount: 10_000, paidAmount: 7_000, status: 'partial', ajustes: [] }];
     const r: any = await svc.create(dto(), user);
     expect(r.abonoCartera).toBe(3_000);
     expect(cxcs[0]).toMatchObject({ amount: 7_000, status: 'paid' });
@@ -155,7 +156,7 @@ describe('NotasSinReferenciaService', () => {
   });
 
   it('si la nota falla, la cartera vuelve a su valor', async () => {
-    cxcs = [{ _id: new Types.ObjectId(), customerId, amount: 10_000, paidAmount: 7_000, status: 'partial', ajustes: [] }];
+    cxcs = [{ id: String(new Types.ObjectId()), customerId, amount: 10_000, paidAmount: 7_000, status: 'partial', ajustes: [] }];
     puerto.emitirNotaSinReferencia.mockRejectedValueOnce(new ConflictException('tope'));
     await expect(svc.create(dto(), user)).rejects.toThrow('tope');
     expect(cxcs[0].amount).toBe(10_000);

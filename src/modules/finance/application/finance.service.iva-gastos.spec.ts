@@ -90,8 +90,8 @@ describe('FinanceService · IVA de gastos y compras, libro y P&L coinciden', () 
     const service = armarFinanceService({
       categories,
       expenses,
-      sales: { find: vi.fn(() => q([])) },
-      runs: { find: vi.fn(() => q([])) },
+      sales: { listarCompletadasDelRango: vi.fn(async () => []) },
+      runs: { listarParaResultados: vi.fn(async () => []), ultimaDeAlcance: vi.fn(async () => null) },
       ledgerPosting: posting,
       treasuryPosting: { post: vi.fn(), reverse: vi.fn() },
       sedes: sedesParaFinanzas([sedeFiscal(SEDE, { responsabilidadFiscal: responsabilidadFiscal as never })]),

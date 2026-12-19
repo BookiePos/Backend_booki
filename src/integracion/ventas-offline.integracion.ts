@@ -166,7 +166,6 @@ describe('ventas offline · reserva y sincronización', () => {
       new ReservaOfflineMongoRepository(m(OfflineReservation.name, OfflineReservationSchema) as never),
       new ReclamoOfflineMongoRepository(m(OfflineSaleClaim.name, OfflineSaleClaimSchema) as never),
       ventas,
-      sesiones as never,
       sales,
       new ConflictoOfflineMongoRepository(m(OfflineConflictRecord.name, OfflineConflictSchema) as never),
       // Regularizar un faltante saca del stock real con su costo de lote.

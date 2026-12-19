@@ -229,6 +229,52 @@ export function cuentasEnMemoria<T extends CuentaPagarData | CuentaCobrarData>(i
         (c) => (c.status === 'open' || c.status === 'partial') && (!sedeIds || sedeIds.includes(c.sedeId)),
       ),
     ),
+    // ── Fiado de una venta y descuentos a la cartera (solo cuentas por cobrar) ──
+    buscarDeVenta: vi.fn(async (ventaId: string) => (filas as any[]).find((c) => c.saleId === ventaId) ?? null),
+    buscarNoAnuladaDeVenta: vi.fn(
+      async (ventaId: string) => (filas as any[]).find((c) => c.saleId === ventaId && c.status !== 'void') ?? null,
+    ),
+    anularSiSinAbonos: vi.fn(async (ventaId: string) => {
+      const c = (filas as any[]).find((x) => x.saleId === ventaId && x.status === 'open' && x.paidAmount === 0);
+      if (!c) return false;
+      c.status = 'void';
+      return true;
+    }),
+    reabrirAnulada: vi.fn(async (ventaId: string) => {
+      const c = (filas as any[]).find((x) => x.saleId === ventaId && x.status === 'void' && x.paidAmount === 0);
+      if (c) c.status = 'open';
+    }),
+    listarAbiertasDeCliente: vi.fn(async (clienteId: string) =>
+      (filas as any[]).filter((c) => c.customerId === clienteId && ['open', 'partial'].includes(c.status)),
+    ),
+    listarConAjuste: vi.fn(async (returnId: string, clienteId?: string) =>
+      (filas as any[]).filter(
+        (c) => (!clienteId || c.customerId === clienteId) && (c.ajustes ?? []).some((a: any) => a.returnId === returnId),
+      ),
+    ),
+    descontar: vi.fn(async (cuenta: { id: string; amount: number; paidAmount: number }, ajuste: any, estado: string) => {
+      const c = (filas as any[]).find((x) => x.id === cuenta.id);
+      if (!c || c.status === 'void' || c.amount !== cuenta.amount || c.paidAmount !== cuenta.paidAmount) return null;
+      c.amount -= ajuste.amount;
+      c.ajustes = [...(c.ajustes ?? []), ajuste];
+      c.status = estado;
+      return c;
+    }),
+    revertirAjuste: vi.fn(async (donde: { cuentaId?: string; ventaId?: string }, returnId: string, abono: number) => {
+      const c = (filas as any[]).find(
+        (x) =>
+          (donde.cuentaId ? x.id === donde.cuentaId : x.saleId === donde.ventaId) &&
+          (x.ajustes ?? []).some((a: any) => a.returnId === returnId),
+      );
+      if (!c) return null;
+      c.amount += abono;
+      c.ajustes = c.ajustes.filter((a: any) => a.returnId !== returnId);
+      return c;
+    }),
+    fijarEstado: vi.fn(async (id: string, estado: string) => {
+      const c = filas.find((x) => x.id === id);
+      if (c) c.status = estado as T['status'];
+    }),
   };
   return repo as typeof repo & (CuentaPagarRepository | CuentaCobrarRepository);
 }

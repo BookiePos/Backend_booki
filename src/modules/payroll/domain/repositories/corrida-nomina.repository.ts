@@ -31,6 +31,19 @@ export interface CorridaNominaRepository {
    */
   listarResumen(sedeIds: readonly string[] | null): Promise<CorridaResumenData[]>;
 
+  /**
+   * Todas las corridas, sin colillas y solo con lo que el «Real» de finanzas
+   * necesita (periodo, sede, cobertura, estado, creación y totals.costo).
+   */
+  listarParaResultados(): Promise<CorridaResumenData[]>;
+
+  /**
+   * La corrida más reciente (por periodo y luego por creación), sin colillas.
+   * Con `sedeIds`: las corridas por sede de esas sedes y las consolidadas;
+   * `null` = todas.
+   */
+  ultimaDeAlcance(sedeIds: readonly string[] | null): Promise<CorridaResumenData | null>;
+
   /** ¿Hay una corrida cerrada de alguno de esos periodos que incluya al empleado? Devuelve su periodo. */
   periodoCerradoConEmpleado(periodos: readonly string[], employeeId: string): Promise<string | null>;
 

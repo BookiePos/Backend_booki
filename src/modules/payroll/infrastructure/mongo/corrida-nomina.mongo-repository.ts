@@ -60,6 +60,24 @@ export class CorridaNominaMongoRepository implements CorridaNominaRepository {
     return docs.map(resumen);
   }
 
+  async listarParaResultados(): Promise<CorridaResumenData[]> {
+    const docs = await this.model.find({}).select('period sedeId coverage status createdAt totals.costo').exec();
+    return docs.map(resumen);
+  }
+
+  async ultimaDeAlcance(sedeIds: readonly string[] | null): Promise<CorridaResumenData | null> {
+    const filtro: Record<string, unknown> = {};
+    if (sedeIds) {
+      filtro.$or = [{ coverage: 'sede', sedeId: { $in: sedeIds.map(oid) } }, { coverage: 'all' }];
+    }
+    const doc = await this.model
+      .findOne(filtro)
+      .select('-slips')
+      .sort({ period: -1, createdAt: -1 })
+      .exec();
+    return doc ? resumen(doc) : null;
+  }
+
   async periodoCerradoConEmpleado(periodos: readonly string[], employeeId: string): Promise<string | null> {
     const doc = await this.model
       .findOne({ period: { $in: [...periodos] }, status: 'cerrada', 'slips.employeeId': employeeId })
