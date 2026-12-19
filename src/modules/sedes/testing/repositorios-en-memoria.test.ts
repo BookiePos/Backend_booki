@@ -52,6 +52,11 @@ export function sedesEnMemoria(inicial: SedeData[] = []) {
       return nueva;
     }),
     guardarResolucion: vi.fn(async () => undefined),
+    idsDelEmisor: vi.fn(async (emisorId: string) => filas.filter((s) => s.emisorId === emisorId).map((s) => s.id)),
+    enlazarEmisor: vi.fn(async (sedeId: string, emisorId: string) => {
+      const s = filas.find((x) => x.id === sedeId);
+      if (s) s.emisorId = emisorId;
+    }),
   };
   return repo satisfies SedeRepository & { filas: SedeData[] };
 }

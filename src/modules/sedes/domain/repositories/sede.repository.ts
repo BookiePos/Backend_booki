@@ -43,6 +43,12 @@ export interface SedeRepository {
   /** Las demás sedes con NIT, con lo que alimenta al emisor fiscal. */
   listarConNitSalvo(sedeId: string): Promise<SedeConNit[]>;
 
+  /** Ids de las sedes enlazadas a ese emisor fiscal. */
+  idsDelEmisor(emisorId: string): Promise<string[]>;
+
+  /** Enlaza la sede a su emisor fiscal (una escritura, sin tocar lo demás). */
+  enlazarEmisor(sedeId: string, emisorId: string): Promise<void>;
+
   /** @throws SedeCodigoDuplicadoError si el código ya existe. */
   crear(id: string, datos: NuevaSede): Promise<SedeData>;
 

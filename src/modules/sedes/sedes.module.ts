@@ -29,6 +29,7 @@ import {
     { provide: SEDE_REPOSITORY, useClass: SedeMongoRepository },
     { provide: EMISOR_DE_SEDE_REPOSITORY, useClass: EmisorDeSedeMongoRepository },
   ],
-  exports: [SedesService],
+  // SEDE_REPOSITORY: facturación electrónica lee y enlaza las sedes de cada emisor fiscal.
+  exports: [SedesService, SEDE_REPOSITORY],
 })
 export class SedesModule {}

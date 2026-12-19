@@ -125,6 +125,16 @@ export class SedeMongoRepository implements SedeRepository {
     return filas.map(({ _id, ...f }) => ({ ...f, id: String(_id) }));
   }
 
+  async idsDelEmisor(emisorId: string): Promise<string[]> {
+    // `emisorId` es Mixed en el esquema y se guarda como ObjectId: se filtra igual.
+    const docs = await this.sedes.find({ emisorId: new Types.ObjectId(emisorId) }).select('_id').exec();
+    return docs.map((d) => String(d._id));
+  }
+
+  async enlazarEmisor(sedeId: string, emisorId: string): Promise<void> {
+    await this.sedes.updateOne({ _id: sedeId }, { $set: { emisorId: new Types.ObjectId(emisorId) } }).exec();
+  }
+
   async crear(id: string, datos: NuevaSede): Promise<SedeData> {
     try {
       const { id: _omit, resolucionFe, ...campos } = datos;
