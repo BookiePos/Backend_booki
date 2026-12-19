@@ -56,7 +56,7 @@ describe('DiscountsService · aislamiento por sede', () => {
       listarDeSede: vi.fn().mockResolvedValue([]),
       buscarPorId: vi.fn().mockResolvedValue(doc),
       crear: vi.fn((d: unknown) => Promise.resolve(d)),
-      actualizar: vi.fn((_id: string, cambios: any) => Promise.resolve({ ...doc, ...cambios })),
+      actualizar: vi.fn((_id: string, cambios: any) => Promise.resolve({ ...doc, ...Object.fromEntries(Object.entries(cambios).filter(([, v]) => v !== undefined)) })),
       eliminar: vi.fn().mockResolvedValue(undefined),
     };
     service = new DiscountsService(repo as never);
