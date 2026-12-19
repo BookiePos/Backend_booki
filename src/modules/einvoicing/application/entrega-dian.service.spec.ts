@@ -25,6 +25,7 @@ import { FirmaNoDisponibleError } from './transmision-dian.puertos';
 import { EinvoicingStorageService } from '../../../shared/storage/einvoicing-storage.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 const CUFE = '8bb918b19ba22a694f1da11c643b5e9de39adf60311cf179179e9b33381030bcd4c3c3f156c506ed5908f9276f5bd9b4';
 const SEDE = new Types.ObjectId();
@@ -138,7 +139,7 @@ describe('EntregaDianService (Fase 5B)', () => {
     vi.spyOn(storage, 'guardarArtefacto');
     firmante = { firmar: vi.fn(async (xml: string) => xml.replace('<ext:ExtensionContent></ext:ExtensionContent>', '<ext:ExtensionContent><ds:Signature/></ext:ExtensionContent>')) };
     audit = { record: vi.fn(async () => undefined) };
-    svc = new EntregaDianService(modelo as never, storage, firmante as never, audit as never);
+    svc = new EntregaDianService(repoDocumentos(modelo as never), storage, firmante as never, audit as never);
   });
 
   it('aceptado: guarda PDF y ZIP (AttachedDocument firmado + PDF) y sus rutas, sin tocar el estado DIAN', async () => {

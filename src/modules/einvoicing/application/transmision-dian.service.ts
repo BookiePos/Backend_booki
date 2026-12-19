@@ -8,12 +8,11 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, type UpdateQuery } from 'mongoose';
 import {
-  ElectronicDocument,
-  type ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
+import type { CambioDocumento, DocumentoElectronicoData, FilaColaDocumento } from '../domain/documento-electronico';
 import type { DianStatus } from '../domain/einvoicing.constants';
 import { assertTransicion, estadoTrasRespuesta } from '../domain/estado-dian';
 import type { RespuestaDian, TransmisorDian } from '../domain/transmisor-dian';
@@ -43,9 +42,7 @@ import {
   TIPOS_SIN_CONTINGENCIA,
   cifrasVacias,
   esRechazoDeRegla,
-  filtroColaReconsulta,
   salioDeLaCola,
-  filtroNotasDraftColgadas,
   type CifrasReconsulta,
 } from '../domain/reconsulta';
 import {
@@ -91,10 +88,7 @@ const MAX_B64_APPLICATION_RESPONSE = 1_400_000;
 const ESTADOS_TRANSMITIBLES: readonly DianStatus[] = ['draft', 'signed', 'sent', 'rejected', 'contingency'];
 
 /** Lo que la cola de la reconsulta lee de cada documento. */
-interface FilaCola {
-  _id: Types.ObjectId;
-  reconsultadoAt?: Date | string | null;
-}
+type FilaCola = FilaColaDocumento;
 
 /** Una nota de un documento de contingencia aún no aceptado espera: la DIAN no conoce su referencia. */
 export const CODIGO_ESPERA_REFERIDO = 'ESPERA_REFERIDO';
@@ -140,8 +134,8 @@ export class TransmisionDianService {
   private readonly logger = new Logger(TransmisionDianService.name);
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
     private readonly emisores: FiscalEmittersService,
     private readonly storage: EinvoicingStorageService,
     @Inject(ARMADOR_XML_DIAN) private readonly armador: ArmadorXmlDian,
@@ -227,25 +221,19 @@ export class TransmisionDianService {
     const ahora = opts.ahora ?? new Date();
     const cifras = cifrasVacias();
     const tope = Math.max(0, limite);
-    const enVuelo = (await this.model
-      // `sent` de cualquier tipo, más las notas que quedaron firmadas sin salir:
-      // no tienen contingencia, su única salida es esta cola (Fase 9).
-      .find(filtroColaReconsulta(ahora, TIPOS_SIN_CONTINGENCIA))
-      .sort({ reconsultadoAt: 1, enviadoAt: 1 })
-      .limit(tope)
-      .select('_id reconsultadoAt')
-      .exec()) as FilaCola[];
+    // `sent` de cualquier tipo, más las notas que quedaron firmadas sin salir:
+    // no tienen contingencia, su única salida es esta cola (Fase 9).
+    const enVuelo = await this.docs.colaReconsulta(ahora, TIPOS_SIN_CONTINGENCIA, tope);
     const borradores = await this.notasDraftColgadas(ahora, tope);
     // Un solo cupo para las dos partes: la menos reconsultada primero, para que
     // una cola larga de `sent` no deje las notas en `draft` sin turno (ni al revés).
     const cuando = (f: FilaCola) => (f.reconsultadoAt ? new Date(f.reconsultadoAt).getTime() : 0);
     const docs = [...enVuelo, ...borradores].sort((a, b) => cuando(a) - cuando(b)).slice(0, tope);
-    for (const { _id } of docs) {
+    for (const { id: docId } of docs) {
       if (opts.hasta !== undefined && Date.now() + MARGEN_PLAZO_RECONSULTA_MS > opts.hasta) break;
-      const docId = String(_id);
       cifras.revisados++;
       // Se marca antes de intentar, también si queda omitido: pasa al final de la cola.
-      await this.model.updateOne({ _id }, { $set: { reconsultadoAt: new Date() } }).exec();
+      await this.docs.marcarReconsultado(docId);
       try {
         const r = await this.ejecutar(docId);
         if (salioDeLaCola(r.dianStatus)) cifras.avanzados++;
@@ -270,21 +258,12 @@ export class TransmisionDianService {
    */
   private async notasDraftColgadas(ahora: Date, tope: number): Promise<FilaCola[]> {
     if (tope === 0) return [];
-    const filas = (await this.model
-      .find(filtroNotasDraftColgadas(ahora))
-      .sort({ reconsultadoAt: 1, createdAt: 1 })
-      .limit(tope)
-      .select('_id reconsultadoAt referenceId')
-      .exec()) as (FilaCola & { referenceId?: Types.ObjectId })[];
+    const filas = await this.docs.notasDraftColgadas(ahora, tope);
     if (filas.length === 0 || !(await this.emisores.algunoEmite())) return [];
     const propias: FilaCola[] = [];
     for (const f of filas) {
-      const referido = f.referenceId
-        ? ((await this.model.findOne({ _id: f.referenceId }).select({ contingencia: 1 }).lean().exec()) as {
-            contingencia?: { tipo?: string };
-          } | null)
-        : null;
-      if (!referido?.contingencia?.tipo) propias.push(f);
+      const referido = f.referenceId ? await this.docs.contingenciaDe(f.referenceId) : null;
+      if (!referido?.contingencia?.tipo) propias.push({ id: f.id, reconsultadoAt: f.reconsultadoAt });
     }
     return propias;
   }
@@ -385,7 +364,7 @@ export class TransmisionDianService {
    *     que nunca mueve el estado.
    */
   private async transmitirConBloqueo(
-    inicial: ElectronicDocumentDocument,
+    inicial: DocumentoElectronicoData,
     bloqueo: string,
     bloqueoHasta: Date,
     emisorId: string,
@@ -552,7 +531,7 @@ export class TransmisionDianService {
     if (r.trackId) set.trackId = r.trackId;
     if (r.zipKey) set.zipKey = r.zipKey;
     if (destino === 'rejected') set.rechazoMotivo = this.motivoRechazo(r);
-    const update: UpdateQuery<ElectronicDocumentDocument> = { $set: set };
+    const update: CambioDocumento = { $set: set };
     if (destino === 'accepted') update.$unset = { rechazoMotivo: '' };
     // La DIAN respondió (veredicto, «ya procesado», «pendiente»…): descarta
     // declarar la 04/08 y, en la cola, cierra la puerta a restaurar el original.
@@ -584,12 +563,12 @@ export class TransmisionDianService {
    * documento sigue en vuelo (`sent`) como cualquier envío sin respuesta.
    */
   private async declararContingenciaDian(
-    doc: ElectronicDocumentDocument,
+    doc: DocumentoElectronicoData,
     bloqueo: string,
     emisorId: string,
     envios: number,
     xmlOriginal: string,
-  ): Promise<ElectronicDocumentDocument | null> {
+  ): Promise<DocumentoElectronicoData | null> {
     const docId = String(doc._id);
     const tipo = tipoContingencia(doc.type, 'dian') as TipoContingencia;
     const contingencia: Record<string, unknown> = {
@@ -628,7 +607,7 @@ export class TransmisionDianService {
    * entrega y las descargas). Devuelve la ruta, o null si no se pudo: en ese
    * caso queda el 04/08 y se deja en el log para revisión.
    */
-  private async restaurarOriginal(doc: ElectronicDocumentDocument, emisorId: string): Promise<string | null> {
+  private async restaurarOriginal(doc: DocumentoElectronicoData, emisorId: string): Promise<string | null> {
     const docId = String(doc._id);
     try {
       const original = await this.storage.leerXmlOriginalGuardado(doc.contingencia?.xmlOriginalPath, docId);
@@ -644,7 +623,7 @@ export class TransmisionDianService {
   }
 
   /** Entrega de la 04 al declararla. Nunca rompe la transmisión ni mueve el estado. */
-  private async entregarContingenciaSinRomper(doc: ElectronicDocumentDocument): Promise<void> {
+  private async entregarContingenciaSinRomper(doc: DocumentoElectronicoData): Promise<void> {
     if (!this.entrega?.entregarContingencia) return;
     try {
       await this.entrega.entregarContingencia(doc);
@@ -656,10 +635,8 @@ export class TransmisionDianService {
   }
 
   /** Copia del documento con un campo más, sin tocar el original (la lee el armador). */
-  private conCampo(doc: ElectronicDocumentDocument, campo: string, valor: unknown): ElectronicDocumentDocument {
-    const d = doc as unknown as { toObject?: () => Record<string, unknown> };
-    const plano = typeof d.toObject === 'function' ? d.toObject() : { ...(doc as unknown as Record<string, unknown>) };
-    return { ...plano, [campo]: valor } as unknown as ElectronicDocumentDocument;
+  private conCampo(doc: DocumentoElectronicoData, campo: string, valor: unknown): DocumentoElectronicoData {
+    return { ...doc, [campo]: valor } as DocumentoElectronicoData;
   }
 
   /**
@@ -667,13 +644,9 @@ export class TransmisionDianService {
    * contingencia y la DIAN aún no lo aceptó (las demás notas siguen como
    * antes). Devuelve el motivo o null.
    */
-  private async esperaReferido(doc: ElectronicDocumentDocument): Promise<string | null> {
+  private async esperaReferido(doc: DocumentoElectronicoData): Promise<string | null> {
     if ((doc.type !== 'credit_note' && doc.type !== 'debit_note') || !doc.referenceId) return null;
-    const referido = (await this.model
-      .findOne({ _id: doc.referenceId })
-      .select({ dianStatus: 1, contingencia: 1, fullNumber: 1 })
-      .lean()
-      .exec()) as { dianStatus?: string; contingencia?: { tipo?: string }; fullNumber?: string } | null;
+    const referido = await this.docs.resumenDe(String(doc.referenceId));
     if (!referido?.contingencia?.tipo || referido.dianStatus === 'accepted') return null;
     return `La nota espera a que la DIAN acepte ${referido.fullNumber ?? 'su documento'}, expedido en contingencia: se transmite después de él.`;
   }
@@ -703,31 +676,23 @@ export class TransmisionDianService {
       documento = await this.ejecutarAuditado(docId, user);
       if (documento.dianStatus !== 'accepted') return { documento, notas: [], cerrada: false };
     }
-    const filtroNotas = { referenceId: doc._id, type: { $in: ['credit_note' as const, 'debit_note' as const] } };
-    const pendientes = await this.model
-      .find({ ...filtroNotas, dianStatus: { $ne: 'accepted' } })
-      .sort({ createdAt: 1 })
-      .exec();
+    const pendientes = await this.docs.notasPendientesDe(doc.id);
     const notas: ResultadoTransmision[] = [];
     for (const nota of pendientes) {
       // En orden: una nota anterior rechazada (la corrige una persona) o en
       // vuelo (la resuelve la reconsulta) detiene las siguientes.
       if (nota.dianStatus === 'rejected' || nota.dianStatus === 'sent') break;
-      const r = await this.ejecutarAuditado(String(nota._id), user);
+      const r = await this.ejecutarAuditado(nota.id, user);
       notas.push(r);
       // En orden: si una no salió a la red, las siguientes esperan.
       if (r.dianStatus === 'draft' || r.dianStatus === 'signed') break;
     }
     // Abierta mientras alguna nota no esté aceptada (en vuelo: la reconsulta;
     // rechazada: una persona).
-    const abiertas = await this.model
-      .countDocuments({ ...filtroNotas, dianStatus: { $ne: 'accepted' } })
-      .exec();
+    const abiertas = await this.docs.contarNotasAbiertasDe(doc.id);
     const cerrada = abiertas === 0;
     if (cerrada) {
-      await this.model
-        .updateOne({ _id: doc._id, dianStatus: 'accepted' }, { $set: { 'contingencia.cerradaAt': new Date() } })
-        .exec();
+      await this.docs.cerrarContingencia(doc.id, new Date());
     }
     return { documento, notas, cerrada };
   }
@@ -757,22 +722,11 @@ export class TransmisionDianService {
     TenantContext.currentOrThrow();
     const ahora = opts.ahora ?? new Date();
     const cifras = cifrasVacias();
-    const docs = await this.model
-      .find({
-        'contingencia.tipo': { $exists: true },
-        'contingencia.cerradaAt': null,
-        dianStatus: { $in: ['contingency', 'draft', 'signed', 'accepted'] },
-        $or: [{ bloqueoHasta: null }, { bloqueoHasta: { $lte: ahora } }],
-      })
-      .sort({ reconsultadoAt: 1, 'contingencia.declaradaAt': 1 })
-      .limit(Math.max(0, limite))
-      .select('_id')
-      .exec();
-    for (const { _id } of docs) {
+    const ids = await this.docs.colaContingencia(ahora, Math.max(0, limite));
+    for (const docId of ids) {
       if (opts.hasta !== undefined && Date.now() + MARGEN_PLAZO_RECONSULTA_MS > opts.hasta) break;
-      const docId = String(_id);
       cifras.revisados++;
-      await this.model.updateOne({ _id }, { $set: { reconsultadoAt: new Date() } }).exec();
+      await this.docs.marcarReconsultado(docId);
       try {
         const r = await this.procesarContingencia(docId);
         if (r.cerrada || r.documento.transmitido || r.notas.some((n) => n.transmitido)) cifras.avanzados++;
@@ -788,7 +742,7 @@ export class TransmisionDianService {
   }
 
   /** Un fallo de la entrega se registra y se reintenta luego; nunca cambia el estado DIAN. */
-  private async entregarSinRomper(doc: ElectronicDocumentDocument): Promise<void> {
+  private async entregarSinRomper(doc: DocumentoElectronicoData): Promise<void> {
     if (!this.entrega) return;
     try {
       await this.entrega.entregar(doc);
@@ -802,45 +756,31 @@ export class TransmisionDianService {
 
   // ── Persistencia condicionada ──────────────────────────────────────────────
 
-  private async cargar(docId: string): Promise<ElectronicDocumentDocument> {
-    const doc = Types.ObjectId.isValid(docId) ? await this.model.findById(docId).exec() : null;
+  private async cargar(docId: string): Promise<DocumentoElectronicoData> {
+    const doc = await this.docs.buscarPorId(docId);
     if (!doc) throw new NotFoundException('Documento electrónico no encontrado');
     return doc;
   }
 
   /** Toma el bloqueo solo si el estado no cambió y nadie más lo tiene vigente. */
   private async tomarBloqueo(
-    doc: ElectronicDocumentDocument,
-  ): Promise<{ id: string; doc: ElectronicDocumentDocument } | null> {
+    doc: DocumentoElectronicoData,
+  ): Promise<{ id: string; doc: DocumentoElectronicoData } | null> {
     const id = randomUUID();
     const ahora = new Date();
-    const tomado = await this.model
-      .findOneAndUpdate(
-        {
-          _id: doc._id,
-          dianStatus: doc.dianStatus,
-          $or: [{ bloqueoTransmision: null }, { bloqueoHasta: { $lte: ahora } }],
-        },
-        {
-          $set: {
-            bloqueoTransmision: id,
-            bloqueoHasta: new Date(ahora.getTime() + BLOQUEO_TRANSMISION_MS),
-          },
-        },
-        { returnDocument: 'after' },
-      )
-      .exec();
+    const tomado = await this.docs.tomarBloqueo(
+      doc.id,
+      doc.dianStatus,
+      id,
+      new Date(ahora.getTime() + BLOQUEO_TRANSMISION_MS),
+      ahora,
+    );
     return tomado ? { id, doc: tomado } : null;
   }
 
   private async soltarBloqueo(docId: string, bloqueo: string): Promise<void> {
     try {
-      await this.model
-        .updateOne(
-          { _id: docId, bloqueoTransmision: bloqueo },
-          { $unset: { bloqueoTransmision: '', bloqueoHasta: '' } },
-        )
-        .exec();
+      await this.docs.soltarBloqueo(docId, bloqueo);
     } catch (err) {
       // Si falla, el bloqueo vence solo (BLOQUEO_TRANSMISION_MS).
       this.logger.warn(`Documento ${docId}: no se pudo soltar el bloqueo (${(err as Error).name}).`);
@@ -852,23 +792,17 @@ export class TransmisionDianService {
     docId: string,
     desde: DianStatus,
     bloqueo: string,
-    update: UpdateQuery<ElectronicDocumentDocument>,
-  ): Promise<ElectronicDocumentDocument | null> {
-    return this.model
-      .findOneAndUpdate(
-        { _id: docId, dianStatus: desde, bloqueoTransmision: bloqueo },
-        update,
-        { returnDocument: 'after' },
-      )
-      .exec();
+    update: CambioDocumento,
+  ): Promise<DocumentoElectronicoData | null> {
+    return this.docs.escribirConBloqueo(docId, desde, bloqueo, update);
   }
 
   private async escribirOFallar(
     docId: string,
     desde: DianStatus,
     bloqueo: string,
-    update: UpdateQuery<ElectronicDocumentDocument>,
-  ): Promise<ElectronicDocumentDocument> {
+    update: CambioDocumento,
+  ): Promise<DocumentoElectronicoData> {
     const doc = await this.escribir(docId, desde, bloqueo, update);
     if (!doc) {
       throw new ConflictException(
@@ -884,7 +818,7 @@ export class TransmisionDianService {
    * si nadie está transmitiendo.
    */
   private async sinRed(
-    doc: ElectronicDocumentDocument,
+    doc: DocumentoElectronicoData,
     motivos: string[],
     bloqueo?: string,
   ): Promise<ResultadoTransmision> {
@@ -895,18 +829,7 @@ export class TransmisionDianService {
       motivos: motivos.slice(0, MAX_MENSAJES).map((m) => String(m).slice(0, MAX_LARGO_MENSAJE)),
       at: new Date(),
     };
-    await this.model
-      .updateOne(
-        {
-          _id: doc._id,
-          dianStatus: doc.dianStatus,
-          ...(bloqueo
-            ? { bloqueoTransmision: bloqueo }
-            : { $or: [{ bloqueoTransmision: null }, { bloqueoHasta: { $lte: new Date() } }] }),
-        },
-        { $set: { ultimoIntentoSinRed } },
-      )
-      .exec();
+    await this.docs.anotarSinRed(doc.id, doc.dianStatus, ultimoIntentoSinRed, bloqueo);
     return this.resultado(doc, false, 'CONFIG_FALTANTE', motivos);
   }
 
@@ -1020,7 +943,7 @@ export class TransmisionDianService {
   }
 
   private resultado(
-    doc: ElectronicDocumentDocument,
+    doc: DocumentoElectronicoData,
     transmitido: boolean,
     codigo: string | undefined,
     mensajes: string[],

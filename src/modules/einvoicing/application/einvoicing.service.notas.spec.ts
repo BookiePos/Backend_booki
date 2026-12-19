@@ -25,6 +25,8 @@ import { documentoDeVenta } from '../domain/documento-venta';
 import { prepararNotaUbl } from '../domain/ubl/nota-de-documento';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
+import { aPlano } from '../infrastructure/mongo/plano';
 
 /**
  * Emisión de la nota de una devolución o anulación (Fase 6B): FEV → 91 con
@@ -135,7 +137,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
       obtenerPorSede: vi.fn(async () => ({ id: 'e1', tipoAmbiente: '2' })),
       leerSecreto: vi.fn(async () => pin),
     };
-    svc = new EinvoicingService(model, counters, sales, sedes as any, businesses, emisores as any);
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters), sales, sedes as any, businesses, emisores as any);
   });
 
   const enTenant = <T>(fn: () => Promise<T>) => TenantContext.run({ businessId: 'b1', dbName: 'biz_b1' }, fn);
@@ -165,7 +167,11 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
     });
     // Sin `saleId`: el índice saleId+type dejaría una sola nota por venta.
     expect(n.saleId).toBeUndefined();
-    expect(n.notaDeVenta).toEqual(saleId);
+    expect(n.notaDeVenta).toBe(saleId.toString());
+    // Lo guardado: venta, sede y documento referido como ObjectId (campos Mixed), como antes.
+    const guardada = model.create.mock.calls[0][0];
+    for (const campo of ['notaDeVenta', 'referenceId', 'sedeId']) expect(guardada[campo]).toBeInstanceOf(Types.ObjectId);
+    expect(guardada.notaDeVenta).toEqual(saleId);
     expect(n.lines).toHaveLength(1);
     expect(n.lines[0]).toMatchObject({ refKey: HAMB.toString(), qty: 1, taxScheme: '04', base: 9_259, taxAmount: 741 });
     expect(n.charges).toBeUndefined();
@@ -217,7 +223,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
   it('idempotente por operación: el reintento devuelve la misma nota sin cupo ni folio', async () => {
     porOrigen = { _id: new Types.ObjectId(), origenNota: 'devolucion:r1', dianStatus: 'sent' };
     const r: any = await devolucion();
-    expect(r).toEqual({ estado: 'emitida', nota: porOrigen });
+    expect(r).toMatchObject({ estado: 'emitida', nota: aPlano(porOrigen) });
     expect(model.create).not.toHaveBeenCalled();
     expect(counters.findOneAndUpdate).not.toHaveBeenCalled();
   });
@@ -236,7 +242,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
     const r: any = await devolucion();
     expect(r.estado).toBe('emitida');
     expect(model.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: rechazada._id, dianStatus: 'rejected' }),
+      expect.objectContaining({ _id: String(rechazada._id), dianStatus: 'rejected' }),
       { $set: { origenNota: `devolucion:r1#rechazada:${String(rechazada._id)}` } },
     );
     expect(model.create).toHaveBeenCalledTimes(1);
@@ -265,7 +271,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
     const vieja = { _id: new Types.ObjectId(), type: 'credit_note', fullNumber: 'NC3', lines: [{ qty: 3, base: 1, taxAmount: 0 }] };
     previas = [vieja];
     const r = await anulacion();
-    expect(r).toEqual({ estado: 'emitida', nota: vieja });
+    expect(r).toMatchObject({ estado: 'emitida', nota: aPlano(vieja) });
     expect(model.create).not.toHaveBeenCalled();
   });
 
@@ -299,7 +305,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
       throw new Error('fallo después de guardar');
     });
     const r: any = await devolucion();
-    expect(r).toEqual({ estado: 'emitida', nota: guardada });
+    expect(r).toMatchObject({ estado: 'emitida', nota: aPlano(guardada) });
   });
 
   describe('createCreditNote (anula la venta con su nota)', () => {
@@ -311,7 +317,7 @@ describe('EinvoicingService · notas de la venta (Fase 6B)', () => {
       model.findOne = vi.fn((f: any) => (f.origenNota ? cadena(nota) : cadena(doc)));
       const r = await anular();
       expect(sales.void).toHaveBeenCalledWith(saleId.toString(), user, { motivo: 'Error de cobro' });
-      expect(r).toBe(nota);
+      expect(r).toMatchObject(aPlano<object>(nota));
     });
 
     it('sin permiso de autorizar anulaciones: 403 y la venta no se toca', async () => {

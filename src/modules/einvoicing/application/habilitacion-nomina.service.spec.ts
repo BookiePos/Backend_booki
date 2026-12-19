@@ -15,6 +15,7 @@ import { Types } from 'mongoose';
 import { HabilitacionNominaService } from './habilitacion-nomina.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoHabilitacionNomina } from '../testing/repos-sobre-modelos.test';
 
 const SEDE = new Types.ObjectId().toString();
 const owner = { userId: 'u', email: 'o@x.co', name: 'O', role: 'owner', permissions: [], sedeIds: [] } as unknown as JwtUser;
@@ -83,7 +84,7 @@ function armar(opts: { ambiente?: string; testSetId?: string; consulta?: any; re
   const firmante = { firmar: async (xml: string) => xml };
   const audit = { record: async () => undefined };
   const s = new HabilitacionNominaService(
-    modelo as any,
+    repoHabilitacionNomina(modelo as any),
     emisores as any,
     firmante as any,
     { para: async () => transmisor } as any,

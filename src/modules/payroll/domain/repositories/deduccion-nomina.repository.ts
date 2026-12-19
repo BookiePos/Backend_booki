@@ -24,6 +24,9 @@ export interface DeduccionNominaRepository {
   /** Las aprobadas (aún sin aplicar) de esos empleados. */
   listarAprobadasDe(employeeIds: readonly string[]): Promise<DeduccionData[]>;
 
+  /** Las del empleado aplicadas a alguna de esas corridas (cualquier estado). */
+  listarDeEmpleadoEnCorridas(employeeId: string, corridaIds: readonly string[]): Promise<DeduccionData[]>;
+
   /** Las que una corrida tiene aplicadas. */
   listarAplicadasDe(corridaId: string): Promise<DeduccionData[]>;
 

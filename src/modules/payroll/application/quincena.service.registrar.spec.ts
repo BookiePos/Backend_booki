@@ -1,16 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    InjectModel: () => () => undefined,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: { createForClass: () => ({ index: () => undefined, pre: () => undefined }) },
-  };
-});
-
 import { BadRequestException } from '@nestjs/common';
 import { QuincenaService, type PropuestaQuincena } from './quincena.service';
 import { QuincenaDuplicadaError } from '../domain/nomina';

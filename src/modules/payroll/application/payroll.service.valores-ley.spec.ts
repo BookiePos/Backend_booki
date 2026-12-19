@@ -1,18 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 
-// El servicio aún importa el esquema de nómina electrónica (einvoicing): SWC emite `Object` como
-// metadata de los @Prop() con uniones de literales y @nestjs/mongoose revienta al importarlo.
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: { createForClass: () => ({ index: () => undefined, pre: () => undefined }) },
-  };
-});
-
 import { PayrollService } from './payroll.service';
 
 /**

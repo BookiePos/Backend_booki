@@ -1,10 +1,9 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  ElectronicDocument,
-  type ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import {
   applicationResponseDe,
   construirAttachedDocument,
@@ -69,8 +68,8 @@ export class EntregaDianService implements EntregaDian {
   private readonly logger = new Logger(EntregaDianService.name);
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
     private readonly storage: EinvoicingStorageService,
     @Inject(FIRMANTE_DIAN) private readonly firmante: FirmanteDian,
     private readonly audit: AuditService,
@@ -79,7 +78,7 @@ export class EntregaDianService implements EntregaDian {
   ) {}
 
   async entregar(
-    doc: ElectronicDocumentDocument,
+    doc: DocumentoElectronicoData,
     opciones: OpcionesEntrega = {},
   ): Promise<ResultadoEntrega> {
     const documentoId = String(doc._id);
@@ -105,7 +104,7 @@ export class EntregaDianService implements EntregaDian {
     }
   }
 
-  private async armarYGuardar(doc: ElectronicDocumentDocument): Promise<ResultadoEntrega> {
+  private async armarYGuardar(doc: DocumentoElectronicoData): Promise<ResultadoEntrega> {
     const documentoId = String(doc._id);
     // (1) El XML que se transmitió. La ruta guardada se valida contra la empresa
     // del contexto y contra ESTE documento antes de tocar el bucket.
@@ -194,7 +193,7 @@ export class EntregaDianService implements EntregaDian {
    * repite. Cuando la DIAN acepta, `entregar` rehace el ZIP con el
    * AttachedDocument (otro artefacto) como siempre.
    */
-  async entregarContingencia(doc: ElectronicDocumentDocument): Promise<ResultadoEntrega> {
+  async entregarContingencia(doc: DocumentoElectronicoData): Promise<ResultadoEntrega> {
     const documentoId = String(doc._id);
     const base = { documentoId, pdf: false, zip: false };
     if (doc.type !== 'invoice' || doc.contingencia?.tipo !== '04') {
@@ -214,22 +213,12 @@ export class EntregaDianService implements EntregaDian {
     if (reservadaAt && ahora.getTime() - reservadaAt.getTime() < REINTENTO_ENTREGA_CONTINGENCIA_MS) {
       return { ...base, estado: 'ya_entregada' };
     }
-    const reserva = await this.model
-      .updateOne(
-        reservadaAt
-          ? {
-              _id: doc._id,
-              dianStatus: 'contingency',
-              'entregaContingencia.reservadaAt': ec!.reservadaAt,
-              'entregaContingencia.archivosAt': { $exists: false },
-            }
-          : { _id: doc._id, dianStatus: 'contingency', entregaContingencia: { $exists: false } },
-        reservadaAt
-          ? { $set: { 'entregaContingencia.reservadaAt': ahora } }
-          : { $set: { entregaContingencia: { reservadaAt: ahora } } },
-      )
-      .exec();
-    if (reserva.matchedCount !== 1) return { ...base, estado: 'ya_entregada', pdf: true, zip: true };
+    const reservada = await this.docs.reservarEntregaContingencia(
+      documentoId,
+      reservadaAt ? (ec!.reservadaAt as Date | string) : undefined,
+      ahora,
+    );
+    if (!reservada) return { ...base, estado: 'ya_entregada', pdf: true, zip: true };
 
     let zip: Buffer;
     let pdfPath: string;
@@ -259,25 +248,18 @@ export class EntregaDianService implements EntregaDian {
       this.logger.warn(`Documento ${documentoId}: la entrega de la 04 quedó a medias; se retoma en 10 min.`);
       throw err;
     }
-    await this.model
-      .updateOne(
-        { _id: doc._id, dianStatus: 'contingency' },
-        {
-          $set: {
-            pdfPath,
-            attachedPath,
-            entregaDian: { estado: 'contingencia', archivo, at: new Date() },
-            'entregaContingencia.archivosAt': new Date(),
-          },
-        },
-      )
-      .exec();
+    await this.docs.marcarArchivosContingencia(documentoId, {
+      pdfPath,
+      attachedPath,
+      entregaDian: { estado: 'contingencia', archivo, at: new Date() },
+      'entregaContingencia.archivosAt': new Date(),
+    });
     await this.correoContingencia(doc, ec, ahora, zip);
     return { documentoId, estado: 'contingencia', pdf: true, zip: true };
   }
 
   /** El correo de la 04 falló (no «ambiguo»): se reintenta con el ZIP ya guardado. */
-  private async reintentarCorreo(doc: ElectronicDocumentDocument, ec: EstadoEntregaContingencia, ahora: Date): Promise<void> {
+  private async reintentarCorreo(doc: DocumentoElectronicoData, ec: EstadoEntregaContingencia, ahora: Date): Promise<void> {
     if (ec.correoEnviado === true || ec.correoEnviado === 'ambiguo') return;
     if (ec.correoAt && ahora.getTime() - new Date(ec.correoAt).getTime() < REINTENTO_ENTREGA_CONTINGENCIA_MS) return;
     if (!doc.attachedPath) return;
@@ -296,7 +278,7 @@ export class EntregaDianService implements EntregaDian {
    * salir) no se repite.
    */
   private async correoContingencia(
-    doc: ElectronicDocumentDocument,
+    doc: DocumentoElectronicoData,
     ec: EstadoEntregaContingencia | undefined,
     ahora: Date,
     zip: Buffer,
@@ -305,17 +287,12 @@ export class EntregaDianService implements EntregaDian {
     if (!this.mail || !para || para.length > 254 || !EMAIL.test(para)) return;
     if ((ec?.correoIntentos ?? 0) >= MAX_CORREOS_CONTINGENCIA) return;
     const documentoId = String(doc._id);
-    const r = await this.model
-      .updateOne(
-        {
-          _id: doc._id,
-          'entregaContingencia.correoEnviado': { $nin: [true, 'ambiguo'] },
-          'entregaContingencia.correoAt': ec?.correoAt ? ec.correoAt : { $exists: false },
-        },
-        { $set: { 'entregaContingencia.correoAt': ahora }, $inc: { 'entregaContingencia.correoIntentos': 1 } },
-      )
-      .exec();
-    if (r.matchedCount !== 1) return;
+    const reservado = await this.docs.reservarCorreoContingencia(
+      documentoId,
+      ec?.correoAt ? (ec.correoAt as Date | string) : undefined,
+      ahora,
+    );
+    if (!reservado) return;
     try {
       const res = await this.mail.sendFacturaElectronica({
         to: para,
@@ -326,12 +303,9 @@ export class EntregaDianService implements EntregaDian {
         filename: `${doc.fullNumber}.zip`,
       });
       const enviado = res.sent === true ? true : (res as { ambiguo?: boolean }).ambiguo ? 'ambiguo' : false;
-      await this.model.updateOne({ _id: doc._id }, { $set: { 'entregaContingencia.correoEnviado': enviado } }).exec();
+      await this.docs.marcarCorreoContingencia(documentoId, enviado);
     } catch (err) {
-      await this.model
-        .updateOne({ _id: doc._id }, { $set: { 'entregaContingencia.correoEnviado': false } })
-        .exec()
-        .catch(() => undefined);
+      await this.docs.marcarCorreoContingencia(documentoId, false).catch(() => undefined);
       this.logger.warn(`Documento ${documentoId}: el correo de la contingencia 04 falló (${(err as Error)?.name ?? 'Error'}); se reintenta.`);
     }
   }
@@ -345,9 +319,9 @@ export class EntregaDianService implements EntregaDian {
     TenantContext.currentOrThrow();
     const documentoId = String(docId).slice(0, 64);
     try {
-      const doc = Types.ObjectId.isValid(docId) ? await this.model.findById(docId).exec() : null;
+      const doc = await this.docs.buscarPorId(docId);
       if (!doc) throw new NotFoundException('Documento electrónico no encontrado');
-      assertSedeAccess(user, doc.sedeId.toString());
+      assertSedeAccess(user, String(doc.sedeId));
       if (doc.dianStatus !== 'accepted') {
         throw new BadRequestException('Solo un documento aceptado por la DIAN tiene entrega al adquiriente.');
       }
@@ -371,7 +345,7 @@ export class EntregaDianService implements EntregaDian {
 
   /** Solo rutas y `entregaDian`, y solo si el documento sigue aceptado. */
   private async marcar(documentoId: string, set: Record<string, unknown>): Promise<void> {
-    await this.model.updateOne({ _id: documentoId, dianStatus: 'accepted' }, { $set: set }).exec();
+    await this.docs.marcarEntrega(documentoId, set);
   }
 
   private fecha(v: unknown): Date | undefined {

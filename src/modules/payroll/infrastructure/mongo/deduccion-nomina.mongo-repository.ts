@@ -57,6 +57,16 @@ export class DeduccionNominaMongoRepository implements DeduccionNominaRepository
     return docs.map(plano);
   }
 
+  async listarDeEmpleadoEnCorridas(employeeId: string, corridaIds: readonly string[]): Promise<DeduccionData[]> {
+    if (corridaIds.length === 0) return [];
+    // `appliedRunId` se guarda como ObjectId (el esquema lo deja Mixed): se filtra igual.
+    const docs = await this.model
+      .find({ employeeId, appliedRunId: { $in: corridaIds.map(oid) } })
+      .lean()
+      .exec();
+    return docs.map((d) => aPlano<DeduccionData>(d as unknown as Record<string, unknown>));
+  }
+
   async listarAplicadasDe(corridaId: string): Promise<DeduccionData[]> {
     const docs = await this.model
       .find({ appliedRunId: oid(corridaId), status: 'applied' })

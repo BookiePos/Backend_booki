@@ -19,6 +19,7 @@ import {
 import { enmascararCorreo } from '../../core-auth/application/mail.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 const SEDE = new Types.ObjectId();
 const OTRA_SEDE = new Types.ObjectId();
@@ -80,7 +81,7 @@ function montar(f: Fila | null) {
   const mail = { sendFacturaElectronica: vi.fn(async () => ({ sent: true, id: 're_1' })) };
   const entrega = { entregar: vi.fn(async () => ({ estado: 'completa' })) };
   const audit = { record: vi.fn(async (_r: unknown) => undefined) };
-  const svc = new DocumentoFeVistaService(model as never, storage as never, mail as never, entrega as never, audit as never);
+  const svc = new DocumentoFeVistaService(repoDocumentos(model as never), storage as never, mail as never, entrega as never, audit as never);
   return { svc, updates, storage, mail, entrega, audit, bloquearReserva: () => (permitirReserva = false), fila: filaActual };
 }
 

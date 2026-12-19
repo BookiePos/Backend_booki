@@ -40,6 +40,7 @@ import { StubDian } from '../domain/stub-dian';
 import type { RespuestaDian, TransmisorDian } from '../domain/transmisor-dian';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Orquestación de la transmisión (Fase 4B) con dobles del modelo, del bucket,
@@ -148,7 +149,7 @@ describe('TransmisionDianService', () => {
     `einvoicing/${empresa}/${emisorId}/docs/${String(d._id)}/documento.xml`;
 
   const construir = (arm: { armar: any } = armador) =>
-    new TransmisionDianService(modelo as never, emisores, storage, arm, firmante, proveedor as never, audit as never);
+    new TransmisionDianService(repoDocumentos(modelo as never), emisores, storage, arm, firmante, proveedor as never, audit as never);
 
   beforeEach(() => {
     log = [];
@@ -680,7 +681,7 @@ describe('TransmisionDianService', () => {
         }),
       };
       svc = new TransmisionDianService(
-        modelo as never,
+        repoDocumentos(modelo as never),
         emisores,
         storage,
         armador as never,

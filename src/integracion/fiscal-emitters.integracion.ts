@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import {
   FiscalEmitter,
   FiscalEmitterSchema,
@@ -12,6 +12,8 @@ import {
   type SedeDocument,
 } from '../modules/sedes/infrastructure/schemas/sede.schema';
 import { FiscalEmittersService } from '../modules/einvoicing/application/fiscal-emitters.service';
+import { EmisorFiscalMongoRepository } from '../modules/einvoicing/infrastructure/mongo/emisor-fiscal.mongo-repository';
+import { SedeMongoRepository } from '../modules/sedes/infrastructure/mongo/sede.mongo-repository';
 import { VARIABLE_LLAVE } from '../shared/crypto/secretos';
 import { Entorno, levantarEntorno } from './mongo-real';
 
@@ -34,7 +36,7 @@ describe('fiscal_emitters · un emisor por NIT y secretos cifrados', () => {
     env = await levantarEntorno();
     emisores = env.modelo(FiscalEmitter.name, FiscalEmitterSchema);
     sedes = env.modelo(Sede.name, SedeSchema);
-    svc = new FiscalEmittersService(emisores, sedes, {} as never, {} as never);
+    svc = new FiscalEmittersService(new EmisorFiscalMongoRepository(emisores), new SedeMongoRepository(sedes), {} as never, {} as never);
   });
   afterAll(async () => {
     await env?.cerrar();
@@ -80,7 +82,7 @@ describe('fiscal_emitters · un emisor por NIT y secretos cifrados', () => {
       expect(JSON.stringify(conSecreto)).not.toContain('facturaPin');
       expect(await svc.leerSecreto(ea.id, 'facturaPin')).toBe('pin-real');
 
-      const cruda = await env.baseDe(EMPRESA).collection('fiscal_emitters').findOne({ _id: ea._id });
+      const cruda = await env.baseDe(EMPRESA).collection('fiscal_emitters').findOne({ _id: new Types.ObjectId(ea.id) });
       expect(JSON.stringify(cruda)).not.toContain('pin-real');
 
       const estado = await svc.estadoConfiguracion(ea.id);

@@ -16,6 +16,9 @@ export interface QuincenaNominaRepository {
   /** Las pagadas de ese periodo que incluyen a alguno de esos empleados. */
   listarPagadasConEmpleados(period: string, employeeIds: readonly string[]): Promise<QuincenaData[]>;
 
+  /** Las pagadas de ese periodo que incluyen a ese empleado, completas (con el pago). */
+  listarPagadasDeEmpleado(period: string, employeeId: string): Promise<QuincenaData[]>;
+
   /** Todas las pagadas de ese periodo. */
   listarPagadasDelPeriodo(period: string): Promise<QuincenaData[]>;
 

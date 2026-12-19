@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Los repositorios Mongo importan los esquemas: se neutralizan los decoradores.
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
   return {
@@ -18,6 +19,15 @@ import { Types } from 'mongoose';
 import { LOTE_EMISION_MAX, NominaPeriodoService } from './nomina-periodo.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import {
+  CorridaNominaMongoRepository,
+  DeduccionNominaMongoRepository,
+  LiquidacionMongoRepository,
+  PagoPrestacionMongoRepository,
+  QuincenaNominaMongoRepository,
+  repoDocumentosNomina,
+  repoSedes,
+} from '../testing/repos-sobre-modelos.test';
 
 const SEDE = new Types.ObjectId();
 const OTRA_SEDE = new Types.ObjectId();
@@ -41,7 +51,10 @@ const emp = (id: Types.ObjectId, doc: string) => {
   // El servicio de empleados entrega objetos planos (id y sede como cadena).
   return { id: id.toString(), _id: id.toString(), docNumber: doc, firstName: 'N', lastName: 'A', sedeId: SEDE.toString() };
 };
-const lean = <T>(v: T) => ({ lean: () => ({ exec: async () => v }), exec: async () => v, sort: () => ({ exec: async () => v }) });
+const lean = <T>(v: T): any => {
+  const q: any = { lean: () => q, select: () => q, sort: () => q, limit: () => q, exec: async () => v };
+  return q;
+};
 
 const SEDE2 = new Types.ObjectId();
 
@@ -67,18 +80,20 @@ function armar(corridas: any[], docs: any[] = [], sedesEmisor: Types.ObjectId[] 
     updateOne: () => ({ exec: async () => undefined }),
   };
   const s = new NominaPeriodoService(
-    docsModel as any,
-    { find: () => lean(corridas) } as any,
-    { find: () => lean([]) } as any,
-    { find: () => lean(sedesEmisor.map((_id) => ({ _id }))) } as any,
+    repoDocumentosNomina(docsModel),
+    new CorridaNominaMongoRepository({ find: () => lean(corridas) } as never),
+    new DeduccionNominaMongoRepository({ find: () => lean([]) } as never),
+    repoSedes({ find: () => lean(sedesEmisor.map((_id) => ({ _id }))) }),
     { list: async () => [emp(E1, '111'), emp(E2, '222'), emp(E3, '333')] } as any,
     { obtenerPorSede: async () => EMISOR } as any,
     { emitir } as any,
     { record: async (r: any) => auditoria.push(r) } as any,
     { number: async (_k: string, fallback: number) => fallback } as any,
-    { findOne: (f: any) => lean(liquidaciones.find((l) => l.employeeId === f.employeeId && l.estado === f.estado) ?? null) } as any,
-    { find: () => lean(prestaciones) } as any,
-    { find: () => lean([]) } as any,
+    new LiquidacionMongoRepository({
+      findOne: (f: any) => lean(liquidaciones.find((l) => l.employeeId === f.employeeId && l.estado === f.estado) ?? null),
+    } as never),
+    new PagoPrestacionMongoRepository({ find: () => lean(prestaciones) } as never),
+    new QuincenaNominaMongoRepository({ find: () => lean([]) } as never),
   );
   return { s, emitir, auditoria, consultas };
 }

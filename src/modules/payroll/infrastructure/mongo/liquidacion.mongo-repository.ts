@@ -38,6 +38,14 @@ export class LiquidacionMongoRepository implements LiquidacionRepository {
     return doc ? aPlano<LiquidacionData>(doc as unknown as Record<string, unknown>) : null;
   }
 
+  async buscarAprobadaConRetiroEntre(employeeId: string, desde: string, hasta: string): Promise<LiquidacionData | null> {
+    const doc = await this.model
+      .findOne({ employeeId, estado: 'aprobada', fechaRetiro: { $gte: desde, $lte: hasta } })
+      .lean()
+      .exec();
+    return doc ? aPlano<LiquidacionData>(doc as unknown as Record<string, unknown>) : null;
+  }
+
   async listarVigentesDelRetiro(desde: string, hasta: string): Promise<LiquidacionData[]> {
     const docs = await this.model
       .find({ fechaRetiro: { $gte: desde, $lte: hasta }, estado: { $in: ['borrador', 'aprobada'] } })

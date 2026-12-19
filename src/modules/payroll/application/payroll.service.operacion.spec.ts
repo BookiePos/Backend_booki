@@ -8,18 +8,6 @@ import { Types } from 'mongoose';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 
-vi.mock('@nestjs/mongoose', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
-  return {
-    ...actual,
-    Prop: () => () => undefined,
-    Schema: () => () => undefined,
-    SchemaFactory: {
-      createForClass: () => ({ index: () => undefined, pre: () => undefined }),
-    },
-  };
-});
-
 import { PayrollService } from './payroll.service';
 import { PayrollController } from '../infrastructure/payroll.controller';
 import { DEFAULT_PAYROLL_SETTINGS } from '../domain/payroll.constants';
@@ -95,20 +83,19 @@ function armar(o: {
   ]);
   for (const cambiadas of o.aplicadas ?? []) deductions.aplicarACorrida.mockResolvedValueOnce(cambiadas);
   for (const v of o.aplicadaVenta ?? []) deductions.buscarAplicadaDeVenta.mockResolvedValueOnce(v as never);
-  // Falso del modelo de nómina electrónica (aún de einvoicing): aplica los filtros de igualdad que usa la consulta.
+  // Falso del repositorio de documentos de nómina electrónica (de einvoicing): los aceptados del
+  // trabajador, el mes y el NIT, como la consulta real.
   const nominaElectronica = {
-    find: vi.fn((f: Record<string, any>) => {
-      const rows = (o.nominaEl ?? []).filter(
+    aceptadosDeEmpleado: vi.fn(async (employeeId: string, nitNorm: string, periodo: string) =>
+      (o.nominaEl ?? []).filter(
         (d) =>
-          String(d.empleado?.employeeId) === String(f['empleado.employeeId']) &&
-          d.emisor?.nitNorm === f['emisor.nitNorm'] &&
-          d.periodo === f.periodo &&
-          f.tipoXml.$in.includes(d.tipoXml) &&
-          d.dianStatus === f.dianStatus,
-      );
-      const q: any = { select: () => q, lean: () => q, exec: () => Promise.resolve(rows) };
-      return q;
-    }),
+          String(d.empleado?.employeeId) === employeeId &&
+          d.emisor?.nitNorm === nitNorm &&
+          d.periodo === periodo &&
+          ['102', '103'].includes(d.tipoXml) &&
+          d.dianStatus === 'accepted',
+      ),
+    ),
   };
   const mail = { sendPayslip: vi.fn(async () => ({ sent: true, id: 'm1' })) };
   const params = {
@@ -382,9 +369,7 @@ describe('PayrollService · colilla por correo', () => {
       run.slips[0]!.breakdown = breakdown;
       const { service, nominaElectronica } = armar({ run, nominaEl: [], emp: empleado({ id: eid.toHexString() }) });
       await service.sendSlip(run.id, eid.toHexString());
-      expect(nominaElectronica.find).toHaveBeenCalledWith(
-        expect.objectContaining({ 'emisor.nitNorm': NIT, periodo: '2026-09' }),
-      );
+      expect(nominaElectronica.aceptadosDeEmpleado).toHaveBeenCalledWith(eid.toHexString(), NIT, '2026-09');
     });
   });
 });

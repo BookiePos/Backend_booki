@@ -16,6 +16,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { EinvoicingService, sinCamposInternos } from './einvoicing.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /** `GET /einvoicing` y `GET /einvoicing/:id` no devuelven rutas internas del bucket. */
 describe('EinvoicingService · respuesta sin campos internos', () => {
@@ -71,7 +72,7 @@ describe('EinvoicingService · respuesta sin campos internos', () => {
       exec: async () => docs,
     };
     const model: any = { find: () => cadena, findById: () => ({ select: () => ({ exec: async () => docs[0] }) }) };
-    return new EinvoicingService(model, {} as never, {} as never, {} as never, {} as never, {} as never);
+    return new EinvoicingService(repoDocumentos(model), {} as never, {} as never, {} as never, {} as never, {} as never);
   };
 
   it('get() devuelve el documento sin xmlOriginalPath ni rutas', async () => {

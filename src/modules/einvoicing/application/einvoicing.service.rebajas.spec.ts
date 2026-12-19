@@ -15,11 +15,13 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
   };
 });
 
+import { aPlano } from '../infrastructure/mongo/plano';
 import { EinvoicingService } from './einvoicing.service';
 import { documentoDeVenta } from '../domain/documento-venta';
 import { prepararNotaUbl } from '../domain/ubl/nota-de-documento';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Emisión de la nota de una devolución o anulación (Fase 6B): FEV → 91 con
@@ -129,7 +131,7 @@ describe('EinvoicingService · rebajas y notas sin referencia (Fase 6C)', () => 
       obtenerPorSede: vi.fn(async () => ({ id: 'e1', tipoAmbiente: '2' })),
       leerSecreto: vi.fn(async () => pin),
     };
-    svc = new EinvoicingService(model, counters, sales, sedes as any, businesses, emisores as any);
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters), sales, sedes as any, businesses, emisores as any);
   });
 
   const enTenant = <T>(fn: () => Promise<T>) => TenantContext.run({ businessId: 'b1', dbName: 'biz_b1' }, fn);
@@ -259,7 +261,7 @@ describe('EinvoicingService · rebajas y notas sin referencia (Fase 6C)', () => 
 
     it('idempotente por operación: devuelve la nota ya emitida', async () => {
       porOrigen = { _id: new Types.ObjectId(), dianStatus: 'draft', fullNumber: 'NC9' };
-      await expect(pedir()).resolves.toBe(porOrigen);
+      await expect(pedir()).resolves.toMatchObject(aPlano(porOrigen));
       expect(model.create).not.toHaveBeenCalled();
     });
   });

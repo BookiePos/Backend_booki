@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { EinvoicingService } from './einvoicing.service';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /** `GET /einvoicing/resolutions` expone el corte guardado del talonario, solo en la de contingencia. */
 describe('EinvoicingService · resolutionStatus', () => {
@@ -23,7 +24,7 @@ describe('EinvoicingService · resolutionStatus', () => {
   function montar(sede: Record<string, unknown>) {
     const counters = { findById: vi.fn(() => ({ exec: async () => null })) };
     const sedes = { listConClaves: vi.fn(async () => [{ id: 's1', code: 'S1', name: 'Sede', ...sede }]) };
-    return new EinvoicingService({} as any, counters as any, {} as any, sedes as any, {} as any, {} as any);
+    return new EinvoicingService({} as any, repoFolios(counters as any), {} as any, sedes as any, {} as any, {} as any);
   }
 
   it('la resolución de contingencia trae el corteTalonario guardado', async () => {
@@ -62,7 +63,7 @@ describe('EinvoicingService · notasPorTransmitirDeContingencia', () => {
         return c;
       }),
     };
-    return { svc: new EinvoicingService(model as any, {} as any, {} as any, {} as any, {} as any, {} as any), consultas };
+    return { svc: new EinvoicingService(repoDocumentos(model as any), {} as any, {} as any, {} as any, {} as any, {} as any), consultas };
   }
 
   it('solo salen los de contingencia, con sus notas sin aceptar', async () => {

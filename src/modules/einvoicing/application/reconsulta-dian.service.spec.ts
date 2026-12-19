@@ -16,6 +16,7 @@ import { TransmisionDianService } from './transmision-dian.service';
 import { NominaElectronicaService } from './nomina-electronica.service';
 import { HabilitacionNominaService } from './habilitacion-nomina.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
+import { repoDocumentos, repoDocumentosNomina, repoHabilitacionNomina } from '../testing/repos-sobre-modelos.test';
 import { REPOSO_RECONSULTA_MS, cifrasVacias } from '../domain/reconsulta';
 
 const biz = (id: string) => ({ id, dbName: `biz_${id}`, tipoNegocio: 'retail' });
@@ -147,7 +148,7 @@ describe('reconsultarPendientes de los servicios (camino de sistema)', () => {
   const armar = (Clase: any, ids: string[], ejecutar: (id: string) => Promise<any>) => {
     const s = Object.create(Clase.prototype);
     const m = modelo(ids);
-    s.model = m;
+    s.docs = Clase === TransmisionDianService ? repoDocumentos(m) : repoDocumentosNomina(m);
     s.logger = { error: vi.fn(), warn: vi.fn() };
     s.audit = { record: vi.fn(async () => undefined) };
     s.ejecutar = ejecutar;
@@ -262,7 +263,7 @@ describe('reconsultarPendientes de los servicios (camino de sistema)', () => {
         return { estado: 'en_curso', documentos: [], resumen: { aceptados: 1 } };
       };
       const q: any = { sort: () => q, exec: async () => [fila(['enviado', 'pendiente'])] };
-      s.model = { find: () => q };
+      s.sets = repoHabilitacionNomina({ find: () => q });
       const r = await TenantContext.run(ctx, () => s.avanzarEnCurso(10, { ahora }));
       expect(r.revisados).toBe(1);
       expect(llamadas.every((l) => l[1] === false)).toBe(true);

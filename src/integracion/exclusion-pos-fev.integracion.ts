@@ -8,6 +8,8 @@ import {
 } from '../modules/einvoicing/infrastructure/schemas/electronic-document.schema';
 import { Counter, type CounterDocument } from '../modules/sales/infrastructure/schemas/counter.schema';
 import { EinvoicingService } from '../modules/einvoicing/application/einvoicing.service';
+import { DocumentoElectronicoMongoRepository } from '../modules/einvoicing/infrastructure/mongo/documento-electronico.mongo-repository';
+import { FolioMongoRepository } from '../modules/einvoicing/infrastructure/mongo/folio.mongo-repository';
 import { INDICE_EXCLUSION_FISCAL } from '../modules/einvoicing/domain/consecutivo-unico';
 import { Entorno, levantarEntorno } from './mongo-real';
 
@@ -46,8 +48,8 @@ describe('electronic_documents · exclusión POS/FEV e idempotencia del POS', ()
 
   const servicio = (saleId: Types.ObjectId) =>
     new EinvoicingService(
-      docs,
-      counters,
+      new DocumentoElectronicoMongoRepository(docs),
+      new FolioMongoRepository(counters),
       { getOrFail: async () => venta(saleId) } as never,
       { findOrFail: async () => sede, leerClaveTecnica: async () => 'clave' } as never,
       { consumeDocument: vi.fn(async () => 'monthly'), refundDocument: vi.fn(async () => undefined), findById: async () => null } as never,

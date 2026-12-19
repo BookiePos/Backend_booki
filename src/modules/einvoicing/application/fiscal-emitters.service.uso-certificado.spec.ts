@@ -17,6 +17,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { FiscalEmittersService } from './fiscal-emitters.service';
 import { FirmanteP12 } from './transmision-dian.puertos';
 import { cifrar, contextoSecreto, VARIABLE_LLAVE } from '../../../shared/crypto/secretos';
+import { repoEmisores } from '../testing/repos-sobre-modelos.test';
 
 const PASSWORD = 'clave-p12-que-no-debe-salir';
 
@@ -35,6 +36,7 @@ describe('FiscalEmittersService.cargarCertificado · auditoría del uso de la fi
   beforeEach(() => {
     process.env[VARIABLE_LLAVE] = randomBytes(32).toString('base64');
     emisor = {
+      _id: emisorId,
       id: emisorId,
       certPath: `x/${emisorId}/cert-1.p12`,
       certHuella: 'HUELLA-ABC',
@@ -46,7 +48,7 @@ describe('FiscalEmittersService.cargarCertificado · auditoría del uso de la fi
     };
     storage = { leerCertificado: vi.fn(async () => Buffer.from('p12')) };
     audit = { record: vi.fn(async () => undefined) };
-    svc = new FiscalEmittersService(model, {} as any, storage as never, audit as never);
+    svc = new FiscalEmittersService(repoEmisores(model), {} as any, storage as never, audit as never);
   });
 
   afterEach(() => {

@@ -18,6 +18,7 @@ import { EinvoicingStorageService } from '../../../shared/storage/einvoicing-sto
 import type { RespuestaDian, TransmisorDian } from '../domain/transmisor-dian';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Contingencia en la transmisión (Fase 9): reintentos y declaración de la
@@ -176,7 +177,7 @@ describe('TransmisionDianService · contingencia (Fase 9)', () => {
       rangos: vi.fn(),
     } as never;
     const proveedor = { para: vi.fn(async () => transmisor) };
-    svc = new TransmisionDianService(modelo as never, emisores as never, storage, armador as never, firmante as never, proveedor as never, audit as never);
+    svc = new TransmisionDianService(repoDocumentos(modelo as never), emisores as never, storage, armador as never, firmante as never, proveedor as never, audit as never);
     svc.esperar = async (ms) => {
       esperas.push(ms);
     };
@@ -276,7 +277,7 @@ describe('TransmisionDianService · contingencia (Fase 9)', () => {
     it('conserva el XML original aparte y la 04 entrega al adquiriente al declararse (punto 4)', async () => {
       const entrega = { entregar: vi.fn(), entregarContingencia: vi.fn(async () => ({ estado: 'contingencia' })) };
       const conEntrega = new TransmisionDianService(
-        modelo as never,
+        repoDocumentos(modelo as never),
         (svc as any).emisores,
         (svc as any).storage,
         armador as never,
@@ -423,7 +424,7 @@ describe('TransmisionDianService · contingencia (Fase 9)', () => {
     it('la cola reintenta la entrega de la 04 (idempotente) antes de transmitir; un 08 no', async () => {
       const entrega = { entregar: vi.fn(), entregarContingencia: vi.fn(async () => ({ estado: 'ya_entregada' })) };
       const conEntrega = new TransmisionDianService(
-        modelo as never,
+        repoDocumentos(modelo as never),
         (svc as any).emisores,
         (svc as any).storage,
         armador as never,

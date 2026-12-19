@@ -21,6 +21,7 @@ import { CODIGOS_SIN_VEREDICTO, estadoTrasRespuesta } from '../domain/estado-dia
 import { enColaDeReenvio, salioDeLaCola } from '../domain/reconsulta';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Fase 9: las notas crédito y débito NO tienen contingencia (ni 03 ni 04). Si
@@ -188,7 +189,7 @@ describe('Notas sin contingencia: cola y reenvío del mismo XML (Fase 9)', () =>
     } as never;
     const proveedor = { para: vi.fn(async () => transmisor) };
     svc = new TransmisionDianService(
-      modelo as never,
+      repoDocumentos(modelo as never),
       emisores as never,
       storage,
       armador as never,

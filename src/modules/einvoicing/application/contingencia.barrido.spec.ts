@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { ContingenciaBarrido } from './contingencia.barrido';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /** Alerta diaria de contingencia (Fase 9): por empresa, frente al plazo de 48 h. */
 describe('ContingenciaBarrido', () => {
@@ -50,7 +51,7 @@ describe('ContingenciaBarrido', () => {
         return { total: ventas.length, ventas };
       }),
     };
-    const b = new ContingenciaBarrido(model, { listActive: vi.fn(async () => empresas) } as never, sales as never);
+    const b = new ContingenciaBarrido(repoDocumentos(model), { listActive: vi.fn(async () => empresas) } as never, sales as never);
     return { b, vistos };
   }
 

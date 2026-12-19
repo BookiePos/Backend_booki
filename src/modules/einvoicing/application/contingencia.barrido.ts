@@ -1,10 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
-  ElectronicDocument,
-  type ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
 import { BusinessService } from '../../control/application/business.service';
 import { SalesService } from '../../sales/application/sales.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
@@ -14,7 +12,6 @@ import {
   estadoPlazo,
   esTipoContingencia,
   PLAZO_TRANSMISION_HORAS,
-  type ContingenciaDocumento,
   type FasePlazo,
 } from '../domain/contingencia';
 
@@ -72,8 +69,8 @@ export class ContingenciaBarrido {
   private running = false;
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
     private readonly businesses: BusinessService,
     private readonly sales: SalesService,
   ) {}
@@ -134,17 +131,10 @@ export class ContingenciaBarrido {
 
   private async revisarEmpresa(businessId: string, ahora: Date): Promise<CifrasContingencia> {
     const c = vacias();
-    const abiertos = { 'contingencia.tipo': { $exists: true }, 'contingencia.cerradaAt': null };
     // El total, sin tope; la clasificación por plazo, sobre los más viejos.
-    c.abiertas = await this.model.countDocuments(abiertos).exec();
+    c.abiertas = await this.docs.contarContingenciasAbiertas();
     if (c.abiertas === 0) return this.revisarVentas(businessId, ahora, c);
-    const docs = (await this.model
-      .find(abiertos)
-      .select({ fullNumber: 1, dianStatus: 1, contingencia: 1 })
-      .sort({ 'contingencia.declaradaAt': 1 })
-      .limit(TOPE_POR_EMPRESA)
-      .lean()
-      .exec()) as unknown as { _id?: unknown; fullNumber?: string; dianStatus?: string; contingencia?: ContingenciaDocumento }[];
+    const docs = await this.docs.contingenciasAbiertas(TOPE_POR_EMPRESA);
     const urgentes: string[] = [];
     const rechazados: string[] = [];
     for (const d of docs) {
@@ -177,18 +167,9 @@ export class ContingenciaBarrido {
     }
     // Notas RECHAZADAS de estos documentos: detienen las siguientes (orden) y
     // las tiene que corregir una persona. Cuentan como rechazadas.
-    const ids = docs.map((d) => d._id).filter((id) => id != null);
+    const ids = docs.map((d) => d.id).filter((id): id is string => id != null);
     if (ids.length > 0) {
-      const notas = (await this.model
-        .find({
-          type: { $in: ['credit_note' as const, 'debit_note' as const] },
-          dianStatus: 'rejected' as const,
-          referenceId: { $in: ids as never[] },
-        })
-        .select({ fullNumber: 1, referenceNumber: 1 })
-        .limit(TOPE_POR_EMPRESA)
-        .lean()
-        .exec()) as unknown as { fullNumber?: string; referenceNumber?: string }[];
+      const notas = await this.docs.notasRechazadasDe(ids, TOPE_POR_EMPRESA);
       c.rechazadas += notas.length;
       for (const n of notas) rechazados.push(`nota ${n.fullNumber ?? '?'} de ${n.referenceNumber ?? '?'}`);
     }

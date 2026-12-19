@@ -7,13 +7,13 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types, type UpdateQuery } from 'mongoose';
 import {
-  PayrollEDocument,
-  type PayrollEDocumentDocument,
-} from '../infrastructure/schemas/payroll-e-document.schema';
-import { Counter, type CounterDocument } from '../../sales/infrastructure/schemas/counter.schema';
+  DOCUMENTO_NOMINA_REPOSITORY,
+  type DocumentoNominaRepository,
+} from '../domain/repositories/documento-nomina.repository';
+import type { DocumentoNominaData, IdentidadDocumentoNomina } from '../domain/documento-nomina';
+import type { CambioDocumento } from '../domain/documento-electronico';
+import { FOLIO_REPOSITORY, type FolioRepository } from '../domain/repositories/folio.repository';
 import type { DianStatus } from '../domain/einvoicing.constants';
 import { assertTransicion, estadoTrasRespuesta } from '../domain/estado-dian';
 import type { RespuestaDian, TransmisorDian } from '../domain/transmisor-dian';
@@ -39,7 +39,6 @@ import {
   MARGEN_PLAZO_RECONSULTA_MS,
   cifrasVacias,
   esRechazoDeRegla,
-  filtroColaReconsulta,
   salioDeLaCola,
   type CifrasReconsulta,
 } from '../domain/reconsulta';
@@ -110,10 +109,10 @@ export class NominaElectronicaService {
   private readonly logger = new Logger(NominaElectronicaService.name);
 
   constructor(
-    @InjectModel(PayrollEDocument.name)
-    private readonly model: Model<PayrollEDocumentDocument>,
-    @InjectModel(Counter.name)
-    private readonly counters: Model<CounterDocument>,
+    @Inject(DOCUMENTO_NOMINA_REPOSITORY)
+    private readonly docs: DocumentoNominaRepository,
+    @Inject(FOLIO_REPOSITORY)
+    private readonly folios: FolioRepository,
     private readonly emisores: FiscalEmittersService,
     private readonly storage: EinvoicingStorageService,
     @Inject(FIRMANTE_DIAN) private readonly firmante: FirmanteDian,
@@ -215,20 +214,14 @@ export class NominaElectronicaService {
     TenantContext.currentOrThrow();
     const ahora = opts.ahora ?? new Date();
     const cifras = cifrasVacias();
-    const docs = await this.model
-      // La nómina no tiene contingencia (Fase 9): lo enviado sin veredicto y lo
-      // firmado que no llegó a salir esperan aquí hasta que la DIAN responda.
-      .find(filtroColaReconsulta(ahora))
-      .sort({ reconsultadoAt: 1, enviadoAt: 1 })
-      .limit(Math.max(0, limite))
-      .select('_id')
-      .exec();
-    for (const { _id } of docs) {
+    // La nómina no tiene contingencia (Fase 9): lo enviado sin veredicto y lo
+    // firmado que no llegó a salir esperan aquí hasta que la DIAN responda.
+    const docs = await this.docs.colaReconsulta(ahora, Math.max(0, limite));
+    for (const { id: docId } of docs) {
       if (opts.hasta !== undefined && Date.now() + MARGEN_PLAZO_RECONSULTA_MS > opts.hasta) break;
-      const docId = String(_id);
       cifras.revisados++;
       // Se marca antes de intentar, también si queda omitido: pasa al final de la cola.
-      await this.model.updateOne({ _id }, { $set: { reconsultadoAt: new Date() } }).exec();
+      await this.docs.marcarReconsultado(docId);
       try {
         const r = await this.transmitirExistente(await this.cargar(docId));
         if (salioDeLaCola(r.dianStatus)) cifras.avanzados++;
@@ -274,7 +267,7 @@ export class NominaElectronicaService {
 
     // 2. ¿Qué documento es? (idempotencia) y a quién corrige.
     const ident = await this.identificar(modelo, tipoXml, emisor.nitNorm);
-    const existente = await this.model.findOne(ident.filtro).exec();
+    const existente = await this.docs.buscarPorIdentidad(ident.identidad);
     if (existente) {
       if (existente.dianStatus === 'accepted') {
         await this.repararCierre(existente);
@@ -304,23 +297,21 @@ export class NominaElectronicaService {
         throw new BadRequestException('El documento del trabajador o el periodo del modelo no son válidos.');
       }
       return {
-        filtro: { 'emisor.nitNorm': nitNorm, periodo, 'empleado.docNumber': docNumber, tipoXml, vigente: true },
+        identidad: { clase: 'individual', nitNorm, periodo, docNumber, tipoXml } as IdentidadDocumentoNomina,
         periodo,
         empleado: {
           docType: t.tipoDocumento,
           docNumber,
           name: [t.primerNombre, t.otrosNombres, t.primerApellido, t.segundoApellido].filter(Boolean).join(' '),
         },
-        predecesor: undefined as { documentId?: Types.ObjectId; numero: string; cune: string; fecha: string } | undefined,
-        predecesorDoc: null as PayrollEDocumentDocument | null,
-        raizId: undefined as Types.ObjectId | undefined,
+        predecesor: undefined as { documentId?: string; numero: string; cune: string; fecha: string } | undefined,
+        predecesorDoc: null as DocumentoNominaData | null,
+        raizId: undefined as string | undefined,
       };
     }
 
     const pred = modelo.predecesor;
-    const predecesorDoc = await this.model
-      .findOne({ 'emisor.nitNorm': nitNorm, cune: pred.cune })
-      .exec();
+    const predecesorDoc = await this.docs.buscarPorCune(nitNorm, pred.cune);
     let periodo: string | undefined;
     let empleado: { docType?: string; docNumber?: string; name?: string } | undefined;
     if (modelo.tipoNota === TipoNota.Reemplazar) {
@@ -346,18 +337,18 @@ export class NominaElectronicaService {
       );
     }
     return {
-      filtro: {
-        'emisor.nitNorm': nitNorm,
-        'predecesor.cune': pred.cune,
+      identidad: {
+        clase: 'ajuste',
+        nitNorm,
+        predecesorCune: pred.cune,
         tipoXml,
         tipoNota: modelo.tipoNota,
-        vigente: true,
-      },
+      } as IdentidadDocumentoNomina,
       periodo: periodo!,
       empleado: empleado!,
-      predecesor: { documentId: predecesorDoc?._id as Types.ObjectId | undefined, ...pred },
+      predecesor: { documentId: predecesorDoc?.id, ...pred },
       predecesorDoc,
-      raizId: predecesorDoc ? ((predecesorDoc.raizId ?? predecesorDoc._id) as Types.ObjectId) : undefined,
+      raizId: predecesorDoc ? (predecesorDoc.raizId ?? predecesorDoc.id) : undefined,
     };
   }
 
@@ -374,7 +365,7 @@ export class NominaElectronicaService {
    */
   private async verificarAjustable(
     ident: Awaited<ReturnType<NominaElectronicaService['identificar']>>,
-    existente?: PayrollEDocumentDocument,
+    existente?: DocumentoNominaData,
   ): Promise<void> {
     let pred = ident.predecesorDoc;
     if (!pred) return;
@@ -382,9 +373,7 @@ export class NominaElectronicaService {
       await this.repararCierre(pred);
       pred = await this.cargar(String(pred._id));
     }
-    let ocupante = await this.model
-      .findOne({ 'emisor.nitNorm': pred.emisor.nitNorm, 'predecesor.cune': pred.cune, tipoXml: '103', ocupaPredecesor: true })
-      .exec();
+    let ocupante = await this.docs.ajusteQueOcupa(String(pred.emisor.nitNorm), pred.cune);
     if (ocupante && String(ocupante._id) !== String(existente?._id) && ocupante.pendienteCierrePredecesor) {
       // Un ajuste aceptado cuyo cierre quedó pendiente: se repara antes de decidir.
       await this.repararCierre(ocupante);
@@ -399,7 +388,7 @@ export class NominaElectronicaService {
     return new ConflictException('Ya hay un ajuste en curso o aceptado sobre ese documento.');
   }
 
-  private assertEsCabezaDeCadena(pred: PayrollEDocumentDocument): void {
+  private assertEsCabezaDeCadena(pred: DocumentoNominaData): void {
     if (pred.dianStatus !== 'accepted') {
       throw new BadRequestException('El documento que se quiere ajustar todavía no fue aceptado por la DIAN.');
     }
@@ -439,10 +428,11 @@ export class NominaElectronicaService {
         await this.devolverNumero(counterId, numero);
         throw this.errorDeArmado(err);
       }
-      let doc: PayrollEDocumentDocument;
+      let doc: DocumentoNominaData;
       try {
-        doc = await this.model.create({
-          sedeId: new Types.ObjectId(sedeId),
+        // Ids en cadena: el repositorio guarda sedeId, predecesor y raíz como ObjectId.
+        doc = await this.docs.crear({
+          sedeId,
           emisor: { name: emisor.razonSocial, nit: emisor.nit, nitNorm: emisor.nitNorm, nitDv: emisor.nitDv },
           empleado: ident.empleado,
           periodo: ident.periodo,
@@ -482,12 +472,12 @@ export class NominaElectronicaService {
         if (nombre === 'consecutivo') throw new ConflictException('No se pudo reservar el consecutivo de nómina.');
         if (nombre === 'ajuste') {
           // Otro 103 se quedó con el predecesor: si es el mismo ajuste, se devuelve el suyo; si es de otro tipo, 409.
-          const mismo = await this.model.findOne(ident.filtro).exec();
+          const mismo = await this.docs.buscarPorIdentidad(ident.identidad);
           if (!mismo) throw this.ajusteEnCurso();
           return this.resultado(mismo, false, 'EN_CURSO', ['Otra emisión de este documento está en curso.']);
         }
         // Carrera: otra emisión del mismo documento ganó. Se devuelve el suyo, sin renumerar.
-        const ganador = await this.model.findOne(ident.filtro).exec();
+        const ganador = await this.docs.buscarPorIdentidad(ident.identidad);
         if (!ganador) throw err;
         return this.resultado(ganador, false, 'EN_CURSO', ['Otra emisión de este documento está en curso.']);
       }
@@ -501,7 +491,7 @@ export class NominaElectronicaService {
 
   /** Borrador, rechazado o firmado sin XML: se vuelve a armar con el MISMO número. */
   private async regenerarYTransmitir(
-    existente: PayrollEDocumentDocument,
+    existente: DocumentoNominaData,
     modelo: ModeloNomina,
     ctx: ContextoNomina,
     emisorId: string,
@@ -518,7 +508,7 @@ export class NominaElectronicaService {
       } catch (err) {
         throw this.errorDeArmado(err);
       }
-      let actualizado: PayrollEDocumentDocument;
+      let actualizado: DocumentoNominaData;
       try {
         actualizado = await this.escribirOFallar(String(existente._id), existente.dianStatus, bloqueo.id, {
         $set: {
@@ -566,7 +556,7 @@ export class NominaElectronicaService {
    * queda en borrador con su número (el reintento lo reutiliza).
    */
   private async firmarGuardarYTransmitir(
-    doc: PayrollEDocumentDocument,
+    doc: DocumentoNominaData,
     cune: string,
     xml: string,
     bloqueo: string,
@@ -601,7 +591,7 @@ export class NominaElectronicaService {
   // ── Transmisión ────────────────────────────────────────────────────────────
 
   /** Documento ya generado: reenvía el MISMO XML firmado o consulta si ya está en vuelo con trackId. */
-  private async transmitirExistente(doc: PayrollEDocumentDocument): Promise<ResultadoNominaElectronica> {
+  private async transmitirExistente(doc: DocumentoNominaData): Promise<ResultadoNominaElectronica> {
     if (doc.dianStatus === 'accepted') {
       await this.repararCierre(doc);
       return this.resultado(doc, false, undefined, ['El documento ya fue aceptado por la DIAN.']);
@@ -646,7 +636,7 @@ export class NominaElectronicaService {
    * de la red; el veredicto se aplica con la máquina de estados.
    */
   private async enviarConBloqueo(
-    inicial: PayrollEDocumentDocument,
+    inicial: DocumentoNominaData,
     xmlFirmado: string,
     bloqueo: string,
     bloqueoHasta: Date,
@@ -681,7 +671,7 @@ export class NominaElectronicaService {
 
   /** Consulta en la DIAN un documento en vuelo y aplica el veredicto. */
   private async consultarVeredicto(
-    doc: PayrollEDocumentDocument,
+    doc: DocumentoNominaData,
     transmisor: TransmisorDian,
     bloqueoHasta: Date,
     bloqueo?: string,
@@ -693,7 +683,7 @@ export class NominaElectronicaService {
   }
 
   private async aplicarVeredicto(
-    doc: PayrollEDocumentDocument,
+    doc: DocumentoNominaData,
     r: RespuestaDian,
     transmitido: boolean,
     bloqueo?: string,
@@ -708,20 +698,14 @@ export class NominaElectronicaService {
       // Un rechazo suelta el predecesor: se puede corregir (mismo tipo) o cambiar de idea.
       if (doc.tipoXml === '103') set.ocupaPredecesor = false;
     }
-    const update: UpdateQuery<PayrollEDocumentDocument> = { $set: set };
+    const update: CambioDocumento = { $set: set };
     if (destino === 'accepted') {
       update.$unset = { rechazoMotivo: '' };
       // Un 103 aceptado deja anotado, en la misma escritura, que falta cerrar su cadena.
       if (doc.tipoXml === '103') set.pendienteCierrePredecesor = true;
     }
     // Sin bloqueo (consulta): solo si sigue en vuelo; el veredicto es final y se aplica una vez.
-    const final = await this.model
-      .findOneAndUpdate(
-        { _id: docId, dianStatus: 'sent', ...(bloqueo ? { bloqueoTransmision: bloqueo } : {}) },
-        update,
-        { returnDocument: 'after' },
-      )
-      .exec();
+    const final = await this.docs.aplicarVeredicto(docId, bloqueo, update);
     if (!final) {
       this.logger.error(`Nómina ${docId}: no se pudo guardar el veredicto (${destino}); queda en vuelo.`);
       return this.resultado(doc, transmitido, r.codigo, r.mensajes);
@@ -738,23 +722,18 @@ export class NominaElectronicaService {
    * Si falla, el 103 conserva `pendienteCierrePredecesor` y el siguiente
    * `consultar`/`transmitir`/`emitir` lo repara.
    */
-  private async repararCierre(doc: PayrollEDocumentDocument): Promise<void> {
+  private async repararCierre(doc: DocumentoNominaData): Promise<void> {
     if (doc.tipoXml !== '103' || !doc.pendienteCierrePredecesor) return;
     try {
       const predId = doc.predecesor?.documentId;
       if (doc.tipoNota === TipoNota.Eliminar) {
         const raiz = doc.raizId ?? predId;
-        if (raiz) {
-          await this.model
-            .updateMany({ $or: [{ _id: raiz }, { raizId: raiz }] }, { $set: { vigente: false, superado: true } })
-            .exec();
-        }
+        if (raiz) await this.docs.cerrarCadena(String(raiz));
       } else if (predId) {
         // El 102 raíz sigue ocupando el mes (vigente); un 103 superado deja de serlo.
-        await this.model.updateOne({ _id: predId }, { $set: { superado: true } }).exec();
-        await this.model.updateOne({ _id: predId, tipoXml: '103' }, { $set: { vigente: false } }).exec();
+        await this.docs.superarPredecesor(String(predId));
       }
-      await this.model.updateOne({ _id: doc._id }, { $unset: { pendienteCierrePredecesor: '' } }).exec();
+      await this.docs.quitarPendienteCierre(doc.id);
     } catch (err) {
       this.logger.warn(
         `Nómina ${String(doc._id)}: no se pudo cerrar la cadena (${(err as Error).name}); queda pendiente y se repara luego.`,
@@ -822,36 +801,30 @@ export class NominaElectronicaService {
 
   // ── Persistencia condicionada ──────────────────────────────────────────────
 
-  private async cargar(docId: string): Promise<PayrollEDocumentDocument> {
-    const doc = Types.ObjectId.isValid(docId) ? await this.model.findById(docId).exec() : null;
+  private async cargar(docId: string): Promise<DocumentoNominaData> {
+    const doc = await this.docs.buscarPorId(docId);
     if (!doc) throw new NotFoundException('Documento de nómina electrónica no encontrado');
     return doc;
   }
 
   private async tomarBloqueo(
-    doc: PayrollEDocumentDocument,
-  ): Promise<{ id: string; doc: PayrollEDocumentDocument } | null> {
+    doc: DocumentoNominaData,
+  ): Promise<{ id: string; doc: DocumentoNominaData } | null> {
     const id = randomUUID();
     const ahora = new Date();
-    const tomado = await this.model
-      .findOneAndUpdate(
-        {
-          _id: doc._id,
-          dianStatus: doc.dianStatus,
-          $or: [{ bloqueoTransmision: null }, { bloqueoHasta: { $lte: ahora } }],
-        },
-        { $set: { bloqueoTransmision: id, bloqueoHasta: new Date(ahora.getTime() + BLOQUEO_TRANSMISION_MS) } },
-        { returnDocument: 'after' },
-      )
-      .exec();
+    const tomado = await this.docs.tomarBloqueo(
+      doc.id,
+      doc.dianStatus,
+      id,
+      new Date(ahora.getTime() + BLOQUEO_TRANSMISION_MS),
+      ahora,
+    );
     return tomado ? { id, doc: tomado } : null;
   }
 
   private async soltarBloqueo(docId: string, bloqueo: string): Promise<void> {
     try {
-      await this.model
-        .updateOne({ _id: docId, bloqueoTransmision: bloqueo }, { $unset: { bloqueoTransmision: '', bloqueoHasta: '' } })
-        .exec();
+      await this.docs.soltarBloqueo(docId, bloqueo);
     } catch (err) {
       this.logger.warn(`Nómina ${docId}: no se pudo soltar el bloqueo (${(err as Error).name}).`);
     }
@@ -861,11 +834,9 @@ export class NominaElectronicaService {
     docId: string,
     desde: DianStatus,
     bloqueo: string,
-    update: UpdateQuery<PayrollEDocumentDocument>,
-  ): Promise<PayrollEDocumentDocument> {
-    const doc = await this.model
-      .findOneAndUpdate({ _id: docId, dianStatus: desde, bloqueoTransmision: bloqueo }, update, { returnDocument: 'after' })
-      .exec();
+    update: CambioDocumento,
+  ): Promise<DocumentoNominaData> {
+    const doc = await this.docs.escribirConBloqueo(docId, desde, bloqueo, update);
     if (!doc) {
       throw new ConflictException('El documento cambió mientras se transmitía; no se envió. Inténtalo de nuevo.');
     }
@@ -874,7 +845,7 @@ export class NominaElectronicaService {
 
   /** Nada salió a la red: deja constancia de por qué sin mover el estado. */
   private async sinRed(
-    doc: PayrollEDocumentDocument,
+    doc: DocumentoNominaData,
     motivos: string[],
     bloqueo?: string,
   ): Promise<ResultadoNominaElectronica> {
@@ -883,33 +854,19 @@ export class NominaElectronicaService {
       motivos: motivos.slice(0, MAX_MENSAJES).map((m) => String(m).slice(0, MAX_LARGO_MENSAJE)),
       at: new Date(),
     };
-    await this.model
-      .updateOne(
-        {
-          _id: doc._id,
-          dianStatus: doc.dianStatus,
-          ...(bloqueo
-            ? { bloqueoTransmision: bloqueo }
-            : { $or: [{ bloqueoTransmision: null }, { bloqueoHasta: { $lte: new Date() } }] }),
-        },
-        { $set: { ultimoIntentoSinRed } },
-      )
-      .exec();
+    await this.docs.anotarSinRed(doc.id, doc.dianStatus, ultimoIntentoSinRed, bloqueo);
     return this.resultado(doc, false, 'CONFIG_FALTANTE', motivos);
   }
 
   // ── Consecutivo propio, atómico ────────────────────────────────────────────
 
   private async siguienteNumero(counterId: string): Promise<number> {
-    const c = await this.counters
-      .findOneAndUpdate({ _id: counterId }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after' })
-      .exec();
-    return c?.seq ?? 1;
+    return this.folios.siguiente(counterId);
   }
 
   /** Devuelve el número solo si nadie tomó otro después. */
   private async devolverNumero(counterId: string, seq: number): Promise<void> {
-    await this.counters.findOneAndUpdate({ _id: counterId, seq }, { $inc: { seq: -1 } }).exec();
+    await this.folios.devolver(counterId, seq);
   }
 
   private indiceDuplicado(err: unknown): 'consecutivo' | 'ajuste' | 'otro' {
@@ -996,7 +953,7 @@ export class NominaElectronicaService {
   }
 
   private resultado(
-    doc: PayrollEDocumentDocument,
+    doc: DocumentoNominaData,
     transmitido: boolean,
     codigo: string | undefined,
     mensajes: string[],

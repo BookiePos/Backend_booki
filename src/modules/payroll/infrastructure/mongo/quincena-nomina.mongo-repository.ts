@@ -43,6 +43,11 @@ export class QuincenaNominaMongoRepository implements QuincenaNominaRepository {
     return docs.map(plano);
   }
 
+  async listarPagadasDeEmpleado(period: string, employeeId: string): Promise<QuincenaData[]> {
+    const docs = await this.model.find({ period, estado: 'pagada', 'lineas.employeeId': employeeId }).lean().exec();
+    return docs.map((d) => aPlano<QuincenaData>(d as unknown as Record<string, unknown>));
+  }
+
   async listarPagadasDelPeriodo(period: string): Promise<QuincenaData[]> {
     const docs = await this.model
       .find({ period, estado: 'pagada' })
