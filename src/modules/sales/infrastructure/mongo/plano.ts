@@ -58,7 +58,7 @@ export function conObjectIds<T>(datos: T, rutas: readonly string[]): T {
   const convertir = (valor: unknown, partes: readonly string[]): unknown => {
     if (Array.isArray(valor)) return valor.map((v) => convertir(v, partes));
     if (valor === null || typeof valor !== 'object' || valor instanceof Date || esObjectId(valor)) return valor;
-    const [campo, ...resto] = partes;
+    const [campo = '', ...resto] = partes;
     const obj = valor as Record<string, unknown>;
     if (!(campo in obj)) return valor;
     const actual = obj[campo];

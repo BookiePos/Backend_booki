@@ -494,11 +494,11 @@ describe('ventas offline · reserva y sincronización', () => {
     // Mixed: si el repositorio no las convierte, los filtros con `oid` no las ven).
     const cruda = await base().collection('sales').findOne({ _id: new Types.ObjectId(sale.id) });
     const faltantes = (cruda?.offlineOverride as { faltantes: { productId: unknown }[] }).faltantes;
-    expect(faltantes[0].productId).toBeInstanceOf(Types.ObjectId);
+    expect(faltantes[0]?.productId).toBeInstanceOf(Types.ObjectId);
     expect(cruda?.sedeId).toBeInstanceOf(Types.ObjectId);
     expect(cruda?.cajaSessionId).toBeInstanceOf(Types.ObjectId);
-    expect((cruda?.lines as { productId: unknown }[])[0].productId).toBeInstanceOf(Types.ObjectId);
-    expect((cruda?.components as { productId: unknown }[])[0].productId).toBeInstanceOf(Types.ObjectId);
+    expect((cruda?.lines as { productId: unknown }[])[0]?.productId).toBeInstanceOf(Types.ObjectId);
+    expect((cruda?.components as { productId: unknown }[])[0]?.productId).toBeInstanceOf(Types.ObjectId);
     const stockDoc = await base().collection('stock_items').findOne({ productId: INV });
     expect(stockDoc?.qty).toBe(0);
 
