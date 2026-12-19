@@ -32,13 +32,21 @@ describe('DeliveryZonesService · alcance por sede', () => {
   };
   const dueno: SedeScopeUser = { role: 'owner', permissions: [], sedeIds: [] };
 
-  let zona: { sedeId: Types.ObjectId; fee: number; active: boolean; save: ReturnType<typeof vi.fn> };
+  let zona: { id: string; sedeId: string; fee: number; active: boolean };
+  let repo: { buscarPorId: ReturnType<typeof vi.fn>; actualizar: ReturnType<typeof vi.fn> };
   let service: DeliveryZonesService;
 
   beforeEach(() => {
-    zona = { sedeId: new Types.ObjectId(sedeB), fee: 5000, active: true, save: vi.fn() };
-    const model = { findById: vi.fn(() => ({ exec: async () => zona })) };
-    service = new DeliveryZonesService(model as never);
+    zona = { id: new Types.ObjectId().toString(), sedeId: sedeB, fee: 5000, active: true };
+    repo = {
+      buscarPorId: vi.fn(async () => zona),
+      // Como el repositorio real: aplica los cambios presentes y devuelve la zona.
+      actualizar: vi.fn(async (_id: string, cambios: Record<string, unknown>) => {
+        for (const [k, v] of Object.entries(cambios)) if (v !== undefined) (zona as any)[k] = v;
+        return zona;
+      }),
+    };
+    service = new DeliveryZonesService(repo as never);
   });
 
   const id = new Types.ObjectId().toString();
@@ -48,7 +56,7 @@ describe('DeliveryZonesService · alcance por sede', () => {
       ForbiddenException,
     );
     expect(zona.fee).toBe(5000);
-    expect(zona.save).not.toHaveBeenCalled();
+    expect(repo.actualizar).not.toHaveBeenCalled();
   });
 
   it('el Gerente de otra sede no la desactiva', async () => {

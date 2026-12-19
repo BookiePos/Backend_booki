@@ -1,10 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import {
-  DeliveryZone,
-  DeliveryZoneDocument,
-} from '../infrastructure/schemas/delivery-zone.schema';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   CreateDeliveryZoneDto,
   UpdateDeliveryZoneDto,
@@ -15,6 +9,11 @@ import {
   type SedeScopeUser,
 } from '../../core-auth/domain/sede-access';
 import { cop } from '../../finance/domain/money.util';
+import type { ZonaDomicilioData } from '../domain/zona-domicilio';
+import {
+  ZONA_DOMICILIO_REPOSITORY,
+  type ZonaDomicilioRepository,
+} from '../domain/repositories/zona-domicilio.repository';
 
 /**
  * Zonas de domicilio con tarifa fija, por sede.
@@ -26,31 +25,25 @@ import { cop } from '../../finance/domain/money.util';
 @Injectable()
 export class DeliveryZonesService {
   constructor(
-    @InjectModel(DeliveryZone.name)
-    private readonly model: Model<DeliveryZoneDocument>,
+    @Inject(ZONA_DOMICILIO_REPOSITORY)
+    private readonly zonas: ZonaDomicilioRepository,
   ) {}
 
-  list(sedeId: string, includeInactive = false): Promise<DeliveryZoneDocument[]> {
-    const filtro: Record<string, unknown> = {
-      sedeId: new Types.ObjectId(sedeId),
-    };
-    if (!includeInactive) filtro.active = true;
-    return this.model.find(filtro).sort({ fee: 1, name: 1 }).exec();
+  list(sedeId: string, includeInactive = false): Promise<ZonaDomicilioData[]> {
+    return this.zonas.listarDeSede(sedeId, !includeInactive);
   }
 
   /** Con `user`, exige acceso a la sede de la zona (403 si es ajena). */
-  async getOrFail(id: string, user?: SedeScopeUser): Promise<DeliveryZoneDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  async getOrFail(id: string, user?: SedeScopeUser): Promise<ZonaDomicilioData> {
+    const doc = await this.zonas.buscarPorId(id);
     if (!doc) throw new NotFoundException('Zona de domicilio no encontrada');
-    if (user) assertSedeAccess(user, doc.sedeId.toString());
+    if (user) assertSedeAccess(user, doc.sedeId);
     return doc;
   }
 
-  create(dto: CreateDeliveryZoneDto): Promise<DeliveryZoneDocument> {
-    return this.model.create({
-      sedeId: new Types.ObjectId(dto.sedeId),
+  create(dto: CreateDeliveryZoneDto): Promise<ZonaDomicilioData> {
+    return this.zonas.crear({
+      sedeId: dto.sedeId,
       name: dto.name.trim(),
       fee: cop(dto.fee),
       active: dto.active ?? true,
@@ -61,19 +54,20 @@ export class DeliveryZonesService {
     id: string,
     dto: UpdateDeliveryZoneDto,
     user: SedeScopeUser,
-  ): Promise<DeliveryZoneDocument> {
-    const doc = await this.getOrFail(id, user);
-    if (dto.name !== undefined) doc.name = dto.name.trim();
-    if (dto.fee !== undefined) doc.fee = cop(dto.fee);
-    if (dto.active !== undefined) doc.active = dto.active;
-    await doc.save();
-    return doc;
+  ): Promise<ZonaDomicilioData> {
+    await this.getOrFail(id, user);
+    const zona = await this.zonas.actualizar(id, {
+      name: dto.name !== undefined ? dto.name.trim() : undefined,
+      fee: dto.fee !== undefined ? cop(dto.fee) : undefined,
+      active: dto.active,
+    });
+    if (!zona) throw new NotFoundException('Zona de domicilio no encontrada');
+    return zona;
   }
 
   async deactivate(id: string, user: SedeScopeUser): Promise<{ ok: boolean }> {
-    const doc = await this.getOrFail(id, user);
-    doc.active = false;
-    await doc.save();
+    await this.getOrFail(id, user);
+    await this.zonas.actualizar(id, { active: false });
     return { ok: true };
   }
 
@@ -88,10 +82,10 @@ export class DeliveryZonesService {
     zoneId: string | undefined,
     sedeId: string,
   ): Promise<ZoneRef | null> {
-    if (!zoneId || !Types.ObjectId.isValid(zoneId)) return null;
-    const doc = await this.model.findById(zoneId).exec();
+    if (!zoneId) return null;
+    const doc = await this.zonas.buscarPorId(zoneId);
     if (!doc || !doc.active) return null;
-    if (doc.sedeId.toString() !== sedeId) return null;
-    return { id: doc._id.toString(), name: doc.name, fee: doc.fee };
+    if (doc.sedeId !== sedeId) return null;
+    return { id: doc.id, name: doc.name, fee: doc.fee };
   }
 }
