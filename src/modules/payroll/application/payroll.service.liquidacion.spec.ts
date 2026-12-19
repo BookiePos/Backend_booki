@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -12,75 +11,54 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
   };
 });
 
-import { PayrollService, filtroNominables } from './payroll.service';
+import { PayrollService } from './payroll.service';
+import { LiquidacionAprobadaDuplicadaError } from '../domain/nomina';
+import { corridasEnMemoria, liquidacionesEnMemoria, nuevoIdDePrueba } from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 
 /** Liquidación de retiro guardada y aprobada (decisión 4 del dueño, tarea 11). */
-const SEDE = new Types.ObjectId();
-const EMP = new Types.ObjectId().toString();
-const LID = new Types.ObjectId().toString();
+const SEDE = nuevoIdDePrueba();
+const EMP = nuevoIdDePrueba();
+const LID = nuevoIdDePrueba();
 const owner = { role: 'owner', permissions: [], sedeIds: [], email: 'o@x.co' } as any;
-const otraSede = { role: 'cashier', permissions: [], sedeIds: [new Types.ObjectId().toString()], email: 'c@x.co' } as any;
+const otraSede = { role: 'cashier', permissions: [], sedeIds: [nuevoIdDePrueba()], email: 'c@x.co' } as any;
 
 function armar(liqInicial?: any, errorAlAprobar?: unknown, empleadosVisibles: string[] = [EMP], corridas: any[] = []) {
-  const creadas: any[] = [];
-  // Almacén en memoria: findById devuelve una FOTO; findOneAndUpdate aplica la condición de forma atómica.
-  let actual: any = liqInicial ? { ...liqInicial } : null;
-  const cumple = (f: any) =>
-    !!actual &&
-    (f.estado === undefined ||
-      (typeof f.estado === 'string' ? actual.estado === f.estado : actual.estado !== f.estado.$ne));
-  const liquidaciones = {
-    create: vi.fn(async (d: any) => { creadas.push(d); return d; }),
-    findById: () => ({ exec: async () => (actual ? { ...actual } : null) }),
-    findOneAndUpdate: vi.fn((f: any, u: any) => ({
-      exec: async () => {
-        if (errorAlAprobar) throw errorAlAprobar;
-        if (!cumple(f)) return null;
-        actual = { ...actual, ...u.$set };
-        return { ...actual };
-      },
-    })),
-    find: vi.fn(() => ({ sort: () => ({ limit: () => ({ exec: async () => [] }) }), select: () => ({ lean: () => ({ exec: async () => [] }) }) })),
-  };
-  const empUpdate = vi.fn(() => ({ exec: async () => ({}) }));
-  const employees = {
-    findById: () => ({
-      select: () => ({ exec: async () => ({ sedeId: SEDE, hireDate: '2024-02-01' }) }),
-      exec: async () => ({ sedeId: SEDE, hireDate: '2024-02-01' }),
-    }),
-    find: vi.fn(() => ({ select: () => ({ exec: async () => empleadosVisibles.map((id) => ({ _id: id })) }) })),
-    updateOne: empUpdate,
-  };
-  const runs = { find: vi.fn(() => ({ select: () => ({ lean: () => ({ exec: async () => corridas }) }) })) };
+  // Liquidaciones en memoria: buscarPorId devuelve una FOTO; aprobar y anular aplican la condición de forma atómica.
+  const liquidaciones = liquidacionesEnMemoria(liqInicial ? [{ id: LID, ...liqInicial }] : []);
+  const creadas = liquidaciones.filas;
+  if (errorAlAprobar) liquidaciones.aprobar.mockRejectedValue(errorAlAprobar);
+  const employees = empleadosEnMemoria([{ id: EMP, sedeId: SEDE, hireDate: '2024-02-01' }]);
+  employees.listarIdsDeSedes.mockResolvedValue(empleadosVisibles);
+  const runs = corridasEnMemoria();
+  runs.colillasDeEmpleado.mockResolvedValue(corridas);
   const ledgerPosting = { postLiquidacionRetiro: vi.fn(async () => undefined), reverseLiquidacionRetiro: vi.fn(async () => undefined) };
   const service = new PayrollService(
     {} as any, runs as any, employees as any, {} as any, {} as any, {} as any, {} as any, {} as any, ledgerPosting as any, {} as any,
     liquidaciones as any,
-    { find: () => ({ exec: async () => [] }) } as any,
+    {} as any,
   );
   vi.spyOn(service, 'liquidacion').mockResolvedValue({
     input: { employeeId: EMP, employeeName: 'Ana', salarioBase: 1_500_000, salaryType: 'ordinario', contractType: 'indefinido', fechaInicio: '2024-02-01', fechaFin: '2026-10-20', motivo: 'renuncia' },
     breakdown: { diasLiquidados: 980, diasPrima: 110, cesantias: 1, interesesCesantias: 1, prima: 1, vacaciones: 1, indemnizacion: 0, salariosPendientes: 0, vacacionesDisfrutadasDias: 0 } as any,
     advertencias: [],
   });
-  return { service, creadas, liquidaciones, employees, empUpdate, ledgerPosting, runs, get liq() { return actual; } };
+  return { service, creadas, liquidaciones, employees, ledgerPosting, runs, get liq() { return liquidaciones.filas[0]!; } };
 }
 const borrador = (o: any = {}) => ({
-  _id: new Types.ObjectId(),
   employeeId: EMP,
   estado: 'borrador',
   fechaRetiro: '2026-10-20',
   breakdown: { vacacionesDisfrutadasDias: 0 },
   ...o,
 });
-const RETIRO = { $set: { terminationDate: '2026-10-20', status: 'retirado' } };
 
 describe('PayrollService: liquidación de retiro', () => {
   it('guardarLiquidacion crea un borrador con el cálculo y la sede del empleado', async () => {
     const t = armar();
     await t.service.guardarLiquidacion({ employeeId: EMP, fechaFin: '2026-10-20', motivo: 'renuncia' } as any, owner);
     expect(t.creadas[0]).toMatchObject({ employeeId: EMP, estado: 'borrador', fechaRetiro: '2026-10-20', sedeId: SEDE, creadaPor: 'o@x.co' });
-    expect(t.creadas[0].breakdown.diasPrima).toBe(110);
+    expect(t.creadas[0]!.breakdown.diasPrima).toBe(110);
   });
 
   it('guardarLiquidacion rechaza sin empleado o con salarios pendientes (el último sueldo va en la nómina)', async () => {
@@ -103,14 +81,14 @@ describe('PayrollService: liquidación de retiro', () => {
     const t = armar(borrador());
     const r = await t.service.aprobarLiquidacion(LID, { medioPago: '47', fechaPago: '2026-10-25' }, owner);
     expect(r).toMatchObject({ estado: 'aprobada', pago: { medio: '47', fecha: '2026-10-25' }, aprobadaPor: 'o@x.co' });
-    expect(t.empUpdate).toHaveBeenCalledWith({ _id: new Types.ObjectId(EMP) }, RETIRO);
+    expect(t.employees.marcarRetiro).toHaveBeenCalledWith(EMP, '2026-10-20');
   });
 
   it('aprobar es idempotente: si ya está aprobada reaplica el retiro sin error', async () => {
     const t = armar(borrador({ estado: 'aprobada' }));
     await expect(t.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-10-25' }, owner)).resolves.toMatchObject({ estado: 'aprobada' });
-    expect(t.liquidaciones.findOneAndUpdate).not.toHaveBeenCalled();
-    expect(t.empUpdate).toHaveBeenCalledWith({ _id: new Types.ObjectId(EMP) }, RETIRO);
+    expect(t.liquidaciones.aprobar).not.toHaveBeenCalled();
+    expect(t.employees.marcarRetiro).toHaveBeenCalledWith(EMP, '2026-10-20');
   });
 
   it('dos aprobaciones concurrentes: una gana y la otra da 409', async () => {
@@ -120,7 +98,7 @@ describe('PayrollService: liquidación de retiro', () => {
     expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
     const fallo = r.find((x) => x.status === 'rejected') as PromiseRejectedResult;
     expect(fallo.reason).toBeInstanceOf(ConflictException);
-    expect(t.empUpdate).toHaveBeenCalledTimes(1);
+    expect(t.employees.marcarRetiro).toHaveBeenCalledTimes(1);
   });
 
   it('aprobar sin días de vacaciones disfrutadas o con pago inválido: 400 sin cambios; índice único: 409', async () => {
@@ -129,21 +107,21 @@ describe('PayrollService: liquidación de retiro', () => {
     const t = armar(borrador());
     await expect(t.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-09-30' }, owner)).rejects.toThrow(/anterior/);
     expect(t.liq.estado).toBe('borrador');
-    const d = armar(borrador(), { code: 11000 });
+    const d = armar(borrador(), new LiquidacionAprobadaDuplicadaError());
     await expect(d.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-10-25' }, owner)).rejects.toBeInstanceOf(ConflictException);
-    expect(d.empUpdate).not.toHaveBeenCalled();
+    expect(d.employees.marcarRetiro).not.toHaveBeenCalled();
     const an = armar(borrador({ estado: 'anulada' }));
     await expect(an.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-10-25' }, owner)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('aprobar avisa (sin bloquear) si una corrida cerrada del mes ya pagó más días que hasta el retiro', async () => {
-    const cerrada = [{ slips: [{ employeeId: EMP, diasTrabajados: 30 }] }];
+    const cerrada = [{ period: '2026-10', slips: [{ employeeId: EMP, diasTrabajados: 30 }] }];
     const t = armar(borrador(), undefined, [EMP], cerrada);
     const r = await t.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-10-25' }, owner);
     expect(r.estado).toBe('aprobada');
     expect(r.advertencias.join()).toMatch(/le paga 30 días; hasta el retiro \(2026-10-20\) van 20/);
     expect(r.advertencias.join()).toMatch(/deducción o un ajuste/);
-    const bien = armar(borrador(), undefined, [EMP], [{ slips: [{ employeeId: EMP, diasTrabajados: 20 }] }]);
+    const bien = armar(borrador(), undefined, [EMP], [{ period: '2026-10', slips: [{ employeeId: EMP, diasTrabajados: 20 }] }]);
     expect((await bien.service.aprobarLiquidacion(LID, { medioPago: '10', fechaPago: '2026-10-25' }, owner)).advertencias).toEqual([]);
   });
 
@@ -159,18 +137,17 @@ describe('PayrollService: liquidación de retiro', () => {
     const t = armar(borrador({ estado: 'aprobada' }));
     const r = await t.service.anularLiquidacion(LID, owner);
     expect(r.advertencias.join()).toMatch(/sigue como retirado/);
-    expect(t.empUpdate).not.toHaveBeenCalled();
+    expect(t.employees.marcarRetiro).not.toHaveBeenCalled();
     const b = armar(borrador());
     expect((await b.service.anularLiquidacion(LID, owner)).advertencias).toEqual([]);
   });
 
   it('avisa del art. 253 CST si hubo devengos variables en los últimos 3 meses', async () => {
-    const conExtras = [{ slips: [{ employeeId: EMP, breakdown: { devengados: { recargos: 0, horasExtra: 80_000, comisiones: 0, bonificacionSalarial: 0 } } }] }];
+    const conExtras = [{ period: '2026-10', slips: [{ employeeId: EMP, breakdown: { devengados: { recargos: 0, horasExtra: 80_000, comisiones: 0, bonificacionSalarial: 0 } } }] }];
     const t = armar(undefined, undefined, [EMP], conExtras);
     expect((await (t.service as any).avisoVariables(EMP, '2026-10-20')).join()).toMatch(/art. 253 CST/);
-    const filtro = (t.service as any).runs.find.mock.calls[0][0];
-    expect(filtro.period.$in).toEqual(['2026-10', '2026-09', '2026-08']);
-    const fijo = armar(undefined, undefined, [EMP], [{ slips: [{ employeeId: EMP, breakdown: { devengados: { recargos: 0, horasExtra: 0, comisiones: 0, bonificacionSalarial: 0 } } }] }]);
+    expect(t.runs.colillasDeEmpleado.mock.calls[0]![0].periodos).toEqual(['2026-10', '2026-09', '2026-08']);
+    const fijo = armar(undefined, undefined, [EMP], [{ period: '2026-10', slips: [{ employeeId: EMP, breakdown: { devengados: { recargos: 0, horasExtra: 0, comisiones: 0, bonificacionSalarial: 0 } } }] }]);
     expect(await (fijo.service as any).avisoVariables(EMP, '2026-10-20')).toEqual([]);
   });
 
@@ -185,33 +162,16 @@ describe('PayrollService: liquidación de retiro', () => {
   it('listar filtra por la sede ACTUAL del empleado', async () => {
     const t = armar(undefined, undefined, [EMP]);
     await t.service.listarLiquidaciones(EMP, otraSede);
-    expect((t.liquidaciones.find as any).mock.calls[0][0]).toEqual({ employeeId: EMP });
-    const filtroEmp = (t.employees.find as any).mock.calls[0][0];
-    expect(filtroEmp.sedeId.$in.map(String)).toEqual(otraSede.sedeIds);
+    expect(t.liquidaciones.listar).toHaveBeenCalledWith({ employeeIds: [EMP] });
+    expect(t.employees.listarIdsDeSedes).toHaveBeenCalledWith(otraSede.sedeIds);
     const fuera = armar(undefined, undefined, []);
     await fuera.service.listarLiquidaciones(EMP, otraSede);
-    expect((fuera.liquidaciones.find as any).mock.calls[0][0]).toEqual({ employeeId: { $in: [] } });
+    expect(fuera.liquidaciones.listar).toHaveBeenCalledWith({ employeeIds: [] });
     const todas = armar(undefined, undefined, [EMP]);
     await todas.service.listarLiquidaciones(undefined, owner);
-    expect((todas.liquidaciones.find as any).mock.calls[0][0]).toEqual({});
+    expect(todas.liquidaciones.listar).toHaveBeenCalledWith({ employeeIds: undefined });
   });
 });
-
-/** Evalúa el filtro como lo haría Mongo, solo con los operadores que usa `filtroNominables`. */
-function cumpleFiltro(f: any, e: { status: string; terminationDate?: string; salary: number }): boolean {
-  const campo = (cond: any, v: any): boolean => {
-    if (cond === null || typeof cond !== 'object') return v === cond;
-    if ('$not' in cond) return !campo(cond.$not, v);
-    if ('$gt' in cond && !(v !== undefined && v > cond.$gt)) return false;
-    if ('$gte' in cond && !(v !== undefined && v >= cond.$gte)) return false;
-    if ('$lte' in cond && !(v !== undefined && v <= cond.$lte)) return false;
-    if ('$lt' in cond && !(v !== undefined && v < cond.$lt)) return false;
-    return true;
-  };
-  return Object.entries(f).every(([k, cond]) =>
-    k === '$or' ? (cond as any[]).some((sub) => cumpleFiltro(sub, e)) : campo(cond, (e as any)[k]),
-  );
-}
 
 describe('PayrollService: asiento y renta exenta de la liquidación', () => {
   const brk = { vacacionesDisfrutadasDias: 0, cesantias: 1_500_000, interesesCesantias: 90_000, prima: 750_000, vacaciones: 400_000, indemnizacion: 2_000_000, salariosPendientes: 0, retencionFuente: 120_000 };
@@ -224,7 +184,7 @@ describe('PayrollService: asiento y renta exenta de la liquidación', () => {
     expect(t.ledgerPosting.postLiquidacionRetiro).toHaveBeenCalledWith(
       expect.objectContaining({
         date: '2026-10-20',
-        sedeId: String(SEDE),
+        sedeId: SEDE,
         partes: { cesantias: 1_500_000, interesesCesantias: 90_000, prima: 750_000, vacaciones: 400_000, indemnizacion: 2_000_000, salariosPendientes: 0, retencionFuente: 120_000 },
       }),
     );
@@ -251,52 +211,27 @@ describe('PayrollService: asiento y renta exenta de la liquidación', () => {
 
   it('la corrida del mes recibe por empleado la renta exenta que tomaron sus liquidaciones no anuladas', async () => {
     const t = armar();
-    (t.liquidaciones.find as any).mockReturnValue({
-      select: () => ({ lean: () => ({ exec: async () => [
-        { employeeId: EMP, breakdown: { rentaExenta25Indemnizacion: 1_200_000 } },
-        { employeeId: EMP, breakdown: { rentaExenta25Indemnizacion: 300_000 } },
-        { employeeId: 'otro', breakdown: {} },
-      ] }) }),
-    });
+t.liquidaciones.listarVigentesDelRetiro.mockResolvedValue([
+      { employeeId: EMP, breakdown: { rentaExenta25Indemnizacion: 1_200_000 } },
+      { employeeId: EMP, breakdown: { rentaExenta25Indemnizacion: 300_000 } },
+      { employeeId: 'otro', breakdown: {} },
+    ] as never);
     const mapa = await (t.service as any).exentaDeLiquidacionesDelMes('2026-10');
     expect(mapa.get(EMP)).toBe(1_500_000);
     expect(mapa.has('otro')).toBe(false);
-    expect((t.liquidaciones.find as any).mock.calls[0][0].estado).toEqual({ $in: ['borrador', 'aprobada'] });
+    expect(t.liquidaciones.listarVigentesDelRetiro).toHaveBeenCalledWith('2026-10-01', '2026-10-31');
   });
 
   it('renta exenta: cuenta también la colilla en borrador del mes (no usa el tope dos veces)', async () => {
     const s = { rentaExentaMaxUvtMes: 66, uvt: 50_000, rentaExentaPorc: 0.25 } as any;
-    const corrida = { slips: [{ employeeId: EMP, breakdown: { rentaExenta25: 700_000 } }] };
+    const corrida = { period: '2026-10', slips: [{ employeeId: EMP, breakdown: { rentaExenta25: 700_000 } }] };
     const t = armar(undefined, undefined, [EMP], [corrida]);
     const usado = await (t.service as any).rentaExentaUsadaEnMes(EMP, '2026-10-20', s);
     expect(usado).toBe(700_000);
-    const filtro = (t.runs.find.mock.calls as any[][])[0]![0];
-    expect(filtro.status).toEqual({ $in: ['cerrada', 'borrador'] });
-    expect(filtro.period).toBe('2026-10');
-  });
-});
-
-describe('filtroNominables: el retirado del mes entra en la corrida', () => {
-  it('el retirado de octubre (aunque siga «activo» por error) no entra en la corrida de noviembre', () => {
-    const nov = filtroNominables('2026-11');
-    const oct = filtroNominables('2026-10');
-    const retiradoOct = { status: 'retirado', terminationDate: '2026-10-20', salary: 1 };
-    const activoConRetiro = { status: 'activo', terminationDate: '2026-10-20', salary: 1 };
-    expect(cumpleFiltro(oct, retiradoOct)).toBe(true);
-    expect(cumpleFiltro(oct, activoConRetiro)).toBe(true);
-    expect(cumpleFiltro(nov, retiradoOct)).toBe(false);
-    expect(cumpleFiltro(nov, activoConRetiro)).toBe(false);
-    expect(cumpleFiltro(nov, { status: 'activo', salary: 1 })).toBe(true);
-    expect(cumpleFiltro(nov, { status: 'activo', terminationDate: '2026-12-15', salary: 1 })).toBe(true);
-  });
-
-  it('activos con salario y retirados cuyo retiro cae en el mes', () => {
-    expect(filtroNominables('2026-02')).toEqual({
-      salary: { $gt: 0 },
-      $or: [
-        { status: 'activo', terminationDate: { $not: { $lt: '2026-02-01' } } },
-        { status: 'retirado', terminationDate: { $gte: '2026-02-01', $lte: '2026-02-28' } },
-      ],
+    expect(t.runs.colillasDeEmpleado).toHaveBeenCalledWith({
+      employeeId: EMP,
+      periodos: ['2026-10'],
+      estados: ['cerrada', 'borrador'],
     });
   });
 });

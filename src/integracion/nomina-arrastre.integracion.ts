@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose, { Connection, Types } from 'mongoose';
 import { TenantModelRegistry } from '../shared/tenancy/tenant-model.registry';
@@ -9,6 +9,8 @@ import {
   PayrollDeductionSchema,
 } from '../modules/payroll/infrastructure/schemas/payroll-deduction.schema';
 import { PayrollService } from '../modules/payroll/application/payroll.service';
+import { DeduccionNominaMongoRepository } from '../modules/payroll/infrastructure/mongo/deduccion-nomina.mongo-repository';
+import { corridasEnMemoria } from '../modules/payroll/testing/repositorios-en-memoria.test';
 import { levantarMongod } from './mongo-real';
 
 /**
@@ -35,7 +37,7 @@ describe('nómina · un arrastre vivo por corrida y empleado', () => {
     root.useDb(dbNameForBusiness(EMPRESA), { useCache: true }).collection('payroll_deductions');
 
   const corrida = () => ({
-    _id: new Types.ObjectId(),
+    id: new Types.ObjectId().toString(),
     period: '2026-09',
     status: 'borrador',
     createdByEmail: 'duena@x.co',
@@ -43,17 +45,17 @@ describe('nómina · un arrastre vivo por corrida y empleado', () => {
       { employeeId: 'e1', employeeName: 'Ana Ruiz', netoPagar: -50_000, otrasDeduccionesDetalle: [] },
       { employeeId: 'e2', employeeName: 'Beto Gil', netoPagar: 900_000, otrasDeduccionesDetalle: [] },
     ],
-    save: vi.fn(async () => undefined),
   });
 
   beforeAll(async () => {
     mongod = await levantarMongod();
     root = await mongoose.createConnection(mongod.getUri()).asPromise();
     registry = new TenantModelRegistry(root);
-    const deductions = createModelProxy(() => modelo()) as never;
+    // Las deducciones van contra el Mongo real (con su índice único); las corridas, en memoria.
+    const deductions = new DeduccionNominaMongoRepository(createModelProxy(() => modelo()) as never) as never;
     service = new PayrollService(
       {} as never,
-      {} as never,
+      corridasEnMemoria() as never,
       {} as never,
       {} as never,
       {} as never,
@@ -63,7 +65,7 @@ describe('nómina · un arrastre vivo por corrida y empleado', () => {
       { postPayrollRun: async () => undefined } as never,
       {} as never,
       {} as never,
-    { find: () => ({ exec: async () => [] }) } as never,
+      {} as never,
     );
   });
   afterAll(async () => {
@@ -84,17 +86,16 @@ describe('nómina · un arrastre vivo por corrida y empleado', () => {
   it('20 cierres en paralelo dejan un solo arrastre y ninguno falla', async () => {
     const run = corrida();
     await enEmpresa(() => Promise.all(Array.from({ length: 20 }, () => crear(run))));
-    const docs = await coleccion().find({ source: 'arrastre', sourceId: run._id.toString() }).toArray();
+    const docs = await coleccion().find({ source: 'arrastre', sourceId: run.id }).toArray();
     expect(docs).toHaveLength(1);
     expect(docs[0]).toMatchObject({ employeeId: 'e1', amount: 50_000, status: 'approved' });
   });
 
   it('closeRun en paralelo sobre la misma corrida no duplica el arrastre', async () => {
     const run = corrida();
-    const runs = { findById: () => ({ exec: async () => run }) };
-    (service as unknown as { runs: unknown }).runs = runs;
-    await enEmpresa(() => Promise.allSettled(Array.from({ length: 10 }, () => service.closeRun(run._id.toString()))));
-    expect(await coleccion().countDocuments({ source: 'arrastre', sourceId: run._id.toString() })).toBe(1);
+    (service as unknown as { corridas: unknown }).corridas = corridasEnMemoria([run as never]);
+    await enEmpresa(() => Promise.allSettled(Array.from({ length: 10 }, () => service.closeRun(run.id))));
+    expect(await coleccion().countDocuments({ source: 'arrastre', sourceId: run.id })).toBe(1);
     expect(run.status).toBe('cerrada');
   });
 
@@ -107,7 +108,7 @@ describe('nómina · un arrastre vivo por corrida y empleado', () => {
       await crear(run);
       await crear(run);
     });
-    const id = run._id.toString();
+    const id = run.id;
     const vivos = await coleccion().find({ source: 'arrastre', sourceId: id }).toArray();
     const anulados = await coleccion().find({ source: 'arrastre', sourceIdAnulado: id }).toArray();
     expect(vivos.map((d) => [d.status, d.amount])).toEqual([['approved', 30_000]]);

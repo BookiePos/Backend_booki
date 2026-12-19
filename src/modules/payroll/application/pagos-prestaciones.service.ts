@@ -1,19 +1,24 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { Employee, EmployeeDocument } from '../../employees/infrastructure/schemas/employee.schema';
+import type { EmpleadoData } from '../../employees/domain/empleado';
+import {
+  EMPLEADO_REPOSITORY,
+  type EmpleadoRepository,
+} from '../../employees/domain/repositories/empleado.repository';
+import {
+  LIQUIDACION_REPOSITORY,
+  type LiquidacionRepository,
+} from '../domain/repositories/liquidacion.repository';
+import {
+  PAGO_PRESTACION_REPOSITORY,
+  type PagoPrestacionRepository,
+} from '../domain/repositories/pago-prestacion.repository';
+import { PagoPrestacionDuplicadoError, type PagoPrestacionData } from '../domain/nomina';
 import {
   PayrollEDocument,
   PayrollEDocumentDocument,
 } from '../../einvoicing/infrastructure/schemas/payroll-e-document.schema';
-import {
-  PayrollLiquidacion,
-  PayrollLiquidacionDocument,
-} from '../infrastructure/schemas/payroll-liquidacion.schema';
-import {
-  PayrollPagoPrestacion,
-  PayrollPagoPrestacionDocument,
-} from '../infrastructure/schemas/payroll-pago-prestacion.schema';
 import { allowedSedeIds, type SedeScopeUser } from '../../core-auth/domain/sede-access';
 import { LedgerPostingService } from '../../core-ledger/application/ledger-posting.service';
 import { fechaColombia } from '../../core-ledger/domain/fecha-contable';
@@ -30,13 +35,11 @@ import {
 import type { RegistrarPagoPrestacionDto } from './dto/pago-prestacion.dto';
 
 type Usuario = SedeScopeUser & { email?: string };
-type PagoPlano = PayrollPagoPrestacion & { _id: Types.ObjectId };
+type PagoPlano = PagoPrestacionData;
 export type PagoPrestacionConAvisos = PagoPlano & { advertencias: string[] };
 
-const plano = (doc: PayrollPagoPrestacionDocument | PagoPlano): PagoPlano =>
-  (typeof (doc as PayrollPagoPrestacionDocument).toObject === 'function'
-    ? (doc as PayrollPagoPrestacionDocument).toObject()
-    : doc) as PagoPlano;
+/** Un id de Mongo (24 hex), para validar el que llega de la API antes de consultar. */
+const ID_MONGO = /^[0-9a-fA-F]{24}$/;
 
 const AVISO_ASIENTO_PENDIENTE =
   'El pago quedó registrado, pero su asiento contable no se pudo guardar: quedó pendiente de conciliación. Vuelve a enviar el mismo pago para reintentarlo o avísale al contador.';
@@ -58,24 +61,20 @@ const AVISO_ASIENTO_PENDIENTE =
 @Injectable()
 export class PagosPrestacionesService {
   constructor(
-    @InjectModel(PayrollPagoPrestacion.name)
-    private readonly pagos: Model<PayrollPagoPrestacionDocument>,
-    @InjectModel(Employee.name)
-    private readonly employees: Model<EmployeeDocument>,
-    @InjectModel(PayrollLiquidacion.name)
-    private readonly liquidaciones: Model<PayrollLiquidacionDocument>,
+    @Inject(PAGO_PRESTACION_REPOSITORY)
+    private readonly pagos: PagoPrestacionRepository,
+    @Inject(EMPLEADO_REPOSITORY)
+    private readonly employees: EmpleadoRepository,
+    @Inject(LIQUIDACION_REPOSITORY)
+    private readonly liquidaciones: LiquidacionRepository,
+    // Documentos de nómina electrónica: modelo de einvoicing (pendiente de su repositorio).
     @InjectModel(PayrollEDocument.name)
     private readonly nominaElectronica: Model<PayrollEDocumentDocument>,
     private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
-  private async empleadoEnAlcance(employeeId: string, user?: SedeScopeUser): Promise<EmployeeDocument> {
-    const emp = Types.ObjectId.isValid(employeeId)
-      ? await this.employees
-          .findById(employeeId)
-          .select('firstName lastName sedeId contractType salaryType hireDate')
-          .exec()
-      : null;
+  private async empleadoEnAlcance(employeeId: string, user?: SedeScopeUser): Promise<EmpleadoData> {
+    const emp = await this.employees.buscarPorId(employeeId);
     const sedes = user ? allowedSedeIds(user) : null;
     if (!emp || (sedes !== null && (!emp.sedeId || !sedes.includes(String(emp.sedeId))))) {
       throw new NotFoundException('Empleado no encontrado');
@@ -86,7 +85,7 @@ export class PagosPrestacionesService {
   /** Asienta el pago (idempotente por origen). Devuelve los avisos que deja el libro. */
   private async postear(pago: PagoPlano): Promise<string[]> {
     const ok = await this.ledgerPosting.postPagoPrestacion({
-      pagoId: String(pago._id),
+      pagoId: pago.id,
       date: pago.pago.fecha,
       sedeId: pago.sedeId ? String(pago.sedeId) : undefined,
       concepto: NOMBRE_PRESTACION[pago.tipo],
@@ -150,17 +149,10 @@ export class PagosPrestacionesService {
     );
     if (sinDerecho) throw new BadRequestException(sinDerecho);
 
-    const clave = { employeeId: dto.employeeId, tipo, estado: 'registrado' as const };
-    const existente = (await this.pagos
-      .findOne({ ...clave, periodoDesde: dto.periodoDesde, periodoHasta: dto.periodoHasta })
-      .lean()
-      .exec()) as PagoPlano | null;
+    const existente = await this.pagos.buscarVivo(dto.employeeId, tipo, dto.periodoDesde, dto.periodoHasta);
     if (existente) return this.yaRegistrado(existente, dto);
 
-    const cruzado = (await this.pagos
-      .findOne({ ...clave, periodoDesde: { $lte: dto.periodoHasta }, periodoHasta: { $gte: dto.periodoDesde } })
-      .lean()
-      .exec()) as PagoPlano | null;
+    const cruzado = await this.pagos.buscarCruzado(dto.employeeId, tipo, dto.periodoDesde, dto.periodoHasta);
     // Entre las dos consultas pudo entrar el mismo pago (dos envíos a la vez): es el reintento, no un cruce.
     if (cruzado && cruzado.periodoDesde === dto.periodoDesde && cruzado.periodoHasta === dto.periodoHasta) {
       return this.yaRegistrado(cruzado, dto);
@@ -170,19 +162,14 @@ export class PagosPrestacionesService {
         `Ya hay un pago de ${NOMBRE_PRESTACION[tipo]} de ese trabajador que cubre del ${cruzado.periodoDesde} al ${cruzado.periodoHasta} y se cruza con este periodo: se pagaría dos veces. Ajusta las fechas o anula el anterior.`,
       );
     }
-    const liq = await this.liquidaciones
-      .findOne({ employeeId: dto.employeeId, estado: 'aprobada' })
-      .select('fechaRetiro')
-      .lean()
-      .exec();
+    const liq = await this.liquidaciones.buscarAprobadaDe(dto.employeeId);
     const cruceLiq = motivoCruceConLiquidacion({ tipo, periodoHasta: dto.periodoHasta }, liq?.fechaRetiro);
     if (cruceLiq) throw new ConflictException(cruceLiq);
 
     const destino = tipo === 'cesantias' ? ((dto.destino ?? 'fondo') as DestinoCesantias) : undefined;
     let creado: PagoPlano;
     try {
-      creado = plano(
-        await this.pagos.create({
+      creado = await this.pagos.crear({
           employeeId: dto.employeeId,
           employeeName: [emp.firstName, emp.lastName].filter(Boolean).join(' ') || undefined,
           sedeId: emp.sedeId,
@@ -198,15 +185,11 @@ export class PagosPrestacionesService {
           ...(dto.observacion?.trim() ? { observacion: dto.observacion.trim() } : {}),
           estado: 'registrado',
           registradoPor: user?.email,
-        }),
-      );
+        });
     } catch (err) {
       // Dos envíos a la vez: el índice único dejó pasar uno solo; el otro responde con ese.
-      if ((err as { code?: number }).code !== 11000) throw err;
-      const ganador = (await this.pagos
-        .findOne({ ...clave, periodoDesde: dto.periodoDesde, periodoHasta: dto.periodoHasta })
-        .lean()
-        .exec()) as PagoPlano | null;
+      if (!(err instanceof PagoPrestacionDuplicadoError)) throw err;
+      const ganador = await this.pagos.buscarVivo(dto.employeeId, tipo, dto.periodoDesde, dto.periodoHasta);
       if (!ganador) throw err;
       return this.yaRegistrado(ganador, dto);
     }
@@ -223,30 +206,15 @@ export class PagosPrestacionesService {
     filtros: { employeeId?: string; anio?: string; incluirAnulados?: boolean },
     user?: SedeScopeUser,
   ): Promise<PagoPlano[]> {
-    const filtro: Record<string, unknown> = {};
-    if (filtros.employeeId) {
-      if (!Types.ObjectId.isValid(filtros.employeeId)) throw new BadRequestException('employeeId inválido');
-      filtro.employeeId = filtros.employeeId;
-    }
-    if (filtros.anio) {
-      if (!/^\d{4}$/.test(filtros.anio)) throw new BadRequestException('anio debe ser YYYY');
-      filtro['pago.fecha'] = { $gte: `${filtros.anio}-01-01`, $lte: `${filtros.anio}-12-31` };
-    }
-    if (!filtros.incluirAnulados) filtro.estado = 'registrado';
+    if (filtros.employeeId && !ID_MONGO.test(filtros.employeeId)) throw new BadRequestException('employeeId inválido');
+    if (filtros.anio && !/^\d{4}$/.test(filtros.anio)) throw new BadRequestException('anio debe ser YYYY');
+    let employeeIds: string[] | undefined = filtros.employeeId ? [filtros.employeeId] : undefined;
     const sedes = user ? allowedSedeIds(user) : null;
     if (sedes) {
-      const visibles = await this.employees
-        .find({ sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) } })
-        .select('_id')
-        .exec();
-      const ids = visibles.map((e) => String(e._id));
-      filtro.employeeId = filtros.employeeId
-        ? ids.includes(filtros.employeeId)
-          ? filtros.employeeId
-          : { $in: [] }
-        : { $in: ids };
+      const ids = await this.employees.listarIdsDeSedes(sedes);
+      employeeIds = filtros.employeeId ? (ids.includes(filtros.employeeId) ? [filtros.employeeId] : []) : ids;
     }
-    return (await this.pagos.find(filtro).sort({ 'pago.fecha': -1, createdAt: -1 }).limit(300).lean().exec()) as PagoPlano[];
+    return this.pagos.listar({ employeeIds, anio: filtros.anio, incluirAnulados: filtros.incluirAnulados });
   }
 
   /**
@@ -256,28 +224,18 @@ export class PagosPrestacionesService {
    * si el contra-asiento anterior no alcanzó a guardarse.
    */
   async anular(id: string, motivo: string | undefined, user?: Usuario): Promise<PagoPrestacionConAvisos> {
-    const actual = Types.ObjectId.isValid(id) ? ((await this.pagos.findById(id).lean().exec()) as PagoPlano | null) : null;
+    const actual = await this.pagos.buscarPorId(id);
     if (!actual) throw new NotFoundException('Pago de prestaciones no encontrado');
     // Quien ve todas las sedes puede anular aunque el empleado ya no esté en el expediente.
     if (user && allowedSedeIds(user) !== null) await this.empleadoEnAlcance(actual.employeeId, user);
-    const anulado = (await this.pagos
-      .findOneAndUpdate(
-        { _id: actual._id, estado: 'registrado' },
-        {
-          $set: {
-            estado: 'anulado',
-            anuladoPor: user?.email,
-            anuladoEn: new Date(),
-            ...(motivo?.trim() ? { motivoAnulacion: motivo.trim() } : {}),
-          },
-        },
-        { new: true },
-      )
-      .lean()
-      .exec()) as PagoPlano | null;
-    await this.ledgerPosting.reversePagoPrestacion(String(actual._id), user?.email);
+    const anulado = await this.pagos.anular(actual.id, {
+      anuladoPor: user?.email,
+      anuladoEn: new Date(),
+      motivoAnulacion: motivo?.trim() || undefined,
+    });
+    await this.ledgerPosting.reversePagoPrestacion(actual.id, user?.email);
     if (!anulado) {
-      const ya = ((await this.pagos.findById(id).lean().exec()) as PagoPlano | null) ?? actual;
+      const ya = (await this.pagos.buscarPorId(id)) ?? actual;
       return { ...ya, advertencias: ['Este pago ya estaba anulado.'] };
     }
     return { ...anulado, advertencias: await this.avisoNominaAceptada(anulado.employeeId, anulado.pago.fecha) };

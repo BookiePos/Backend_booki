@@ -13,13 +13,9 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { BadRequestException } from '@nestjs/common';
 import { QuincenaService, type PropuestaQuincena } from './quincena.service';
+import { QuincenaDuplicadaError } from '../domain/nomina';
+import { corridasEnMemoria, quincenasEnMemoria } from '../testing/repositorios-en-memoria.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
-
-/** Consulta encadenable de Mongoose que termina en `exec()`. */
-const consulta = <T>(valor: T) => {
-  const q = { select: () => q, sort: () => q, limit: () => q, exec: async () => valor };
-  return q;
-};
 
 const dueno = { email: 'dueno@x.co', role: 'owner', permissions: [], sedeIds: [] } as unknown as JwtUser;
 
@@ -48,15 +44,11 @@ function armar(opts: {
   crear?: () => Promise<unknown>;
   cerradaAlFinal?: boolean;
 } = {}) {
-  const creada = { _id: 'q1', toString: () => 'q1' };
-  const quincenas = {
-    create: vi.fn(opts.crear ?? (async () => creada)),
-    deleteOne: vi.fn(() => consulta({ deletedCount: 1 })),
-  };
-  const runs = {
-    find: vi.fn(() => consulta(opts.nominasDelMes ?? [])),
-    exists: vi.fn(() => consulta(opts.cerradaAlFinal ? { _id: 'r1' } : null)),
-  };
+  const quincenas = quincenasEnMemoria();
+  if (opts.crear) quincenas.crear.mockImplementation(opts.crear as never);
+  const runs = corridasEnMemoria();
+  runs.listarDelPeriodoConEmpleados.mockResolvedValue((opts.nominasDelMes ?? []) as never);
+  runs.hayCerradaConEmpleados.mockResolvedValue(!!opts.cerradaAlFinal);
   const ledger = { postPagoSalarios: vi.fn(async () => true) };
   const payroll = { recalcularBorradoresDelPeriodo: vi.fn(async () => []) };
   const svc = new QuincenaService(
@@ -98,12 +90,10 @@ describe('QuincenaService.registrar', () => {
   });
 
   it('un doble clic no paga dos veces: el índice único corta el segundo y no se asienta nada', async () => {
+    // El repositorio traduce el choque con el índice único (quincena_viva_unica) a este error.
     const { svc, ledger } = armar({
       crear: async () => {
-        throw Object.assign(new Error('E11000 quincena_viva_unica'), {
-          code: 11000,
-          keyPattern: { period: 1, 'lineas.employeeId': 1 },
-        });
+        throw new QuincenaDuplicadaError();
       },
     });
     await expect(svc.registrar(dto([{ employeeId: 'a' }]), dueno)).rejects.toThrow(/ya se le pagó/);
@@ -113,7 +103,7 @@ describe('QuincenaService.registrar', () => {
   it('si el mes se cerró mientras se registraba, deshace el pago y no lo asienta', async () => {
     const { svc, ledger, quincenas } = armar({ cerradaAlFinal: true });
     await expect(svc.registrar(dto([{ employeeId: 'a' }]), dueno)).rejects.toThrow(/se cerró/);
-    expect(quincenas.deleteOne).toHaveBeenCalled();
+    expect(quincenas.eliminar).toHaveBeenCalled();
     expect(ledger.postPagoSalarios).not.toHaveBeenCalled();
   });
 

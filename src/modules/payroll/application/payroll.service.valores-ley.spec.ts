@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 
+// El servicio aún importa el esquema de nómina electrónica (einvoicing): SWC emite `Object` como
+// metadata de los @Prop() con uniones de literales y @nestjs/mongoose revienta al importarlo.
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
   return {
@@ -23,7 +25,7 @@ describe('PayrollService.actualizarValoresLey: alcance', () => {
     const params = { tieneVigenciaEn: vi.fn(), setVigente: vi.fn(), number: vi.fn() };
     const service = new PayrollService(
       {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
-      {} as any, {} as any, {} as any, {} as any, params as any, {} as any,
+      {} as any, params as any, {} as any, {} as any, {} as any, {} as any,
     );
     const deSede = { role: 'gerente', permissions: ['payroll.manage'], sedeIds: ['s1'], email: 'g@x.co' } as any;
     await expect(

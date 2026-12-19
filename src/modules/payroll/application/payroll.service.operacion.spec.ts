@@ -23,6 +23,15 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { PayrollService } from './payroll.service';
 import { PayrollController } from '../infrastructure/payroll.controller';
 import { DEFAULT_PAYROLL_SETTINGS } from '../domain/payroll.constants';
+import {
+  corridasEnMemoria,
+  deduccionesEnMemoria,
+  liquidacionesEnMemoria,
+  nuevoIdDePrueba,
+  novedadesEnMemoria,
+  parametrosEnMemoria,
+} from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { CreateRunDto } from './dto/create-run.dto';
 import { CreateDeductionDto } from './dto/deduction.dto';
@@ -35,12 +44,11 @@ import { PreviewPayrollDto } from './dto/preview-payroll.dto';
  * corridas, recálculo, consumos, liquidación, cierre, borrado y la colilla
  * por correo. Cada error de aquí es un pago mal hecho a una persona.
  *
- * Constructor: settings, runs, employees, attendance, sedes, deductions, mail,
+ * Constructor: settings, corridas, employees, attendance, sedes, deductions, mail,
  * params, ledgerPosting.
  */
-const exec = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
 const DUENA = { email: 'duena@x.co', role: 'owner', permissions: [], sedeIds: [] } as any;
-const SEDE = new Types.ObjectId();
+const SEDE = nuevoIdDePrueba();
 
 function empleado(over: Record<string, unknown> = {}) {
   return {
@@ -63,46 +71,31 @@ function armar(o: {
   emps?: Record<string, unknown>[];
   run?: Record<string, any> | null;
   existente?: unknown;
-  aprobadas?: { _id: Types.ObjectId; employeeId: string; amount: number; concept: string }[];
-  matched?: number[];
+  aprobadas?: { id: string; employeeId: string; amount: number; concept: string }[];
+  /** Cuántas deducciones cambia cada intento de aplicar a la corrida (agotada la lista, las que de verdad estén aprobadas). */
+  aplicadas?: number[];
   deduccion?: Record<string, any> | null;
   nominaEl?: Record<string, any>[];
   aplicadaVenta?: (Record<string, unknown> | null)[];
+  /** `null` = todavía no hay parámetros guardados. */
   settingsDoc?: Record<string, any> | null;
 } = {}) {
-  const settingsDoc = o.settingsDoc === undefined
-    ? {
-        toObject: () => ({ ...structuredClone(DEFAULT_PAYROLL_SETTINGS), exoneracionConfirmada: true }),
-        save: vi.fn(),
-      }
-    : o.settingsDoc;
-  const settings = {
-    findOne: () => exec(settingsDoc),
-    create: vi.fn(async (d: Record<string, unknown>) => ({ ...d, toObject: () => d })),
-  };
-  const runs = {
-    findOne: () => exec(o.existente ?? null),
-    findById: () => exec(o.run ?? null),
-    find: vi.fn(() => ({ select: () => ({ sort: () => ({ limit: () => exec([]) }), lean: () => exec([]) }) })),
-    create: vi.fn(async (d: Record<string, unknown>) => ({ ...d, _id: new Types.ObjectId() })),
-    deleteOne: vi.fn(() => exec({})),
-  };
-  const employees = {
-    findById: () => exec(o.emp === undefined ? empleado() : o.emp),
-    find: () => ({ sort: () => exec(o.emps ?? [empleado()]) }),
-  };
-  const attendance = { find: () => ({ select: () => exec([]) }) };
-  const sedes = { findById: () => exec({ name: 'Centro', businessName: 'Panadería SAS', nit: '900' }) };
-  const matched = [...(o.matched ?? [])];
-  const ventas = [...(o.aplicadaVenta ?? [null, null])];
-  const deductions = {
-    find: vi.fn(() => ({ exec: () => Promise.resolve(o.aprobadas ?? []), sort: () => exec([]), select: () => exec([]) })),
-    findById: () => exec(o.deduccion ?? null),
-    findOne: () => exec(ventas.shift() ?? null),
-    create: vi.fn(async (d: unknown) => d),
-    updateMany: vi.fn(() => exec({ matchedCount: matched.length ? matched.shift() : (o.aprobadas?.length ?? 0) })),
-  };
-  // Falso del modelo: aplica los filtros de igualdad que usa la consulta.
+  const settings = parametrosEnMemoria(o.settingsDoc ?? {});
+  if (o.settingsDoc === null) settings.obtener.mockResolvedValue(null as never);
+  const settingsDoc = settings.fila as Record<string, any>;
+  const runs = corridasEnMemoria(o.run ? [o.run as never] : []);
+  if (o.existente) runs.buscarPorPeriodoCobertura.mockResolvedValue(o.existente as never);
+  const filasEmpleados = o.emps ?? (o.emp === null ? [] : [o.emp ?? empleado()]);
+  const employees = empleadosEnMemoria(filasEmpleados as never);
+  const attendance = { listarTurnos: async () => [] };
+  const sedes = { findOrFail: async () => ({ name: 'Centro', businessName: 'Panadería SAS', nit: '900' }) };
+  const deductions = deduccionesEnMemoria([
+    ...(o.aprobadas ?? []).map((d) => ({ ...d, status: 'approved' as const })),
+    ...(o.deduccion ? [o.deduccion as never] : []),
+  ]);
+  for (const cambiadas of o.aplicadas ?? []) deductions.aplicarACorrida.mockResolvedValueOnce(cambiadas);
+  for (const v of o.aplicadaVenta ?? []) deductions.buscarAplicadaDeVenta.mockResolvedValueOnce(v as never);
+  // Falso del modelo de nómina electrónica (aún de einvoicing): aplica los filtros de igualdad que usa la consulta.
   const nominaElectronica = {
     find: vi.fn((f: Record<string, any>) => {
       const rows = (o.nominaEl ?? []).filter(
@@ -135,15 +128,16 @@ function armar(o: {
     mail as any,
     params as any,
     ledgerPosting as any,
-    nominaElectronica as any, { find: () => ({ select: () => ({ lean: () => ({ exec: async () => [] }) }) }) } as any,
-    { find: () => ({ exec: async () => [] }) } as any,
+    nominaElectronica as any,
+    liquidacionesEnMemoria() as any,
+    novedadesEnMemoria() as any,
   );
-  return { service, settings, runs, deductions, mail, ledgerPosting, settingsDoc, nominaElectronica };
+  return { service, settings, runs, deductions, mail, ledgerPosting, settingsDoc, nominaElectronica, employees };
 }
 
 function corrida(over: Record<string, unknown> = {}) {
   return {
-    _id: new Types.ObjectId(),
+    id: nuevoIdDePrueba(),
     period: '2026-09',
     label: 'Septiembre',
     coverage: 'all',
@@ -160,8 +154,6 @@ function corrida(over: Record<string, unknown> = {}) {
         breakdown: undefined as unknown,
       },
     ],
-    save: vi.fn(),
-    deleteOne: vi.fn(),
     ...over,
   };
 }
@@ -170,32 +162,32 @@ describe('PayrollService · ajustes y simulación', () => {
   it('sin ajustes guardados los crea con los valores de ley', async () => {
     const { service, settings } = armar({ settingsDoc: null });
     await service.getSettings();
-    expect(settings.create).toHaveBeenCalledWith(expect.objectContaining({ smmlv: DEFAULT_PAYROLL_SETTINGS.smmlv }));
+    expect(settings.crear).toHaveBeenCalledWith(expect.objectContaining({ smmlv: DEFAULT_PAYROLL_SETTINGS.smmlv }));
   });
 
   it('responder la exoneración la deja confirmada', async () => {
-    const { service, settingsDoc } = armar({ settingsDoc: { exoneracionConfirmada: false, save: vi.fn() } });
+    const { service, settingsDoc, settings } = armar({ settingsDoc: { exoneracionConfirmada: false } });
     await service.updateSettings({ empresaExoneradaAportes: false, confirmarExoneracion: true } as never);
     expect(settingsDoc!.exoneracionConfirmada).toBe(true);
     expect(settingsDoc!.empresaExoneradaAportes).toBe(false);
     expect(settingsDoc!.confirmarExoneracion).toBeUndefined();
-    expect(settingsDoc!.save).toHaveBeenCalled();
+    expect(settings.actualizar).toHaveBeenCalled();
   });
 
   it('guardar Ajustes con empresaExoneradaAportes no confirma la exoneración (ítem 1.15)', async () => {
-    const { service, settingsDoc } = armar({ settingsDoc: { exoneracionConfirmada: false, save: vi.fn() } });
+    const { service, settingsDoc } = armar({ settingsDoc: { exoneracionConfirmada: false } });
     await service.updateSettings({ empresaExoneradaAportes: true, smmlv: 1_423_500 } as never);
     expect(settingsDoc!.empresaExoneradaAportes).toBe(true);
     expect(settingsDoc!.exoneracionConfirmada).toBe(false);
   });
 
   it('confirmar sin decir si está exonerada se rechaza', async () => {
-    const { service, settingsDoc } = armar({ settingsDoc: { exoneracionConfirmada: false, save: vi.fn() } });
+    const { service, settingsDoc, settings } = armar({ settingsDoc: { exoneracionConfirmada: false } });
     await expect(
       service.updateSettings({ confirmarExoneracion: true } as never),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(settingsDoc!.exoneracionConfirmada).toBe(false);
-    expect(settingsDoc!.save).not.toHaveBeenCalled();
+    expect(settings.actualizar).not.toHaveBeenCalled();
   });
 
   it('simula con el salario del expediente o con uno a mano', async () => {
@@ -230,7 +222,7 @@ describe('PayrollService · corridas', () => {
 
   it('no repite una corrida del mismo período y cobertura', async () => {
     await expect(
-      armar({ existente: { _id: 'r' } }).service.createRun({ period: '2026-09' } as never, DUENA),
+      armar({ existente: { id: 'r' } }).service.createRun({ period: '2026-09' } as never, DUENA),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
@@ -251,67 +243,62 @@ describe('PayrollService · corridas', () => {
   });
 
   it('descuenta los consumos aprobados y los amarra a la corrida', async () => {
-    const aprobadas = [{ _id: new Types.ObjectId(), employeeId: 'e1', amount: 30_000, concept: 'almuerzos' }];
+    const aprobadas = [{ id: nuevoIdDePrueba(), employeeId: 'e1', amount: 30_000, concept: 'almuerzos' }];
     const { service, runs } = armar({ aprobadas });
-    await service.createRun({ period: '2026-09', coverage: 'sede', sedeId: SEDE.toString() } as never, DUENA);
-    const creada = runs.create.mock.calls[0]![0] as any;
-    expect(creada.sedeId.toString()).toBe(SEDE.toString());
+    await service.createRun({ period: '2026-09', coverage: 'sede', sedeId: SEDE } as never, DUENA);
+    const creada = runs.crear.mock.calls[0]![0] as any;
+    expect(creada.sedeId).toBe(SEDE);
     expect(creada.slips[0].otrasDeduccionesDetalle).toEqual([{ concept: 'almuerzos', amount: 30_000 }]);
   });
 
   it('si un consumo cambió mientras se generaba, la corrida no queda a medias', async () => {
-    const aprobadas = [{ _id: new Types.ObjectId(), employeeId: 'e1', amount: 30_000, concept: 'x' }];
-    const { service, runs } = armar({ aprobadas, matched: [0, 0] });
+    const aprobadas = [{ id: nuevoIdDePrueba(), employeeId: 'e1', amount: 30_000, concept: 'x' }];
+    const { service, runs } = armar({ aprobadas, aplicadas: [0] });
     await expect(service.createRun({ period: '2026-09' } as never, DUENA)).rejects.toBeInstanceOf(
       ConflictException,
     );
-    expect(runs.deleteOne).toHaveBeenCalled();
+    expect(runs.eliminar).toHaveBeenCalled();
   });
 
   it('recalcula solo en borrador, y reintenta si un consumo cambió en el camino', async () => {
-    const id = new Types.ObjectId().toString();
-    await expect(
-      armar({ run: corrida({ status: 'cerrada' }) }).service.recalcRun(id, DUENA),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    const cerrada = corrida({ status: 'cerrada' });
+    await expect(armar({ run: cerrada }).service.recalcRun(cerrada.id, DUENA)).rejects.toBeInstanceOf(BadRequestException);
 
-    const aprobadas = [{ _id: new Types.ObjectId(), employeeId: 'e1', amount: 10_000, concept: 'x' }];
+    const aprobadas = [{ id: nuevoIdDePrueba(), employeeId: 'e1', amount: 10_000, concept: 'x' }];
     const run = corrida({ coverage: 'sede', sedeId: SEDE });
-    // 1: suelta las de la corrida · 2: aplica y choca · 3: suelta · 4: suelta del recálculo · 5: aplica bien.
-    const { service } = armar({ run, aprobadas, matched: [0, 0, 0, 1] });
-    await service.recalcRun(id, DUENA);
-    expect(run.save).toHaveBeenCalled();
+    // El primer intento de aplicar choca (otra corrida se adelantó) y el segundo sí lo toma.
+    const { service, runs } = armar({ run, aprobadas, aplicadas: [0] });
+    await service.recalcRun(run.id, DUENA);
+    expect(runs.reemplazarCalculo).toHaveBeenCalled();
   });
 
   it('lista, cierra y borra corridas con sus reglas', async () => {
-    const id = new Types.ObjectId().toString();
     await expect(armar().service.listRuns()).resolves.toEqual([]);
-    await expect(armar({ run: null }).service.getRun(id)).rejects.toBeInstanceOf(NotFoundException);
-    await expect(
-      armar({ run: corrida({ status: 'cerrada' }) }).service.closeRun(id),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    await expect(
-      armar({ run: corrida({ status: 'cerrada' }) }).service.removeRun(id),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(armar({ run: null }).service.getRun(nuevoIdDePrueba())).rejects.toBeInstanceOf(NotFoundException);
+    const c1 = corrida({ status: 'cerrada' });
+    await expect(armar({ run: c1 }).service.closeRun(c1.id)).rejects.toBeInstanceOf(BadRequestException);
+    const c2 = corrida({ status: 'cerrada' });
+    await expect(armar({ run: c2 }).service.removeRun(c2.id)).rejects.toBeInstanceOf(BadRequestException);
 
     const run = corrida();
-    const { service, deductions } = armar({ run });
-    await service.removeRun(id);
-    expect(deductions.updateMany).toHaveBeenCalled();
-    expect(run.deleteOne).toHaveBeenCalled();
+    const { service, deductions, runs } = armar({ run });
+    await service.removeRun(run.id);
+    expect(deductions.soltarDeCorrida).toHaveBeenCalledWith(run.id);
+    expect(runs.eliminar).toHaveBeenCalledWith(run.id);
   });
 });
 
 describe('PayrollService · colilla por correo', () => {
-  const id = new Types.ObjectId().toString();
-
   it('el desprendible tiene que estar en la corrida', async () => {
-    await expect(armar({ run: corrida() }).service.sendSlip(id, 'otro')).rejects.toBeInstanceOf(
+    const run = corrida();
+    await expect(armar({ run }).service.sendSlip(run.id, 'otro')).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
 
   it('sin correo en el expediente no envía', async () => {
-    const r = await armar({ run: corrida(), emp: empleado({ email: '' }) }).service.sendSlip(id, 'e1');
+    const sinCorreo = corrida();
+    const r = await armar({ run: sinCorreo, emp: empleado({ email: '' }) }).service.sendSlip(sinCorreo.id, 'e1');
     expect(r).toEqual({ sent: false, error: expect.stringContaining('correo') });
   });
 
@@ -321,7 +308,7 @@ describe('PayrollService · colilla por correo', () => {
     const run = corrida();
     run.slips[0]!.breakdown = breakdown;
     const { service, mail } = armar({ run });
-    const r = await service.sendSlip(id, 'e1');
+    const r = await service.sendSlip(run.id, 'e1');
     expect(r).toMatchObject({ sent: true, email: 'ana@x.co' });
     const msg = (mail.sendPayslip.mock.calls[0] as any)[0];
     expect(msg).toMatchObject({ employerName: 'Panadería SAS', filename: 'comprobante-nomina-2026-09-1020.pdf' });
@@ -393,8 +380,8 @@ describe('PayrollService · colilla por correo', () => {
       const run = corrida();
       run.slips[0]!.employeeId = eid.toHexString();
       run.slips[0]!.breakdown = breakdown;
-      const { service, nominaElectronica } = armar({ run, nominaEl: [] });
-      await service.sendSlip(id, eid.toHexString());
+      const { service, nominaElectronica } = armar({ run, nominaEl: [], emp: empleado({ id: eid.toHexString() }) });
+      await service.sendSlip(run.id, eid.toHexString());
       expect(nominaElectronica.find).toHaveBeenCalledWith(
         expect.objectContaining({ 'emisor.nitNorm': NIT, periodo: '2026-09' }),
       );
@@ -406,7 +393,7 @@ describe('PayrollService · consumos', () => {
   it('nace pendiente y redondeado a peso', async () => {
     const { service, deductions } = armar();
     await service.createDeduction({ employeeId: 'e1', concept: 'almuerzo', amount: 12_000 } as never, DUENA);
-    expect(deductions.create).toHaveBeenCalledWith(
+    expect(deductions.crear).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'pending', amount: 12_000, source: 'manual', sedeId: SEDE }),
     );
     await expect(
@@ -415,17 +402,17 @@ describe('PayrollService · consumos', () => {
   });
 
   it('solo se aprueba o rechaza lo pendiente', async () => {
-    const id = new Types.ObjectId().toString();
-    const pendiente = { status: 'pending', save: vi.fn() };
-    expect((await armar({ deduccion: pendiente }).service.approveDeduction(id, DUENA)).status).toBe('approved');
-    const otra = { status: 'pending', save: vi.fn() };
-    expect((await armar({ deduccion: otra }).service.rejectDeduction(id, DUENA)).status).toBe('rejected');
+    const pendiente = { id: nuevoIdDePrueba(), status: 'pending' };
+    expect((await armar({ deduccion: pendiente }).service.approveDeduction(pendiente.id, DUENA)).status).toBe('approved');
+    const otra = { id: nuevoIdDePrueba(), status: 'pending' };
+    expect((await armar({ deduccion: otra }).service.rejectDeduction(otra.id, DUENA)).status).toBe('rejected');
     for (const m of ['approveDeduction', 'rejectDeduction'] as const) {
-      await expect(
-        armar({ deduccion: { status: 'applied', save: vi.fn() } }).service[m](id, DUENA),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      const aplicada = { id: nuevoIdDePrueba(), status: 'applied' };
+      await expect(armar({ deduccion: aplicada }).service[m](aplicada.id, DUENA)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
     }
-    await expect(armar({ deduccion: null }).service.approveDeduction(id, DUENA)).rejects.toBeInstanceOf(
+    await expect(armar({ deduccion: null }).service.approveDeduction(nuevoIdDePrueba(), DUENA)).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
@@ -440,16 +427,13 @@ describe('PayrollService · consumos', () => {
     ).rejects.toThrow(/acaba de entrar/);
     const { service, deductions } = armar();
     await service.restoreSaleDeduction('v1');
-    expect(deductions.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'cancelled' }),
-      { $set: { status: 'pending' } },
-    );
+    expect(deductions.restaurarDeVenta).toHaveBeenCalledWith('v1');
   });
 
   it('lista con filtros de empleado y estado', async () => {
     const { service, deductions } = armar();
     await service.listDeductions({ employeeId: 'e1', status: 'approved' });
-    expect(deductions.find).toHaveBeenCalledWith({ employeeId: 'e1', status: 'approved' });
+    expect(deductions.listar).toHaveBeenCalledWith({ sedeIds: null, employeeId: 'e1', status: 'approved' });
   });
 });
 
@@ -479,9 +463,10 @@ describe('PayrollService · liquidación del contrato', () => {
 describe('PayrollController', () => {
   it('pasa cada petición al servicio con el usuario', async () => {
     const run = corrida();
-    const { service } = armar({ run, deduccion: { status: 'pending', save: vi.fn() } });
+    const deduccion = { id: nuevoIdDePrueba(), status: 'pending' };
+    const { service } = armar({ run, deduccion });
     const c = new PayrollController(service, {} as any, {} as any);
-    const id = new Types.ObjectId().toString();
+    const id = run.id;
     await c.getSettings();
     await c.updateSettings({} as never);
     await c.preview({ salarioBase: 1_500_000 } as never, DUENA);
@@ -492,11 +477,11 @@ describe('PayrollController', () => {
     await c.getRun(id, DUENA);
     await c.listDeductions(undefined, undefined, DUENA);
     await c.createDeduction({ employeeId: 'e1', concept: 'c', amount: 1 } as never, DUENA);
-    await c.approveDeduction(id, DUENA);
-    await expect(c.rejectDeduction(id, DUENA)).rejects.toBeInstanceOf(BadRequestException);
+    await c.approveDeduction(deduccion.id, DUENA);
+    await expect(c.rejectDeduction(deduccion.id, DUENA)).rejects.toBeInstanceOf(BadRequestException);
     await expect(c.sendSlip(id, 'e1', DUENA)).rejects.toBeTruthy();
     await expect(c.recalcRun(id, DUENA)).resolves.toBeTruthy();
-    await expect(c.createRun({ period: '2026-09' } as never, DUENA)).resolves.toBeTruthy();
+    await expect(c.createRun({ period: '2026-08' } as never, DUENA)).resolves.toBeTruthy();
     await expect(c.closeRun(id, {} as never, DUENA)).resolves.toBeTruthy();
     run.status = 'borrador';
     await expect(c.removeRun(id, DUENA)).resolves.toEqual({ ok: true });

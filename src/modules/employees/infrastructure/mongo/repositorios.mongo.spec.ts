@@ -13,7 +13,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { CargoDuplicadoError, EmpleadoDuplicadoError } from '../../domain/empleado';
 import { CargoMongoRepository } from './cargo.mongo-repository';
-import { EmpleadoMongoRepository } from './empleado.mongo-repository';
+import { EmpleadoMongoRepository, filtroNominables } from './empleado.mongo-repository';
 
 const id = () => new Types.ObjectId();
 const exec = <T>(valor: T) => ({ exec: () => Promise.resolve(valor) });
@@ -30,7 +30,7 @@ const doc = (campos: Record<string, unknown>, save = vi.fn(async () => undefined
       d[k] = v;
     }),
     toObject: () => {
-      const { set, toObject, save: _s, ...resto } = d;
+      const { set: _a, toObject: _b, save: _c, ...resto } = d;
       return resto;
     },
     save,
@@ -144,5 +144,78 @@ describe('CargoMongoRepository', () => {
     expect(existente.description).toBeUndefined();
     expect(existente.active).toBe(false);
     expect(r?.id).toBe(String(existente._id));
+  });
+});
+
+describe('EmpleadoMongoRepository · nómina', () => {
+  it('listarNominables limita a una sede con ObjectId y ordena por apellido y nombre', async () => {
+    const sede = id();
+    const c = consulta([]);
+    const model: any = { find: vi.fn(() => c) };
+    const repo = new EmpleadoMongoRepository(model);
+    await repo.listarNominables({ desde: '2026-10-01', hasta: '2026-10-31' }, sede.toString());
+    expect(esOid(model.find.mock.calls[0][0].sedeId, sede)).toBe(true);
+    expect(c.sort).toHaveBeenCalledWith({ lastName: 1, firstName: 1 });
+    await repo.listarNominables({ desde: '2026-10-01', hasta: '2026-10-31' });
+    expect(model.find.mock.calls[1][0].sedeId).toBeUndefined();
+  });
+
+  it('listarIdsDeSedes filtra por ObjectId y devuelve cadenas; marcarRetiro actualiza por _id ObjectId', async () => {
+    const sede = id();
+    const e1 = id();
+    const model: any = {
+      find: vi.fn(() => consulta([{ _id: e1 }])),
+      updateOne: vi.fn(() => exec({})),
+    };
+    const repo = new EmpleadoMongoRepository(model);
+    expect(await repo.listarIdsDeSedes([sede.toString()])).toEqual([e1.toString()]);
+    expect(esOid(model.find.mock.calls[0][0].sedeId.$in[0], sede)).toBe(true);
+    await repo.marcarRetiro(e1.toString(), '2026-10-20');
+    const [filtro, update] = model.updateOne.mock.calls[0];
+    expect(esOid(filtro._id, e1)).toBe(true);
+    expect(update).toEqual({ $set: { terminationDate: '2026-10-20', status: 'retirado' } });
+  });
+});
+
+/** Evalúa el filtro como lo haría Mongo, solo con los operadores que usa `filtroNominables`. */
+function cumpleFiltro(f: any, e: { status: string; terminationDate?: string; salary: number }): boolean {
+  const campo = (cond: any, v: any): boolean => {
+    if (cond === null || typeof cond !== 'object') return v === cond;
+    if ('$not' in cond) return !campo(cond.$not, v);
+    if ('$gt' in cond && !(v !== undefined && v > cond.$gt)) return false;
+    if ('$gte' in cond && !(v !== undefined && v >= cond.$gte)) return false;
+    if ('$lte' in cond && !(v !== undefined && v <= cond.$lte)) return false;
+    if ('$lt' in cond && !(v !== undefined && v < cond.$lt)) return false;
+    return true;
+  };
+  return Object.entries(f).every(([k, cond]) =>
+    k === '$or' ? (cond as any[]).some((sub) => cumpleFiltro(sub, e)) : campo(cond, (e as any)[k]),
+  );
+}
+
+describe('filtroNominables: el retirado del mes entra en la corrida', () => {
+  const mes = (p: string, fin: string) => filtroNominables({ desde: `${p}-01`, hasta: fin });
+
+  it('el retirado de octubre (aunque siga «activo» por error) no entra en la corrida de noviembre', () => {
+    const nov = mes('2026-11', '2026-11-30');
+    const oct = mes('2026-10', '2026-10-31');
+    const retiradoOct = { status: 'retirado', terminationDate: '2026-10-20', salary: 1 };
+    const activoConRetiro = { status: 'activo', terminationDate: '2026-10-20', salary: 1 };
+    expect(cumpleFiltro(oct, retiradoOct)).toBe(true);
+    expect(cumpleFiltro(oct, activoConRetiro)).toBe(true);
+    expect(cumpleFiltro(nov, retiradoOct)).toBe(false);
+    expect(cumpleFiltro(nov, activoConRetiro)).toBe(false);
+    expect(cumpleFiltro(nov, { status: 'activo', salary: 1 })).toBe(true);
+    expect(cumpleFiltro(nov, { status: 'activo', terminationDate: '2026-12-15', salary: 1 })).toBe(true);
+  });
+
+  it('activos con salario y retirados cuyo retiro cae en el mes', () => {
+    expect(mes('2026-02', '2026-02-28')).toEqual({
+      salary: { $gt: 0 },
+      $or: [
+        { status: 'activo', terminationDate: { $not: { $lt: '2026-02-01' } } },
+        { status: 'retirado', terminationDate: { $gte: '2026-02-01', $lte: '2026-02-28' } },
+      ],
+    });
   });
 });

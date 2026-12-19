@@ -22,6 +22,19 @@ export interface EmpleadoRepository {
   /** Los activos de una sede, por apellido y nombre (la asistencia los lista). */
   listarActivosDeSede(sedeId: string): Promise<EmpleadoData[]>;
 
+  /**
+   * Los que entran en la nómina de un periodo: activos con salario y retirados
+   * cuyo retiro cae en el mes (`desde` = día 1, `hasta` = fecha de corte).
+   * `sedeId` limita a una sede. Por apellido y nombre.
+   */
+  listarNominables(periodo: { desde: string; hasta: string }, sedeId?: string): Promise<EmpleadoData[]>;
+
+  /** Ids de los empleados asignados a esas sedes. */
+  listarIdsDeSedes(sedeIds: readonly string[]): Promise<string[]>;
+
+  /** Deja el retiro en el expediente: fecha de retiro y estado `retirado`. */
+  marcarRetiro(id: string, fechaRetiro: string): Promise<void>;
+
   /** @throws EmpleadoDuplicadoError si el documento ya existe. */
   crear(cambios: CambiosEmpleado): Promise<EmpleadoData>;
 

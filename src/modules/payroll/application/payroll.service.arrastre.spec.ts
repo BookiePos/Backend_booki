@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Types } from 'mongoose';
 
 vi.mock('@nestjs/mongoose', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nestjs/mongoose')>();
@@ -15,7 +14,14 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 });
 
 import { PayrollService } from './payroll.service';
-import { DEFAULT_PAYROLL_SETTINGS } from '../domain/payroll.constants';
+import {
+  corridasEnMemoria,
+  deduccionesEnMemoria,
+  liquidacionesEnMemoria,
+  nuevoIdDePrueba,
+  parametrosEnMemoria,
+} from '../testing/repositorios-en-memoria.test';
+import { empleadosEnMemoria } from '../../employees/testing/repositorios-en-memoria.test';
 import {
   lineasNominaCausada,
   type PartesNomina,
@@ -27,77 +33,13 @@ import { ACC } from '../../core-ledger/domain/ledger.constants';
  * 1365. El cierre lo arrastra como deducción a la nómina siguiente, que al
  * descontarlo cancela la 1365 (no la 1305 del fiado ni la 2370 de terceros).
  *
- * Las deducciones viven en un almacén en memoria que entiende los filtros que
- * usa el servicio (igualdad, $in, $ne), para probar el ciclo completo.
+ * Las deducciones y las corridas viven en repositorios en memoria que aplican
+ * las mismas transiciones que los de Mongo, para probar el ciclo completo.
  */
-const exec = <T>(v: T) => ({ exec: () => Promise.resolve(v) });
 const DUENA = { email: 'duena@x.co', role: 'owner', permissions: [], sedeIds: [] } as any;
-const SEDE = new Types.ObjectId();
+const SEDE = nuevoIdDePrueba();
 
 type Doc = Record<string, any>;
-
-function igual(a: unknown, b: unknown): boolean {
-  if (a instanceof Types.ObjectId || b instanceof Types.ObjectId) return String(a) === String(b);
-  return a === b;
-}
-function cumple(d: Doc, filtro: Doc): boolean {
-  return Object.entries(filtro).every(([k, v]) => {
-    if (v && typeof v === 'object' && !(v instanceof Types.ObjectId)) {
-      if ('$in' in v) return (v.$in as unknown[]).some((x) => igual(d[k], x));
-      if ('$ne' in v) return !igual(d[k], v.$ne);
-    }
-    return igual(d[k], v);
-  });
-}
-function aplicar(d: Doc, upd: Doc) {
-  Object.assign(d, upd.$set ?? {});
-  for (const k of Object.keys(upd.$unset ?? {})) delete d[k];
-  for (const [de, a] of Object.entries((upd.$rename ?? {}) as Record<string, string>)) {
-    if (de in d) {
-      d[a] = d[de];
-      delete d[de];
-    }
-  }
-}
-
-function almacen(iniciales: Doc[] = []) {
-  const docs: Doc[] = iniciales.map((d) => ({ _id: new Types.ObjectId(), ...d }));
-  const filtrar = (f: Doc) => {
-    const g = { ...f };
-    if (g.employeeId?.$in) {
-      const ids = g.employeeId.$in as string[];
-      delete g.employeeId;
-      return docs.filter((d) => ids.includes(d.employeeId) && cumple(d, g));
-    }
-    return docs.filter((d) => cumple(d, g));
-  };
-  const model = {
-    docs,
-    find: vi.fn((f: Doc) => {
-      const r = filtrar(f);
-      return { exec: () => Promise.resolve(r), select: () => exec(r), sort: () => exec(r) };
-    }),
-    findOne: vi.fn((f: Doc) => exec(filtrar(f)[0] ?? null)),
-    updateMany: vi.fn((f: Doc, upd: Doc) => {
-      const r = filtrar(f);
-      r.forEach((d) => aplicar(d, upd));
-      return exec({ matchedCount: r.length, modifiedCount: r.length });
-    }),
-    updateOne: vi.fn((f: Doc, upd: Doc, opts?: { upsert?: boolean }) => {
-      const r = filtrar(f)[0];
-      if (r) return exec({ matchedCount: 1, upsertedCount: 0 });
-      if (opts?.upsert) {
-        const igualdad = Object.fromEntries(
-          Object.entries(f).filter(([, v]) => !(v && typeof v === 'object' && !(v instanceof Types.ObjectId))),
-        );
-        docs.push({ _id: new Types.ObjectId(), ...igualdad, ...(upd.$setOnInsert ?? {}) });
-        return exec({ matchedCount: 0, upsertedCount: 1 });
-      }
-      return exec({ matchedCount: 0, upsertedCount: 0 });
-    }),
-  };
-  return model;
-}
 
 function slip(employeeId: string, netoPagar: number, extra: Doc = {}) {
   return {
@@ -115,14 +57,12 @@ function slip(employeeId: string, netoPagar: number, extra: Doc = {}) {
 
 function corrida(over: Doc = {}) {
   return {
-    _id: new Types.ObjectId(),
+    id: nuevoIdDePrueba(),
     period: '2026-09',
     coverage: 'all',
     status: 'borrador',
     createdByEmail: 'duena@x.co',
     slips: [slip('e1', 1_000_000)],
-    save: vi.fn(async () => undefined),
-    deleteOne: vi.fn(async () => undefined),
     ...over,
   };
 }
@@ -141,20 +81,8 @@ function turnosDelMes(period: string) {
 }
 
 function armar(o: { run?: Doc | null; deducciones?: Doc[] } = {}) {
-  const settingsDoc = {
-    toObject: () => ({ ...structuredClone(DEFAULT_PAYROLL_SETTINGS), exoneracionConfirmada: true }),
-  };
-  const creadas: Doc[] = [];
-  const runs = {
-    findOne: () => exec(null),
-    findById: () => exec(o.run ?? null),
-    create: vi.fn(async (d: Doc) => {
-      const r = { ...d, _id: new Types.ObjectId() };
-      creadas.push(r);
-      return r;
-    }),
-    deleteOne: vi.fn(() => exec({})),
-  };
+  const runs = corridasEnMemoria(o.run ? [o.run as never] : []);
+  const creadas = runs.filas;
   const empleado = {
     id: 'e1',
     firstName: 'Ana',
@@ -164,9 +92,9 @@ function armar(o: { run?: Doc | null; deducciones?: Doc[] } = {}) {
     salaryType: 'ordinario',
     sedeId: SEDE,
   };
-  const employees = { find: () => ({ sort: () => exec([empleado]) }), findById: () => exec(empleado) };
-  const attendance = { find: () => ({ select: () => exec(turnosDelMes('2026-10')) }) };
-  const deductions = almacen(o.deducciones);
+  const employees = empleadosEnMemoria([empleado as never]);
+  const attendance = { listarTurnos: vi.fn(async () => turnosDelMes('2026-10') as never[]) };
+  const deductions = deduccionesEnMemoria((o.deducciones ?? []) as never);
   const params = {
     number: async (_k: string, fb: number) => fb,
     resolve: async () => {
@@ -175,7 +103,7 @@ function armar(o: { run?: Doc | null; deducciones?: Doc[] } = {}) {
   };
   const ledgerPosting = { postPayrollRun: vi.fn(async (_x: { partes: PartesNomina }) => undefined) };
   const service = new PayrollService(
-    { findOne: () => exec(settingsDoc) } as any,
+    parametrosEnMemoria() as any,
     runs as any,
     employees as any,
     attendance as any,
@@ -184,15 +112,15 @@ function armar(o: { run?: Doc | null; deducciones?: Doc[] } = {}) {
     {} as any,
     params as any,
     ledgerPosting as any,
-    {} as any, { find: () => ({ select: () => ({ lean: () => ({ exec: async () => [] }) }) }) } as any,
-    { find: () => ({ exec: async () => [] }) } as any,
+    {} as any,
+    liquidacionesEnMemoria() as any,
+    { listarActivasQueTocan: async () => [] } as any,
   );
   return { service, runs, deductions, ledgerPosting, creadas };
 }
 
-const id = () => new Types.ObjectId().toString();
-const arrastres = (deductions: ReturnType<typeof almacen>) =>
-  deductions.docs.filter((d) => d.source === 'arrastre');
+const arrastres = (deductions: ReturnType<typeof deduccionesEnMemoria>) =>
+  deductions.filas.filter((d) => d.source === 'arrastre');
 
 describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
   let run: ReturnType<typeof corrida>;
@@ -202,14 +130,14 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
 
   it('neto negativo: al cerrar crea el arrastre aprobado para el período siguiente', async () => {
     const { service, deductions } = armar({ run });
-    await service.closeRun(id());
+    await service.closeRun(run.id);
 
     const a = arrastres(deductions);
     expect(a).toHaveLength(1);
     expect(a[0]).toMatchObject({
       employeeId: 'e1',
       source: 'arrastre',
-      sourceId: run._id.toString(),
+      sourceId: run.id,
       amount: 50_000,
       status: 'approved',
       concept: 'Saldo a cargo de nómina 2026-09',
@@ -221,28 +149,28 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
   it('diciembre arrastra a enero del año siguiente', async () => {
     run = corrida({ period: '2026-12', slips: [slip('e1', -10_000), slip('e2', 500_000)] });
     const { service, deductions } = armar({ run });
-    await service.closeRun(id());
+    await service.closeRun(run.id);
     expect(arrastres(deductions)[0]!.date).toBe('2027-01-01');
   });
 
   it('cerrar dos veces (o reintentar un cierre que falló) no lo duplica', async () => {
-    run.save.mockRejectedValueOnce(new Error('se cayó la base'));
-    const { service, deductions } = armar({ run });
-    await expect(service.closeRun(id())).rejects.toThrow('se cayó la base');
+    const { service, deductions, runs } = armar({ run });
+    runs.cerrar.mockRejectedValueOnce(new Error('se cayó la base'));
+    await expect(service.closeRun(run.id)).rejects.toThrow('se cayó la base');
     run.status = 'borrador';
-    await service.closeRun(id());
-    await expect(service.closeRun(id())).rejects.toBeInstanceOf(BadRequestException);
+    await service.closeRun(run.id);
+    await expect(service.closeRun(run.id)).rejects.toBeInstanceOf(BadRequestException);
 
     expect(arrastres(deductions)).toHaveLength(1);
   });
 
   it('la nómina siguiente lo descuenta y el asiento lo cancela contra la 1365', async () => {
     const origen = armar({ run });
-    await origen.service.closeRun(id());
+    await origen.service.closeRun(run.id);
     const pendiente = arrastres(origen.deductions);
 
     // Nómina de octubre: toma el arrastre aprobado.
-    const sig = armar({ deducciones: pendiente.map(({ _id, ...d }) => d) });
+    const sig = armar({ deducciones: pendiente.map(({ id: _i, _id, ...d }) => d) });
     const creada = await sig.service.createRun({ period: '2026-10' } as never, DUENA);
     const colilla = (creada as any).slips[0];
     expect(colilla.otrasDeduccionesDetalle).toEqual([
@@ -252,9 +180,9 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
     expect(arrastres(sig.deductions)[0]).toMatchObject({ status: 'applied', appliedPeriod: '2026-10' });
 
     // Cierre de octubre: el arrastre va a la 1365, no a la 1305 ni a la 2370.
-    const runOct = { ...(creada as any), save: vi.fn(async () => undefined) };
-    const cierre = armar({ run: runOct, deducciones: sig.deductions.docs });
-    await cierre.service.closeRun(id());
+    const runOct = { ...(creada as any) };
+    const cierre = armar({ run: runOct, deducciones: sig.deductions.filas });
+    await cierre.service.closeRun(runOct.id);
     const partes = cierre.ledgerPosting.postPayrollRun.mock.calls[0]![0].partes;
     expect(partes).toMatchObject({ arrastre: 50_000, fiado: 0, otrasDeducciones: 0, saldoACargoEmpleados: 0 });
 
@@ -272,41 +200,41 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
 
   it('borrar o recalcular la corrida de origen anula el arrastre', async () => {
     // Un cierre que falló después de crear el arrastre deja la corrida en borrador.
-    run.save.mockRejectedValueOnce(new Error('falla'));
-    const { service, deductions } = armar({ run });
-    await expect(service.closeRun(id())).rejects.toThrow();
+    const { service, deductions, runs } = armar({ run });
+    runs.cerrar.mockRejectedValueOnce(new Error('falla'));
+    await expect(service.closeRun(run.id)).rejects.toThrow();
     run.status = 'borrador';
     expect(arrastres(deductions)[0]!.status).toBe('approved');
 
-    await service.removeRun(id());
+    await service.removeRun(run.id);
     expect(arrastres(deductions)[0]!.status).toBe('cancelled');
-    expect(run.deleteOne).toHaveBeenCalled();
+    expect(runs.eliminar).toHaveBeenCalled();
   });
 
   it('reabrir (anularArrastresDe) lo anula; tras anularlo, un nuevo cierre lo vuelve a crear', async () => {
     const { service, deductions } = armar({ run });
-    await service.closeRun(id());
+    await service.closeRun(run.id);
     await service.anularArrastresDe(run as any);
     expect(arrastres(deductions).map((d) => d.status)).toEqual(['cancelled']);
     // El anulado sale del índice único: ya no lleva `sourceId`.
-    expect(arrastres(deductions)[0]).toMatchObject({ sourceIdAnulado: run._id.toString() });
+    expect(arrastres(deductions)[0]).toMatchObject({ sourceIdAnulado: run.id });
     expect(arrastres(deductions)[0]!.sourceId).toBeUndefined();
 
     run.status = 'borrador';
-    await service.closeRun(id());
+    await service.closeRun(run.id);
     expect(arrastres(deductions).map((d) => d.status)).toEqual(['cancelled', 'approved']);
   });
 
   it('re-cierre después de recalcular: anula el viejo y crea uno con el saldo nuevo', async () => {
-    run.save.mockRejectedValueOnce(new Error('falla'));
-    const { service, deductions } = armar({ run });
-    await expect(service.closeRun(id())).rejects.toThrow();
+    const { service, deductions, runs } = armar({ run });
+    runs.cerrar.mockRejectedValueOnce(new Error('falla'));
+    await expect(service.closeRun(run.id)).rejects.toThrow();
     run.status = 'borrador';
 
     // Recalcular anula el arrastre del cierre fallido (y vuelve a armar las colillas).
     await (service as any).anularArrastresDe(run);
     run.slips = [slip('e1', -30_000), slip('e2', 900_000)];
-    await service.closeRun(id());
+    await service.closeRun(run.id);
 
     expect(arrastres(deductions).map((d) => [d.status, d.amount])).toEqual([
       ['cancelled', 50_000],
@@ -315,32 +243,26 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
   });
 
   it('si el upsert choca con el índice único (cierre simultáneo), lo toma como «ya existe»', async () => {
+    // El repositorio traduce el choque con el índice único a «ya existía» (false).
     const { service, deductions } = armar({ run });
-    deductions.updateOne.mockImplementationOnce(() => ({
-      exec: () => Promise.reject(Object.assign(new Error('E11000'), {
-        code: 11000,
-        keyPattern: { source: 1, sourceId: 1, employeeId: 1 },
-      })),
-    }));
-    await expect(service.closeRun(id())).resolves.toBeTruthy();
+    deductions.crearArrastreSiNoExiste.mockResolvedValueOnce(false);
+    await expect(service.closeRun(run.id)).resolves.toBeTruthy();
   });
 
   it('otro error del upsert no se traga: la corrida no se cierra', async () => {
     const { service, deductions } = armar({ run });
-    deductions.updateOne.mockImplementationOnce(() => ({
-      exec: () => Promise.reject(Object.assign(new Error('E11000 otro'), { code: 11000, keyPattern: { otro: 1 } })),
-    }));
-    await expect(service.closeRun(id())).rejects.toThrow('E11000 otro');
+    deductions.crearArrastreSiNoExiste.mockRejectedValueOnce(new Error('E11000 otro'));
+    await expect(service.closeRun(run.id)).rejects.toThrow('E11000 otro');
     expect(run.status).toBe('borrador');
   });
 
   it('si la nómina siguiente ya lo descontó, no lo anula a escondidas', async () => {
-    const { service, deductions } = armar({
+    const { service, deductions, runs } = armar({
       run,
       deducciones: [
         {
           source: 'arrastre',
-          sourceId: run._id.toString(),
+          sourceId: run.id,
           employeeId: 'e1',
           employeeName: 'Ana Ruiz',
           amount: 50_000,
@@ -349,9 +271,9 @@ describe('PayrollService · arrastre del saldo a cargo (1365)', () => {
         },
       ],
     });
-    await expect(service.removeRun(id())).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.removeRun(run.id)).rejects.toBeInstanceOf(BadRequestException);
     expect(arrastres(deductions)[0]!.status).toBe('applied');
-    expect(run.deleteOne).not.toHaveBeenCalled();
+    expect(runs.eliminar).not.toHaveBeenCalled();
   });
 });
 

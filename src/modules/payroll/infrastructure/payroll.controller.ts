@@ -22,7 +22,7 @@ import { AnularPagoPrestacionDto, RegistrarPagoPrestacionDto } from '../applicat
 import { PagosPrestacionesService } from '../application/pagos-prestaciones.service';
 import { QuincenaService } from '../application/quincena.service';
 import { AnularQuincenaDto, RegistrarQuincenaDto } from '../application/dto/quincena.dto';
-import { DeductionStatus } from '../infrastructure/schemas/payroll-deduction.schema';
+import type { DeductionStatus } from '../domain/nomina.constants';
 import {
   RequireAnyPermission,
   RequirePermissions,

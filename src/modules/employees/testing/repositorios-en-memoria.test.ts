@@ -44,6 +44,16 @@ export function empleadosEnMemoria(iniciales: Partial<EmpleadoData>[] = []) {
     ),
     buscarPorId: vi.fn(async (id: string) => filas.find((f) => f.id === id) ?? null),
     buscarPorIds: vi.fn(async (ids: readonly string[]) => filas.filter((f) => ids.includes(f.id))),
+    listarNominables: vi.fn(async (_periodo: unknown, sedeId?: string) =>
+      filas.filter((f) => (!sedeId || f.sedeId === sedeId) && (f.salary ?? 0) > 0),
+    ),
+    listarIdsDeSedes: vi.fn(async (sedeIds: readonly string[]) =>
+      filas.filter((f) => !!f.sedeId && sedeIds.includes(f.sedeId)).map((f) => f.id),
+    ),
+    marcarRetiro: vi.fn(async (id: string, fecha: string) => {
+      const fila = filas.find((f) => f.id === id);
+      if (fila) Object.assign(fila, { terminationDate: fecha, status: 'retirado' });
+    }),
     listarActivosDeSede: vi.fn(async (sedeId: string) =>
       filas.filter((f) => f.sedeId === sedeId && f.status === 'activo'),
     ),

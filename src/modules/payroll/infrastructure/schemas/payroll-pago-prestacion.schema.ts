@@ -8,11 +8,12 @@ import {
   type EstadoPagoPrestacion,
   type TipoPrestacion,
 } from '../../domain/pago-prestacion';
+import { INDICE_PAGO_PRESTACION_VIVO } from '../../domain/nomina.constants';
 
 export type PayrollPagoPrestacionDocument = HydratedDocument<PayrollPagoPrestacion>;
 
 /** Índice que impide registrar dos veces el mismo pago (mismo trabajador, prestación y tramo). */
-export const INDICE_PAGO_PRESTACION_VIVO = 'pago_prestacion_vivo_unico';
+export { INDICE_PAGO_PRESTACION_VIVO };
 
 /**
  * Pago de prima, cesantías o intereses sobre cesantías fuera del retiro

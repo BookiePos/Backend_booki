@@ -11,7 +11,7 @@ import {
 import {
   DEDUCTION_SOURCES_API,
   DeductionSource,
-} from '../../infrastructure/schemas/payroll-deduction.schema';
+} from '../../domain/nomina.constants';
 
 /** Crea una deducción/consumo de empleado (queda pendiente de aprobación). */
 export class CreateDeductionDto {

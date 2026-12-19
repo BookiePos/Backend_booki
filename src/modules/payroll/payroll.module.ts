@@ -12,18 +12,23 @@ import {
   PayrollDeduction,
   PayrollDeductionSchema,
 } from './infrastructure/schemas/payroll-deduction.schema';
-import {
-  Employee,
-  EmployeeSchema,
-} from '../employees/infrastructure/schemas/employee.schema';
-import {
-  AttendanceRecord,
-  AttendanceRecordSchema,
-} from '../attendance/infrastructure/schemas/attendance-record.schema';
-import {
-  Sede,
-  SedeSchema,
-} from '../sedes/infrastructure/schemas/sede.schema';
+import { EmployeesModule } from '../employees/employees.module';
+import { AttendanceModule } from '../attendance/attendance.module';
+import { SedesModule } from '../sedes/sedes.module';
+import { PARAMETROS_NOMINA_REPOSITORY } from './domain/repositories/parametros-nomina.repository';
+import { CORRIDA_NOMINA_REPOSITORY } from './domain/repositories/corrida-nomina.repository';
+import { DEDUCCION_NOMINA_REPOSITORY } from './domain/repositories/deduccion-nomina.repository';
+import { NOVEDAD_NOMINA_REPOSITORY } from './domain/repositories/novedad-nomina.repository';
+import { LIQUIDACION_REPOSITORY } from './domain/repositories/liquidacion.repository';
+import { QUINCENA_NOMINA_REPOSITORY } from './domain/repositories/quincena-nomina.repository';
+import { PAGO_PRESTACION_REPOSITORY } from './domain/repositories/pago-prestacion.repository';
+import { ParametrosNominaMongoRepository } from './infrastructure/mongo/parametros-nomina.mongo-repository';
+import { CorridaNominaMongoRepository } from './infrastructure/mongo/corrida-nomina.mongo-repository';
+import { DeduccionNominaMongoRepository } from './infrastructure/mongo/deduccion-nomina.mongo-repository';
+import { NovedadNominaMongoRepository } from './infrastructure/mongo/novedad-nomina.mongo-repository';
+import { LiquidacionMongoRepository } from './infrastructure/mongo/liquidacion.mongo-repository';
+import { QuincenaNominaMongoRepository } from './infrastructure/mongo/quincena-nomina.mongo-repository';
+import { PagoPrestacionMongoRepository } from './infrastructure/mongo/pago-prestacion.mongo-repository';
 import {
   PayrollEDocument,
   PayrollEDocumentSchema,
@@ -54,13 +59,14 @@ import { PayrollController } from './infrastructure/payroll.controller';
     CoreAuthModule,
     CoreParamsModule,
     CoreLedgerModule,
+    // Empleados, asistencia y sedes: por sus repositorios y servicios exportados, no por sus modelos.
+    EmployeesModule,
+    AttendanceModule,
+    SedesModule,
     TenantMongooseModule.forFeature([
       { name: PayrollSettings.name, schema: PayrollSettingsSchema },
       { name: PayrollRun.name, schema: PayrollRunSchema },
       { name: PayrollDeduction.name, schema: PayrollDeductionSchema },
-      { name: Employee.name, schema: EmployeeSchema },
-      { name: AttendanceRecord.name, schema: AttendanceRecordSchema },
-      { name: Sede.name, schema: SedeSchema },
       { name: PayrollEDocument.name, schema: PayrollEDocumentSchema },
       { name: PayrollLiquidacion.name, schema: PayrollLiquidacionSchema },
       { name: PayrollNovedad.name, schema: PayrollNovedadSchema },
@@ -69,7 +75,27 @@ import { PayrollController } from './infrastructure/payroll.controller';
     ]),
   ],
   controllers: [PayrollController],
-  providers: [PayrollService, PagosPrestacionesService, QuincenaService],
-  exports: [PayrollService],
+  providers: [
+    PayrollService,
+    PagosPrestacionesService,
+    QuincenaService,
+    { provide: PARAMETROS_NOMINA_REPOSITORY, useClass: ParametrosNominaMongoRepository },
+    { provide: CORRIDA_NOMINA_REPOSITORY, useClass: CorridaNominaMongoRepository },
+    { provide: DEDUCCION_NOMINA_REPOSITORY, useClass: DeduccionNominaMongoRepository },
+    { provide: NOVEDAD_NOMINA_REPOSITORY, useClass: NovedadNominaMongoRepository },
+    { provide: LIQUIDACION_REPOSITORY, useClass: LiquidacionMongoRepository },
+    { provide: QUINCENA_NOMINA_REPOSITORY, useClass: QuincenaNominaMongoRepository },
+    { provide: PAGO_PRESTACION_REPOSITORY, useClass: PagoPrestacionMongoRepository },
+  ],
+  // Los repositorios salen para que finanzas y nómina electrónica lean corridas, quincenas,
+  // liquidaciones y pagos sin tocar los modelos.
+  exports: [
+    PayrollService,
+    CORRIDA_NOMINA_REPOSITORY,
+    DEDUCCION_NOMINA_REPOSITORY,
+    LIQUIDACION_REPOSITORY,
+    QUINCENA_NOMINA_REPOSITORY,
+    PAGO_PRESTACION_REPOSITORY,
+  ],
 })
 export class PayrollModule {}
