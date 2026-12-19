@@ -399,8 +399,8 @@ export class NominaPeriodoService {
     const lista = await this.empleados.list();
     const empleados = new Map<string, EmpleadoConsolidar & { sedeId?: string }>();
     for (const e of lista) {
-      const plano = (typeof e.toObject === 'function' ? e.toObject() : e) as unknown as EmpleadoConsolidar & { sedeId?: Types.ObjectId };
-      empleados.set(String(e._id), { ...plano, id: String(e._id), sedeId: plano.sedeId ? String(plano.sedeId) : undefined });
+      const plano = e as unknown as EmpleadoConsolidar;
+      empleados.set(e.id, { ...plano, id: e.id, sedeId: e.sedeId });
     }
     // Solo cuentan las colillas de sedes de ESTE emisor: las de otro NIT ni se suman ni bloquean.
     const corridas: LeanRun[] = [];

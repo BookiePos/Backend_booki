@@ -2,19 +2,24 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  Employee,
-  EmployeeDocument,
-} from '../infrastructure/schemas/employee.schema';
+  EmpleadoDuplicadoError,
+  type CambiosEmpleado,
+  type EmpleadoData,
+  type EmpleadoResumen,
+} from '../domain/empleado';
 import {
-  Position,
-  PositionDocument,
-} from '../infrastructure/schemas/position.schema';
+  CARGO_REPOSITORY,
+  type CargoRepository,
+} from '../domain/repositories/cargo.repository';
+import {
+  EMPLEADO_REPOSITORY,
+  type EmpleadoRepository,
+} from '../domain/repositories/empleado.repository';
 import {
   allowedSedeIds,
   assertSedeAccess,
@@ -33,19 +38,9 @@ import {
   SalaryType,
 } from '../domain/employees.constants';
 
-const MONGO_DUPLICATE_KEY = 11000;
-
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === MONGO_DUPLICATE_KEY
-  );
-}
-
-/** Cadena vacía → undefined (para poder limpiar campos opcionales). */
-function orUndef(v?: string): string | undefined {
-  return v ? v : undefined;
+/** Cadena vacía → null (quita el campo); ausente → undefined (no se toca). */
+function orNull<T extends string>(v?: T): T | null {
+  return v ? v : null;
 }
 
 /** Prefijo con el que la API devuelve el número de cuenta enmascarado. */
@@ -69,10 +64,10 @@ export type EmpleadoVista = Record<string, unknown> & {
 @Injectable()
 export class EmployeesService {
   constructor(
-    @InjectModel(Employee.name)
-    private readonly model: Model<EmployeeDocument>,
-    @InjectModel(Position.name)
-    private readonly positions: Model<PositionDocument>,
+    @Inject(EMPLEADO_REPOSITORY)
+    private readonly empleados: EmpleadoRepository,
+    @Inject(CARGO_REPOSITORY)
+    private readonly cargos: CargoRepository,
   ) {}
 
   /**
@@ -80,16 +75,13 @@ export class EmployeesService {
    * cuenta sale enmascarado (`••••1234`) y se añade `tieneCuenta`. El número
    * completo sigue guardado; el consolidador de nómina lo lee con
    * `list()` / `getOrFail()` / `create()` / `update()`, que devuelven el
-   * documento crudo (uso interno: NO los serialices tal cual en un controlador).
+   * expediente crudo (uso interno: NO los serialices tal cual en un controlador).
    */
-  aVista(emp: EmployeeDocument): EmpleadoVista {
-    const plano = (
-      typeof emp.toObject === 'function' ? emp.toObject() : { ...emp }
-    ) as unknown as Record<string, unknown> & { accountNumber?: string };
+  aVista(emp: EmpleadoData): EmpleadoVista {
     return {
-      ...plano,
-      accountNumber: enmascararCuenta(plano.accountNumber),
-      tieneCuenta: !!plano.accountNumber,
+      ...emp,
+      accountNumber: enmascararCuenta(emp.accountNumber),
+      tieneCuenta: !!emp.accountNumber,
     };
   }
 
@@ -98,74 +90,51 @@ export class EmployeesService {
    * Quien no ve todas las sedes solo ve a los de las suyas: los empleados sin
    * sede son de la empresa y quedan para quien la ve entera.
    */
-  list(user?: SedeScopeUser): Promise<EmployeeDocument[]> {
-    const sedes = user ? allowedSedeIds(user) : null;
-    const filter = sedes
-      ? { sedeId: { $in: sedes.map((id) => new Types.ObjectId(id)) } }
-      : {};
-    return this.model.find(filter).sort({ lastName: 1, firstName: 1 }).exec();
+  list(user?: SedeScopeUser): Promise<EmpleadoData[]> {
+    return this.empleados.listar(user ? allowedSedeIds(user) : null);
   }
 
-  async create(
-    dto: CreateEmployeeDto,
-    user?: SedeScopeUser,
-  ): Promise<EmployeeDocument> {
+  async create(dto: CreateEmployeeDto, user?: SedeScopeUser): Promise<EmpleadoData> {
     if (user) this.assertSedeDestino(user, dto.sedeId);
-    const emp = new this.model();
-    await this.apply(emp, dto);
-    try {
-      await emp.save();
-    } catch (err) {
-      if (isDuplicateKeyError(err)) {
-        throw new ConflictException(
-          `Ya existe un empleado con el documento ${emp.docType} ${emp.docNumber}`,
-        );
-      }
-      throw err;
-    }
-    return emp;
+    const cambios = await this.armarCambios(dto);
+    return this.conDuplicado(() => this.empleados.crear(cambios));
   }
 
-  async update(
-    id: string,
-    dto: UpdateEmployeeDto,
-    user?: SedeScopeUser,
-  ): Promise<EmployeeDocument> {
-    const emp = await this.getOrFail(id, user);
+  async update(id: string, dto: UpdateEmployeeDto, user?: SedeScopeUser): Promise<EmpleadoData> {
+    const actual = await this.getOrFail(id, user);
     if (user && dto.sedeId !== undefined) this.assertSedeDestino(user, dto.sedeId);
-    await this.apply(emp, dto);
-    try {
-      await emp.save();
-    } catch (err) {
-      if (isDuplicateKeyError(err)) {
-        throw new ConflictException(
-          `Ya existe un empleado con el documento ${emp.docType} ${emp.docNumber}`,
-        );
-      }
-      throw err;
-    }
+    const cambios = await this.armarCambios(dto, actual);
+    const emp = await this.conDuplicado(() => this.empleados.actualizar(id, cambios));
+    if (!emp) throw new NotFoundException('Empleado no encontrado');
     return emp;
   }
 
   async remove(id: string, user?: SedeScopeUser): Promise<void> {
-    const emp = await this.getOrFail(id, user);
-    await emp.deleteOne();
+    await this.getOrFail(id, user);
+    await this.empleados.eliminar(id);
   }
 
   /** Con `user`, el de otra sede (o sin sede) da 404, igual que si no existiera. */
-  async getOrFail(id: string, user?: SedeScopeUser): Promise<EmployeeDocument> {
-    const emp = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  async getOrFail(id: string, user?: SedeScopeUser): Promise<EmpleadoData> {
+    const emp = await this.empleados.buscarPorId(id);
     if (!emp || (user && !this.enAlcance(user, emp.sedeId))) {
       throw new NotFoundException('Empleado no encontrado');
     }
     return emp;
   }
 
-  private enAlcance(user: SedeScopeUser, sedeId?: Types.ObjectId): boolean {
+  private async conDuplicado<T>(escribir: () => Promise<T>): Promise<T> {
+    try {
+      return await escribir();
+    } catch (err) {
+      if (err instanceof EmpleadoDuplicadoError) throw new ConflictException(err.message);
+      throw err;
+    }
+  }
+
+  private enAlcance(user: SedeScopeUser, sedeId?: string): boolean {
     const sedes = allowedSedeIds(user);
-    return sedes === null || (!!sedeId && sedes.includes(sedeId.toString()));
+    return sedes === null || (!!sedeId && sedes.includes(sedeId));
   }
 
   /**
@@ -182,93 +151,82 @@ export class EmployeesService {
   }
 
   /** Listado mínimo de empleados activos (para selectores del POS). */
-  async lookup(): Promise<
-    { _id: string; firstName: string; lastName: string; docNumber: string }[]
-  > {
-    const emps = await this.model
-      .find({ status: 'activo' })
-      .select('firstName lastName docNumber')
-      .sort({ firstName: 1, lastName: 1 })
-      .exec();
-    return emps.map((e) => ({
-      _id: String(e._id),
-      firstName: e.firstName,
-      lastName: e.lastName,
-      docNumber: e.docNumber,
-    }));
+  lookup(): Promise<EmpleadoResumen[]> {
+    return this.empleados.listarActivosResumen();
   }
 
-  /** Aplica el DTO al documento (crear o actualizar). */
-  private async apply(
-    emp: EmployeeDocument,
+  /**
+   * Traduce el DTO a cambios del expediente (crear o actualizar): ausente = no
+   * se toca; vacío = se limpia. `actual` es el expediente guardado (si lo hay).
+   */
+  private async armarCambios(
     dto: CreateEmployeeDto | UpdateEmployeeDto,
-  ): Promise<void> {
+    actual?: EmpleadoData,
+  ): Promise<CambiosEmpleado> {
+    const c: CambiosEmpleado = {};
     // Identificación
-    if (dto.docType !== undefined) emp.docType = dto.docType as EmpDocType;
-    if (dto.docNumber !== undefined) emp.docNumber = dto.docNumber;
-    if (dto.firstName !== undefined) emp.firstName = dto.firstName;
-    if (dto.lastName !== undefined) emp.lastName = dto.lastName;
-    if (dto.birthDate !== undefined) emp.birthDate = orUndef(dto.birthDate);
-    if (dto.gender !== undefined) emp.gender = orUndef(dto.gender) as Gender;
-    if (dto.phone !== undefined) emp.phone = orUndef(dto.phone);
-    if (dto.email !== undefined) emp.email = orUndef(dto.email);
-    if (dto.address !== undefined) emp.address = orUndef(dto.address);
-    if (dto.city !== undefined) emp.city = orUndef(dto.city);
+    if (dto.docType !== undefined) c.docType = dto.docType as EmpDocType;
+    if (dto.docNumber !== undefined) c.docNumber = dto.docNumber;
+    if (dto.firstName !== undefined) c.firstName = dto.firstName;
+    if (dto.lastName !== undefined) c.lastName = dto.lastName;
+    if (dto.birthDate !== undefined) c.birthDate = orNull(dto.birthDate);
+    if (dto.gender !== undefined) c.gender = orNull(dto.gender) as Gender;
+    if (dto.phone !== undefined) c.phone = orNull(dto.phone);
+    if (dto.email !== undefined) c.email = orNull(dto.email);
+    if (dto.address !== undefined) c.address = orNull(dto.address);
+    if (dto.city !== undefined) c.city = orNull(dto.city);
     if (dto.emergencyContactName !== undefined)
-      emp.emergencyContactName = orUndef(dto.emergencyContactName);
+      c.emergencyContactName = orNull(dto.emergencyContactName);
     if (dto.emergencyContactPhone !== undefined)
-      emp.emergencyContactPhone = orUndef(dto.emergencyContactPhone);
+      c.emergencyContactPhone = orNull(dto.emergencyContactPhone);
 
     // Contratación
     if (dto.positionId !== undefined) {
       if (dto.positionId) {
-        emp.positionId = new Types.ObjectId(dto.positionId);
-        const pos = await this.positions
-          .findById(dto.positionId)
-          .select('name')
-          .exec();
-        emp.positionName = pos?.name;
+        c.positionId = dto.positionId;
+        const pos = await this.cargos.buscarPorId(dto.positionId);
+        c.positionName = pos?.name ?? null;
       } else {
-        emp.positionId = undefined;
-        emp.positionName = undefined;
+        c.positionId = null;
+        c.positionName = null;
       }
     }
     if (dto.sedeId !== undefined) {
-      emp.sedeId = dto.sedeId ? new Types.ObjectId(dto.sedeId) : undefined;
+      c.sedeId = dto.sedeId ? dto.sedeId : null;
     }
     if (dto.contractType !== undefined)
-      emp.contractType = dto.contractType as ContractType;
-    if (dto.hireDate !== undefined) emp.hireDate = orUndef(dto.hireDate);
-    if (dto.endDate !== undefined) emp.endDate = orUndef(dto.endDate);
-    if (dto.salary !== undefined) emp.salary = dto.salary;
+      c.contractType = dto.contractType as ContractType;
+    if (dto.hireDate !== undefined) c.hireDate = orNull(dto.hireDate);
+    if (dto.endDate !== undefined) c.endDate = orNull(dto.endDate);
+    if (dto.salary !== undefined) c.salary = dto.salary;
     if (dto.salaryType !== undefined)
-      emp.salaryType = orUndef(dto.salaryType) as SalaryType;
+      c.salaryType = orNull(dto.salaryType) as SalaryType;
     if (dto.workSchedule !== undefined)
-      emp.workSchedule = orUndef(dto.workSchedule);
+      c.workSchedule = orNull(dto.workSchedule);
 
     // Seguridad social
-    if (dto.eps !== undefined) emp.eps = orUndef(dto.eps);
-    if (dto.afp !== undefined) emp.afp = orUndef(dto.afp);
-    if (dto.arl !== undefined) emp.arl = orUndef(dto.arl);
+    if (dto.eps !== undefined) c.eps = orNull(dto.eps);
+    if (dto.afp !== undefined) c.afp = orNull(dto.afp);
+    if (dto.arl !== undefined) c.arl = orNull(dto.arl);
     if (dto.arlRiskLevel !== undefined)
-      emp.arlRiskLevel = orUndef(dto.arlRiskLevel) as ArlRiskLevel;
+      c.arlRiskLevel = orNull(dto.arlRiskLevel) as ArlRiskLevel;
     if (dto.compensationFund !== undefined)
-      emp.compensationFund = orUndef(dto.compensationFund);
+      c.compensationFund = orNull(dto.compensationFund);
     if (dto.severanceFund !== undefined)
-      emp.severanceFund = orUndef(dto.severanceFund);
+      c.severanceFund = orNull(dto.severanceFund);
 
     // Bancario
-    if (dto.bank !== undefined) emp.bank = orUndef(dto.bank);
+    if (dto.bank !== undefined) c.bank = orNull(dto.bank);
     if (dto.accountType !== undefined)
-      emp.accountType = orUndef(dto.accountType) as AccountType;
+      c.accountType = orNull(dto.accountType) as AccountType;
     // Un formulario que reenvía EXACTAMENTE el valor enmascarado actual no debe
     // pisar el número real: se ignora. Cualquier otro valor que empiece por la
     // máscara es un intento de edición a medias: 400. `''` limpia.
     if (dto.accountNumber !== undefined) {
       const cuenta = dto.accountNumber.trim();
       if (!cuenta.startsWith(MASCARA_CUENTA)) {
-        emp.accountNumber = orUndef(cuenta);
-      } else if (cuenta !== enmascararCuenta(emp.accountNumber)) {
+        c.accountNumber = orNull(cuenta);
+      } else if (cuenta !== enmascararCuenta(actual?.accountNumber)) {
         throw new BadRequestException(
           'Para cambiar la cuenta borra el campo y escribe el número completo',
         );
@@ -277,41 +235,39 @@ export class EmployeesService {
 
     // Documentos / certificados
     if (dto.documents !== undefined) {
-      emp.set(
-        'documents',
-        dto.documents.map((d) => ({
+      c.documents = dto.documents.map((d) => ({
           type: d.type,
-          number: orUndef(d.number),
-          issueDate: orUndef(d.issueDate),
-          expiryDate: orUndef(d.expiryDate),
+          number: d.number || undefined,
+          issueDate: d.issueDate || undefined,
+          expiryDate: d.expiryDate || undefined,
           status: (d.status as DocStatus) ?? 'pendiente',
-          note: orUndef(d.note),
-        })),
-      );
+          note: d.note || undefined,
+        }));
     }
 
     // Estado / vínculo
-    if (dto.status !== undefined) emp.status = dto.status as EmployeeStatus;
+    if (dto.status !== undefined) c.status = dto.status as EmployeeStatus;
     if (dto.terminationDate !== undefined)
-      emp.terminationDate = orUndef(dto.terminationDate);
+      c.terminationDate = orNull(dto.terminationDate);
     if (dto.terminationReason !== undefined)
-      emp.terminationReason = orUndef(dto.terminationReason);
-    if (dto.userId !== undefined) emp.userId = orUndef(dto.userId);
-    if (dto.notes !== undefined) emp.notes = orUndef(dto.notes);
+      c.terminationReason = orNull(dto.terminationReason);
+    if (dto.userId !== undefined) c.userId = orNull(dto.userId);
+    if (dto.notes !== undefined) c.notes = orNull(dto.notes);
 
     // Nómina electrónica DIAN
-    if (dto.secondLastName !== undefined) emp.secondLastName = orUndef(dto.secondLastName);
-    if (dto.otherNames !== undefined) emp.otherNames = orUndef(dto.otherNames);
-    if (dto.docTypeDian !== undefined) emp.docTypeDian = orUndef(dto.docTypeDian);
-    if (dto.tipoTrabajador !== undefined) emp.tipoTrabajador = orUndef(dto.tipoTrabajador);
+    if (dto.secondLastName !== undefined) c.secondLastName = orNull(dto.secondLastName);
+    if (dto.otherNames !== undefined) c.otherNames = orNull(dto.otherNames);
+    if (dto.docTypeDian !== undefined) c.docTypeDian = orNull(dto.docTypeDian);
+    if (dto.tipoTrabajador !== undefined) c.tipoTrabajador = orNull(dto.tipoTrabajador);
     if (dto.subTipoTrabajador !== undefined)
-      emp.subTipoTrabajador = orUndef(dto.subTipoTrabajador);
-    if (dto.altoRiesgoPension !== undefined) emp.altoRiesgoPension = dto.altoRiesgoPension;
-    if (dto.tipoContratoDian !== undefined) emp.tipoContratoDian = orUndef(dto.tipoContratoDian);
+      c.subTipoTrabajador = orNull(dto.subTipoTrabajador);
+    if (dto.altoRiesgoPension !== undefined) c.altoRiesgoPension = dto.altoRiesgoPension;
+    if (dto.tipoContratoDian !== undefined) c.tipoContratoDian = orNull(dto.tipoContratoDian);
     if (dto.municipioDaneTrabajo !== undefined)
-      emp.municipioDaneTrabajo = orUndef(dto.municipioDaneTrabajo);
+      c.municipioDaneTrabajo = orNull(dto.municipioDaneTrabajo);
     if (dto.direccionTrabajo !== undefined)
-      emp.direccionTrabajo = orUndef(dto.direccionTrabajo);
-    if (dto.medioPago !== undefined) emp.medioPago = orUndef(dto.medioPago);
+      c.direccionTrabajo = orNull(dto.direccionTrabajo);
+    if (dto.medioPago !== undefined) c.medioPago = orNull(dto.medioPago);
+    return c;
   }
 }

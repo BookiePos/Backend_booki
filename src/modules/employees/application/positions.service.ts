@@ -1,79 +1,68 @@
 import {
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  Position,
-  PositionDocument,
-} from '../infrastructure/schemas/position.schema';
+  CargoDuplicadoError,
+  type CambiosCargo,
+  type CargoData,
+} from '../domain/empleado';
+import {
+  CARGO_REPOSITORY,
+  type CargoRepository,
+} from '../domain/repositories/cargo.repository';
 import { CreatePositionDto } from './dto/create-position.dto';
 import { UpdatePositionDto } from './dto/update-position.dto';
-
-const MONGO_DUPLICATE_KEY = 11000;
-
-function isDuplicateKeyError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    (err as { code?: number }).code === MONGO_DUPLICATE_KEY
-  );
-}
 
 @Injectable()
 export class PositionsService {
   constructor(
-    @InjectModel(Position.name)
-    private readonly model: Model<PositionDocument>,
+    @Inject(CARGO_REPOSITORY)
+    private readonly cargos: CargoRepository,
   ) {}
 
-  list(includeInactive = false): Promise<PositionDocument[]> {
-    const filter = includeInactive ? {} : { active: true };
-    return this.model.find(filter).sort({ name: 1 }).exec();
+  list(includeInactive = false): Promise<CargoData[]> {
+    return this.cargos.listar(includeInactive);
   }
 
-  async create(dto: CreatePositionDto): Promise<PositionDocument> {
+  async create(dto: CreatePositionDto): Promise<CargoData> {
     try {
-      return await this.model.create({ ...dto });
+      return await this.cargos.crear({ ...dto });
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
+      if (err instanceof CargoDuplicadoError) {
         throw new ConflictException(`Ya existe el cargo "${dto.name}"`);
       }
       throw err;
     }
   }
 
-  async update(
-    id: string,
-    dto: UpdatePositionDto,
-  ): Promise<PositionDocument> {
-    const position = await this.getOrFail(id);
-    if (dto.name !== undefined) position.name = dto.name;
-    if (dto.description !== undefined)
-      position.description = dto.description || undefined;
-    if (dto.active !== undefined) position.active = dto.active;
+  async update(id: string, dto: UpdatePositionDto): Promise<CargoData> {
+    const actual = await this.getOrFail(id);
+    const cambios: CambiosCargo = {};
+    if (dto.name !== undefined) cambios.name = dto.name;
+    if (dto.description !== undefined) cambios.description = dto.description || null;
+    if (dto.active !== undefined) cambios.active = dto.active;
     try {
-      await position.save();
+      const position = await this.cargos.actualizar(id, cambios);
+      if (!position) throw new NotFoundException('Cargo no encontrado');
+      return position;
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
-        throw new ConflictException(`Ya existe el cargo "${position.name}"`);
+      if (err instanceof CargoDuplicadoError) {
+        throw new ConflictException(`Ya existe el cargo "${cambios.name ?? actual.name}"`);
       }
       throw err;
     }
-    return position;
   }
 
   async remove(id: string): Promise<void> {
-    const res = await this.getOrFail(id);
-    await res.deleteOne();
+    await this.getOrFail(id);
+    await this.cargos.eliminar(id);
   }
 
-  async getOrFail(id: string): Promise<PositionDocument> {
-    const position = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  async getOrFail(id: string): Promise<CargoData> {
+    const position = await this.cargos.buscarPorId(id);
     if (!position) throw new NotFoundException('Cargo no encontrado');
     return position;
   }
