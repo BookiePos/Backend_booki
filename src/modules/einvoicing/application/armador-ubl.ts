@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotImplementedException } from '@nestjs/common';
-import type { ElectronicDocumentDocument } from '../infrastructure/schemas/electronic-document.schema';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import { armarFacturaUbl, codigoSeguridadSoftware } from '../domain/ubl/factura-ubl';
 import { prepararFacturaUbl, type DocumentoParaUbl, type EmisorParaUbl } from '../domain/ubl/factura-de-documento';
 import { prepararPosUbl, type DocumentoPosParaUbl } from '../domain/ubl/pos-de-documento';
@@ -33,7 +33,7 @@ const MENSAJE_SIN_PIN = 'Falta configurar: el PIN del software de factura del em
  * builder, que nunca lo recibe).
  */
 /** Documento guardado que es nota crédito o débito (lleva los campos de la nota). */
-function esNota(doc: ElectronicDocumentDocument): doc is ElectronicDocumentDocument & DocumentoNotaParaUbl {
+function esNota(doc: DocumentoElectronicoData): doc is DocumentoElectronicoData & DocumentoNotaParaUbl {
   return doc.type === 'credit_note' || doc.type === 'debit_note';
 }
 
@@ -41,10 +41,10 @@ function esNota(doc: ElectronicDocumentDocument): doc is ElectronicDocumentDocum
 export class ArmadorUblFactura implements ArmadorXmlDian {
   constructor(private readonly emisores: FiscalEmittersService) {}
 
-  async armar(doc: ElectronicDocumentDocument): Promise<string> {
+  async armar(doc: DocumentoElectronicoData): Promise<string> {
     if (!['invoice', 'pos', 'credit_note', 'debit_note'].includes(doc.type)) throw new NotImplementedException(MENSAJE_BUILDER_PENDIENTE);
 
-    const emisor = await this.emisores.obtenerPorSede(doc.sedeId.toString());
+    const emisor = await this.emisores.obtenerPorSede(String(doc.sedeId));
     if (!emisor) throw new BadRequestException(MENSAJE_SIN_EMISOR);
     const datosEmisor: EmisorParaUbl = {
       municipioDane: emisor.municipioDane,

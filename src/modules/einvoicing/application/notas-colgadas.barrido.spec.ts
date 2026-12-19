@@ -13,6 +13,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { NotasColgadasBarrido, NOTA_DRAFT_ALERTA_MIN_POR_DEFECTO } from './notas-colgadas.barrido';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
+import { repoDocumentos, repoEmisores } from '../testing/repos-sobre-modelos.test';
 
 /** Alerta de notas en draft colgadas (Fase 6C): por empresa, con su contexto. */
 describe('NotasColgadasBarrido', () => {
@@ -37,14 +38,14 @@ describe('NotasColgadasBarrido', () => {
       find: vi.fn(() => chain([{ fullNumber: 'NC1' }, { fullNumber: 'NAC2' }])),
     };
     const b = new NotasColgadasBarrido(
-      model,
+      repoDocumentos(model),
       { listActive: vi.fn(async () => empresas) } as never,
       { get: () => minutos } as never,
-      {
+      repoEmisores({
         countDocuments: vi.fn(() => ({
           exec: async () => (emiten.includes(TenantContext.current()?.dbName ?? '') ? 1 : 0),
         })),
-      } as never,
+      } as never),
     );
     return { b, model, vistos };
   }

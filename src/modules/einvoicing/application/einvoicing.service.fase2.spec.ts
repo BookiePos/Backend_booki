@@ -22,6 +22,7 @@ import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { cifrarClaveTecnica, leerClaveTecnicaDe } from '../../sedes/application/clave-tecnica';
 import { VARIABLE_LLAVE } from '../../../shared/crypto/secretos';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Fase 2 conectada en la emisión: tributo real por línea, domicilio como
@@ -125,7 +126,7 @@ describe('EinvoicingService · documento de la Fase 2', () => {
       obtenerPorSede: vi.fn(async () => emisor),
       leerSecreto: vi.fn(async () => pin),
     };
-    svc = new EinvoicingService(model, counters, sales as any, sedes as any, businesses, emisores as any);
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters), sales as any, sedes as any, businesses, emisores as any);
   });
 
   /** Cadena del CUFE según el anexo, con los valores ya formateados. */

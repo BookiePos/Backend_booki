@@ -35,6 +35,7 @@ import { contextoSecreto, descifrar, VARIABLE_LLAVE } from '../../../shared/cryp
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { p12DePrueba } from '../domain/p12-de-prueba.test';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoEmisores } from '../testing/repos-sobre-modelos.test';
 
 // node-forge abre y cifra .p12 en JS puro: con la máquina cargada (la suite
 // completa en paralelo) un test pasa de los 5 s por defecto sin estar colgado.
@@ -100,10 +101,10 @@ describe('CertificadoEmisorService.cargar', () => {
       }),
     };
     audit = { record: vi.fn(async () => undefined) };
-    fiscal = new FiscalEmittersService(model, {} as never, storage, audit);
+    fiscal = new FiscalEmittersService(repoEmisores(model), {} as never, storage, audit);
     vi.spyOn(fiscal, 'asegurarParaSede').mockImplementation(async () => emisor);
     vi.spyOn(fiscal, 'vistaDeSede').mockImplementation(async () => ({ emisor: fiscal.vista(emisor), estado: null }));
-    svc = new CertificadoEmisorService(model, fiscal, storage, audit, {} as never);
+    svc = new CertificadoEmisorService(repoEmisores(model), fiscal, storage, audit, {} as never);
   });
 
   afterEach(() => {
@@ -316,7 +317,7 @@ describe('CertificadoEmisorService.marcarAvisos', () => {
       { _id: 'd', certVenceAt: new Date(ahora.getTime() + 90 * DIA) },
     ];
     const model = { find: vi.fn(() => chain(e)), updateOne: vi.fn(() => chain({})) };
-    const svc = new CertificadoEmisorService(model as never, {} as never, {} as never, {} as never, {} as never);
+    const svc = new CertificadoEmisorService(repoEmisores(model as never), {} as never, {} as never, {} as never, {} as never);
     expect(await svc.marcarAvisos(ahora)).toEqual({ porVencer: 1, vencidos: 1 });
     expect(model.updateOne).toHaveBeenCalledTimes(3);
     expect(model.updateOne).toHaveBeenCalledWith({ _id: 'a' }, { $set: { certAviso: 'por-vencer', certAvisoAt: ahora } });
@@ -327,7 +328,7 @@ describe('CertificadoEmisorService.marcarAvisos', () => {
   it('el barrido recorre las empresas activas y reporta las cifras', async () => {
     const model = { find: vi.fn(() => chain([{ _id: 'a', certVenceAt: new Date(Date.now() + DIA) }])), updateOne: vi.fn(() => chain({})) };
     const businesses = { listActive: vi.fn(async () => [{ id: 'b1', dbName: 'biz_b1' }, { id: 'b2', dbName: 'biz_b2' }]) };
-    const svc = new CertificadoEmisorService(model as never, {} as never, {} as never, {} as never, businesses as never);
+    const svc = new CertificadoEmisorService(repoEmisores(model as never), {} as never, {} as never, {} as never, businesses as never);
     const r = await svc.barrerVencimientos();
     expect(r).toMatchObject({ estado: 'ok', cifras: { empresas: 2, procesadas: 2, porVencer: 2, vencidos: 0 } });
   });

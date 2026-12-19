@@ -1,17 +1,18 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  FiscalEmitter,
-  FiscalEmitterDocument,
-} from '../infrastructure/schemas/fiscal-emitter.schema';
-import { Sede, SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+  EMISOR_FISCAL_REPOSITORY,
+  type EmisorFiscalData,
+  type EmisorFiscalRepository,
+} from '../domain/repositories/emisor-fiscal.repository';
+import { SEDE_REPOSITORY, type SedeRepository } from '../../sedes/domain/repositories/sede.repository';
+import type { SedeData } from '../../sedes/domain/sede';
 import {
   cifrar,
   contextoSecreto,
@@ -136,13 +137,9 @@ export interface EstadoFactura extends EstadoConfiguracion {
   testSetId?: string;
 }
 
-const SELECT_SECRETOS = '+facturaPin +nominaPin +certPasswordCifrada';
-
 function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number })?.code === 11000;
 }
-
-const idValido = (id: string) => Types.ObjectId.isValid(id);
 
 /**
  * El .p12 y su contraseña, listos para firmar. Solo vive en el servidor:
@@ -187,10 +184,10 @@ export class FiscalEmittersService {
   private readonly logger = new Logger(FiscalEmittersService.name);
 
   constructor(
-    @InjectModel(FiscalEmitter.name)
-    private readonly model: Model<FiscalEmitterDocument>,
-    @InjectModel(Sede.name)
-    private readonly sedes: Model<SedeDocument>,
+    @Inject(EMISOR_FISCAL_REPOSITORY)
+    private readonly repo: EmisorFiscalRepository,
+    @Inject(SEDE_REPOSITORY)
+    private readonly sedes: SedeRepository,
     private readonly storage: EinvoicingStorageService,
     private readonly audit: AuditService,
   ) {}
@@ -201,15 +198,15 @@ export class FiscalEmittersService {
    * enlace está viejo y también devuelve `null`: transmitir con las
    * credenciales de otro NIT sería firmar a nombre de otro facturador.
    */
-  async obtenerPorSede(sedeId: string): Promise<FiscalEmitterDocument | null> {
+  async obtenerPorSede(sedeId: string): Promise<EmisorFiscalData | null> {
     const sede = await this.sedeOrFail(sedeId);
     if (!sede.emisorId) return null;
-    const emisor = await this.model.findById(sede.emisorId).exec();
+    const emisor = await this.repo.buscarPorId(sede.emisorId);
     if (!emisor) return null;
     if (emisor.nitNorm !== normalizarNit(sede.nit)) {
       // Sin el NIT en claro: basta con los ids para encontrarlo.
       this.logger.warn(
-        `Sede ${String(sede._id)}: su emisor ${emisor.id as string} es de otro NIT; ` +
+        `Sede ${sede.id}: su emisor ${emisor.id} es de otro NIT; ` +
           'se trata como sin emisor hasta reenlazarla (asegurarParaSede).',
       );
       return null;
@@ -223,7 +220,7 @@ export class FiscalEmittersService {
    * comparten emisor: si ya existe, no se sobrescriben sus datos con los de
    * esta sede. Si el NIT de la sede cambió, se reenlaza al emisor del NIT nuevo.
    */
-  async asegurarParaSede(sedeId: string): Promise<FiscalEmitterDocument> {
+  async asegurarParaSede(sedeId: string): Promise<EmisorFiscalData> {
     const sede = await this.sedeOrFail(sedeId);
     const datos = datosEmisorDeSede(sede);
     if (!datos) {
@@ -232,24 +229,22 @@ export class FiscalEmittersService {
       );
     }
     if (sede.emisorId) {
-      const actual = await this.model.findById(sede.emisorId).exec();
+      const actual = await this.repo.buscarPorId(sede.emisorId);
       if (actual && actual.nitNorm === datos.nitNorm) return actual;
     }
-    let emisor = await this.model.findOne({ nitNorm: datos.nitNorm }).exec();
+    let emisor = await this.repo.buscarPorNit(datos.nitNorm);
     if (!emisor) {
       try {
-        emisor = await this.model.create(datos);
+        emisor = await this.repo.crear(datos);
       } catch (err) {
         // Otra sede del mismo NIT lo creó a la vez: el índice único lo impide
         // y nos quedamos con el suyo.
         if (!isDuplicateKeyError(err)) throw err;
-        emisor = await this.model.findOne({ nitNorm: datos.nitNorm }).exec();
+        emisor = await this.repo.buscarPorNit(datos.nitNorm);
         if (!emisor) throw err;
       }
     }
-    await this.sedes
-      .updateOne({ _id: sede._id }, { $set: { emisorId: emisor._id } })
-      .exec();
+    await this.sedes.enlazarEmisor(sede.id, emisor.id);
     return emisor;
   }
 
@@ -276,8 +271,8 @@ export class FiscalEmittersService {
         certVenceAt: e.certVenceAt,
         tipoAmbiente: e.tipoAmbiente,
         habilitado: e.habilitado,
-        tieneFacturaPin: e.get('facturaPin') != null,
-        tieneCertPassword: e.get('certPasswordCifrada') != null,
+        tieneFacturaPin: e.facturaPin != null,
+        tieneCertPassword: e.certPasswordCifrada != null,
       },
       ahora,
     );
@@ -292,7 +287,7 @@ export class FiscalEmittersService {
     const base = await this.estadoConfiguracion(emisorId, ahora);
     const e = await this.conSecretosOrFail(emisorId);
     const softwareId = e.nominaSoftwareId?.trim() || undefined;
-    const tienePin = e.get('nominaPin') != null;
+    const tienePin = e.nominaPin != null;
     const testSetId = e.nominaTestSetId?.trim() || undefined;
     return {
       certificadoVigente: base.certificadoVigente,
@@ -337,7 +332,8 @@ export class FiscalEmittersService {
         : clase === 'ne'
           ? { habilitadoNomina: true }
           : { posSetAprobadoAt: ahora };
-    await this.model.updateOne({ _id: this.oid(emisorId), tipoAmbiente: '2' }, { $set: set }).exec();
+    this.assertIdEmisor(emisorId);
+    await this.repo.marcarSetAprobado(emisorId, set);
   }
 
   /**
@@ -346,12 +342,7 @@ export class FiscalEmittersService {
    * emite no entra en las colas automáticas (solo metería ruido en la auditoría).
    */
   async algunoEmite(): Promise<boolean> {
-    const n = await this.model
-      .countDocuments({
-        $or: [{ habilitado: true }, { facturaTestSetId: { $exists: true, $nin: [null, ''] } }],
-      })
-      .exec();
-    return n > 0;
+    return (await this.repo.contarQueEmiten()) > 0;
   }
 
   /**
@@ -377,9 +368,9 @@ export class FiscalEmittersService {
     emisorId: string,
     input: CredencialesEmisorInput,
   ): Promise<void> {
-    const emisor = await this.model.findById(this.oid(emisorId)).exec();
+    const emisor = await this.repo.buscarPorId(emisorId);
     if (!emisor) throw new NotFoundException('Emisor fiscal no encontrado');
-    const id = emisor.id as string;
+    const id = emisor.id;
     const secreto = (texto: string, campo: CampoSecretoEmisor): SecretoCifrado =>
       cifrar(texto, contextoSecreto(id, campo));
 
@@ -387,18 +378,15 @@ export class FiscalEmittersService {
     const set: Record<string, unknown> = {};
     if (input.facturaSoftwareId !== undefined) set.facturaSoftwareId = input.facturaSoftwareId;
     if (input.nominaSoftwareId !== undefined) set.nominaSoftwareId = input.nominaSoftwareId;
-    const unset: Record<string, ''> = {};
-    if (input.facturaTestSetId === null) unset.facturaTestSetId = '';
+    const unset: string[] = [];
+    if (input.facturaTestSetId === null) unset.push('facturaTestSetId');
     else if (input.facturaTestSetId !== undefined) set.facturaTestSetId = input.facturaTestSetId;
-    if (input.nominaTestSetId === null) unset.nominaTestSetId = '';
+    if (input.nominaTestSetId === null) unset.push('nominaTestSetId');
     else if (input.nominaTestSetId !== undefined) set.nominaTestSetId = input.nominaTestSetId;
     if (input.facturaPin) set.facturaPin = secreto(input.facturaPin, 'facturaPin');
     if (input.nominaPin) set.nominaPin = secreto(input.nominaPin, 'nominaPin');
-    if (Object.keys(set).length === 0 && Object.keys(unset).length === 0) return;
-    const cambios: Record<string, unknown> = {};
-    if (Object.keys(set).length > 0) cambios.$set = set;
-    if (Object.keys(unset).length > 0) cambios.$unset = unset;
-    await this.model.updateOne({ _id: emisor._id }, cambios).exec();
+    if (Object.keys(set).length === 0 && unset.length === 0) return;
+    await this.repo.actualizar(id, set, unset);
   }
 
   /**
@@ -431,7 +419,7 @@ export class FiscalEmittersService {
       throw new BadRequestException((await this.bloqueoSinEmisor(sedeId)).mensaje);
     }
     const antes = await this.conSecretosOrFail(emisor.id as string);
-    const teniaPin = antes.get('nominaPin') != null;
+    const teniaPin = antes.nominaPin != null;
     await this.guardarCredenciales(emisor.id as string, {
       nominaSoftwareId: dto.softwareId,
       nominaPin: dto.pin,
@@ -484,7 +472,7 @@ export class FiscalEmittersService {
       throw new BadRequestException((await this.bloqueoSinEmisor(sedeId)).mensaje);
     }
     const antes = await this.conSecretosOrFail(emisor.id as string);
-    const teniaPin = antes.get('facturaPin') != null;
+    const teniaPin = antes.facturaPin != null;
     await this.guardarCredenciales(emisor.id as string, {
       facturaSoftwareId: dto.softwareId,
       facturaPin: dto.pin,
@@ -518,8 +506,8 @@ export class FiscalEmittersService {
       throw new Error(`Campo secreto desconocido: ${String(campo)}`);
     }
     const e = await this.conSecretosOrFail(emisorId);
-    const valor = e.get(campo) as SecretoCifrado | undefined;
-    return descifrar(valor ?? null, contextoSecreto(e.id as string, campo));
+    const valor = e[campo] as SecretoCifrado | undefined;
+    return descifrar(valor ?? null, contextoSecreto(e.id, campo));
   }
 
   /**
@@ -539,7 +527,7 @@ export class FiscalEmittersService {
       return null;
     }
     const password = descifrar(
-      (e.get('certPasswordCifrada') as SecretoCifrado | undefined) ?? null,
+      e.certPasswordCifrada ?? null,
       contextoSecreto(id, 'certPasswordCifrada'),
     );
     if (password == null) {
@@ -605,7 +593,7 @@ export class FiscalEmittersService {
    */
   async bloqueoSinEmisor(sedeId: string): Promise<BloqueoEmisor> {
     const sede = await this.sedeOrFail(sedeId);
-    const propia = { id: String(sede._id), nombre: sede.name };
+    const propia = { id: sede.id, nombre: sede.name };
     const datos = datosEmisorDeSede(sede);
     if (!datos) {
       return {
@@ -615,16 +603,12 @@ export class FiscalEmittersService {
         campos: ['NIT'],
       };
     }
-    const otras = (await this.sedes
-      .find({ _id: { $ne: sede._id }, nit: { $gt: '' } })
-      .select('name businessName nit nitDv tipoPersona responsabilidadFiscal responsableIva responsableInc franquicia granContribuyente regimenRenta ciiu')
-      .lean()
-      .exec()) as unknown as (SedeFiscal & { _id: Types.ObjectId })[];
+    const otras: (SedeFiscal & { id: string })[] = await this.sedes.listarConNitSalvo(sede.id);
     const hermanas = otras
-      .map((o) => ({ id: String(o._id), nombre: o.name ?? 'sin nombre', datos: datosEmisorDeSede(o) }))
+      .map((o) => ({ id: o.id, nombre: o.name ?? 'sin nombre', datos: datosEmisorDeSede(o) }))
       .filter((h): h is { id: string; nombre: string; datos: DatosEmisor } => h.datos?.nitNorm === datos.nitNorm);
 
-    const existente = await this.model.findOne({ nitNorm: datos.nitNorm }).exec();
+    const existente = await this.repo.buscarPorNit(datos.nitNorm);
     if (existente) {
       const campos = diferenciasFiscales(existente, datos);
       if (campos.length > 0) {
@@ -681,21 +665,14 @@ export class FiscalEmittersService {
     }
     const municipio = municipioPorCodigo(dto.municipioDane);
     if (!municipio) throw new BadRequestException('Elige el municipio de la lista: ese código DANE no existe.');
-    await this.model
-      .updateOne(
-        { _id: emisor._id },
-        {
-          $set: {
-            direccion: dto.direccion,
-            municipioDane: municipio.codigo,
-            ciudad: municipio.municipio,
-            departamento: municipio.departamento,
-            ...(dto.emailFacturacion ? { emailFacturacion: dto.emailFacturacion } : {}),
-            domicilioManual: true,
-          },
-        },
-      )
-      .exec();
+    await this.repo.actualizar(emisor.id, {
+      direccion: dto.direccion,
+      municipioDane: municipio.codigo,
+      ciudad: municipio.municipio,
+      departamento: municipio.departamento,
+      ...(dto.emailFacturacion ? { emailFacturacion: dto.emailFacturacion } : {}),
+      domicilioManual: true,
+    });
     await this.audit.record({
       userId: user.userId,
       userEmail: user.email,
@@ -713,10 +690,10 @@ export class FiscalEmittersService {
   }
 
   /** Proyección cerrada del emisor: solo campos públicos y booleanos. */
-  vista(e: FiscalEmitterDocument, ahora: Date = new Date()): EmisorVista {
-    const tieneCertPassword = e.get('certPasswordCifrada') != null;
+  vista(e: EmisorFiscalData, ahora: Date = new Date()): EmisorVista {
+    const tieneCertPassword = e.certPasswordCifrada != null;
     return {
-      id: e.id as string,
+      id: e.id,
       razonSocial: e.razonSocial,
       nit: e.nit,
       nitDv: e.nitDv,
@@ -746,29 +723,29 @@ export class FiscalEmittersService {
         ahora,
       ),
       certAviso: e.certPath ? avisoCertificado(e.certVenceAt, ahora) : null,
-      tieneFacturaPin: e.get('facturaPin') != null,
+      tieneFacturaPin: e.facturaPin != null,
       tieneFacturaTestSetId: !!e.facturaTestSetId,
-      tieneNominaPin: e.get('nominaPin') != null,
+      tieneNominaPin: e.nominaPin != null,
       tieneNominaTestSetId: !!e.nominaTestSetId,
-      nominaConfigurada: !!e.nominaSoftwareId && e.get('nominaPin') != null,
+      nominaConfigurada: !!e.nominaSoftwareId && e.nominaPin != null,
       tieneCertificado: !!e.certPath && tieneCertPassword,
       domicilioManual: e.domicilioManual === true,
     };
   }
 
-  private oid(id: string): Types.ObjectId {
-    if (!idValido(id)) throw new NotFoundException('Emisor fiscal no encontrado');
-    return new Types.ObjectId(id);
+  /** Un id de emisor que no es un ObjectId es un emisor que no existe. */
+  private assertIdEmisor(id: string): void {
+    if (!/^[0-9a-fA-F]{24}$/.test(String(id))) throw new NotFoundException('Emisor fiscal no encontrado');
   }
 
-  private async conSecretosOrFail(emisorId: string): Promise<FiscalEmitterDocument> {
-    const e = await this.model.findById(this.oid(emisorId)).select(SELECT_SECRETOS).exec();
+  private async conSecretosOrFail(emisorId: string): Promise<EmisorFiscalData> {
+    const e = await this.repo.buscarPorId(emisorId, { conSecretos: true });
     if (!e) throw new NotFoundException('Emisor fiscal no encontrado');
     return e;
   }
 
-  private async sedeOrFail(sedeId: string): Promise<SedeDocument> {
-    const sede = idValido(sedeId) ? await this.sedes.findById(sedeId).exec() : null;
+  private async sedeOrFail(sedeId: string): Promise<SedeData> {
+    const sede = await this.sedes.buscarPorId(sedeId);
     if (!sede) throw new NotFoundException('Sede no encontrada');
     return sede;
   }

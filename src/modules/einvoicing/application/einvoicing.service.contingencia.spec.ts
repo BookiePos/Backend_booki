@@ -18,6 +18,7 @@ import { EinvoicingService, MENSAJE_SIN_NUMERACION_CONTINGENCIA } from './einvoi
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { calcularCude } from '../domain/cufe';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Transcripción de contingencia del facturador (Fase 9): POS 07 / FEV 03 con
@@ -107,8 +108,8 @@ describe('EinvoicingService.transcribirContingencia', () => {
       findById: vi.fn(async () => null),
     };
     svc = new EinvoicingService(
-      model,
-      counters,
+      repoDocumentos(model),
+      repoFolios(counters),
       { getOrFail: vi.fn(async () => saleData) } as any,
       { findOrFail: vi.fn(async () => sede()) } as any,
       businesses,
@@ -127,7 +128,7 @@ describe('EinvoicingService.transcribirContingencia', () => {
       issueDate: '2026-11-04',
       issueTime: '20:15:00-05:00',
       dianStatus: 'draft',
-      ventaFiscal: saleId,
+      ventaFiscal: saleId.toString(),
       resolution: { prefijo: 'CONT', numero: '18764000777' },
       contingencia: {
         tipo: '07',
@@ -135,6 +136,10 @@ describe('EinvoicingService.transcribirContingencia', () => {
         referencia: { id: 'FV-000042', fecha: '2026-11-04' },
       },
     });
+    // Lo guardado: las referencias Mixed van como ObjectId (como antes de los repositorios).
+    const guardado = model.create.mock.calls.at(-1)[0];
+    for (const campo of ['saleId', 'ventaFiscal', 'sedeId']) expect(guardado[campo]).toBeInstanceOf(Types.ObjectId);
+    expect(String(guardado.ventaFiscal)).toBe(saleId.toString());
     const cude = calcularCude({
       numero: 'CONT251',
       fecha: '2026-11-04',
@@ -233,7 +238,7 @@ describe('EinvoicingService.transcribirContingencia', () => {
 
   it('idempotente: devuelve el ya transcrito; un documento normal de la venta es 409', async () => {
     previo = { type: 'pos', contingencia: { tipo: '07' }, fullNumber: 'CONT1' };
-    await expect(transcribir()).resolves.toBe(previo);
+    await expect(transcribir()).resolves.toMatchObject(previo);
     previo = { type: 'pos', fullNumber: 'POS100' };
     await expect(transcribir()).rejects.toBeInstanceOf(ConflictException);
     expect(model.create).not.toHaveBeenCalled();

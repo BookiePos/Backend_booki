@@ -3,17 +3,17 @@ import {
   ForbiddenException,
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  ElectronicDocument,
-  type ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import { motivosLegibles, resumenEstado, type MotivoLegible } from '../domain/motivos-rechazo';
 import { EinvoicingStorageService, type TipoArtefactoFe } from '../../../shared/storage/einvoicing-storage.service';
 import { MailService, enmascararCorreo } from '../../core-auth/application/mail.service';
@@ -118,8 +118,8 @@ export class DocumentoFeVistaService {
   private readonly logger = new Logger(DocumentoFeVistaService.name);
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
     private readonly storage: EinvoicingStorageService,
     private readonly mail: MailService,
     private readonly entrega: EntregaDianService,
@@ -136,7 +136,7 @@ export class DocumentoFeVistaService {
     return {
       id: String(doc._id),
       tipo: doc.type,
-      sedeId: doc.sedeId.toString(),
+      sedeId: String(doc.sedeId),
       numero: doc.fullNumber,
       fecha: doc.issueDate,
       dianStatus: doc.dianStatus,
@@ -172,7 +172,7 @@ export class DocumentoFeVistaService {
   }
 
   /** La contingencia del documento sin datos internos (ruta del XML original). */
-  private contingenciaVista(c: ElectronicDocumentDocument['contingencia']): ContingenciaDocumentoFe | undefined {
+  private contingenciaVista(c: DocumentoElectronicoData['contingencia']): ContingenciaDocumentoFe | undefined {
     if (!c?.tipo) return undefined;
     return {
       tipo: c.tipo,
@@ -280,13 +280,12 @@ export class DocumentoFeVistaService {
         this.logger.warn(`Correo de ${documentoId} no enviado (${resultado.simulated ? 'simulado' : 'fallo'}).`);
         throw new ServiceUnavailableException('No se pudo enviar el correo. Inténtalo de nuevo en un momento.');
       }
-      await this.model
-        .updateOne(
-          { _id: documentoId },
-          { $set: { 'correoEntrega.ultimoPara': para, 'correoEntrega.personalizado': personalizado, 'correoEntrega.ultimoId': resultado.id ?? null } },
-        )
-        .exec();
-      const enviados = this.enviosDe((await this.model.findById(documentoId).exec()) ?? doc);
+      await this.docs.anotarCorreoEnviado(documentoId, {
+        ultimoPara: para,
+        personalizado,
+        ultimoId: resultado.id ?? null,
+      });
+      const enviados = this.enviosDe((await this.docs.buscarPorId(documentoId)) ?? doc);
       await this.auditar(documentoId, user, 'POST', 'correo', true, personalizado ? `otro:${destino}` : destino);
       return { enviado: true, para: destino, envios: enviados, restantes: Math.max(0, CORREO_MAX_ENVIOS - enviados) };
     } catch (err) {
@@ -300,28 +299,10 @@ export class DocumentoFeVistaService {
    * aceptado, no llegó al tope y pasó la espera mínima. Dos clics seguidos
    * mandan un solo correo.
    */
-  private async reservarEnvio(doc: ElectronicDocumentDocument): Promise<void> {
+  private async reservarEnvio(doc: DocumentoElectronicoData): Promise<void> {
     const ahora = new Date();
-    const r = await this.model
-      .updateOne(
-        {
-          _id: doc._id,
-          dianStatus: 'accepted',
-          $and: [
-            { $or: [{ 'correoEntrega.envios': { $exists: false } }, { 'correoEntrega.envios': { $lt: CORREO_MAX_ENVIOS } }] },
-            {
-              $or: [
-                { 'correoEntrega.ultimoAt': { $exists: false } },
-                { 'correoEntrega.ultimoAt': { $lte: new Date(ahora.getTime() - CORREO_ESPERA_MS) } },
-              ],
-            },
-          ],
-        },
-        { $inc: { 'correoEntrega.envios': 1 }, $set: { 'correoEntrega.ultimoAt': ahora } },
-      )
-      .exec();
-    if (r.matchedCount === 1) return;
-    const actual = (await this.model.findById(doc._id).exec()) ?? doc;
+    if (await this.docs.reservarEnvioCorreo(doc.id, ahora, CORREO_MAX_ENVIOS, CORREO_ESPERA_MS)) return;
+    const actual = (await this.docs.buscarPorId(doc.id)) ?? doc;
     const mensaje =
       this.enviosDe(actual) >= CORREO_MAX_ENVIOS
         ? `Este documento ya se envió ${CORREO_MAX_ENVIOS} veces: es el máximo.`
@@ -331,22 +312,17 @@ export class DocumentoFeVistaService {
 
   /** El correo no salió: el envío reservado no cuenta contra el tope. */
   private async devolverEnvio(documentoId: string): Promise<void> {
-    await this.model
-      .updateOne({ _id: documentoId, 'correoEntrega.envios': { $gt: 0 } }, { $inc: { 'correoEntrega.envios': -1 } })
-      .exec()
-      .catch(() => undefined);
+    await this.docs.devolverEnvioCorreo(documentoId).catch(() => undefined);
   }
 
-  private async cargar(id: string, user: JwtUser): Promise<ElectronicDocumentDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).select('-respuestaDian.applicationResponse').exec()
-      : null;
+  private async cargar(id: string, user: JwtUser): Promise<DocumentoElectronicoData> {
+    const doc = await this.docs.buscarPorId(id, { sinApplicationResponse: true });
     if (!doc) throw new NotFoundException('Documento electrónico no encontrado');
-    assertSedeAccess(user, doc.sedeId.toString());
+    assertSedeAccess(user, String(doc.sedeId));
     return doc;
   }
 
-  private enviosDe(doc: ElectronicDocumentDocument): number {
+  private enviosDe(doc: DocumentoElectronicoData): number {
     const n = Number(doc.correoEntrega?.envios ?? 0);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }

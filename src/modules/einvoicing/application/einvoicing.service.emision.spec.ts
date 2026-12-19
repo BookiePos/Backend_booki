@@ -21,6 +21,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { EinvoicingService } from './einvoicing.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Qué pasa cuando el índice único `consecutivo_unico` (o el de venta+tipo)
@@ -110,7 +111,7 @@ describe('EinvoicingService · emisión frente a choques del índice', () => {
     };
     sedes = { findOrFail: vi.fn(async () => sede()), leerClaveTecnica: vi.fn(async () => 'clave') };
     sales = { getOrFail: vi.fn(async () => sale()) };
-    svc = new EinvoicingService(model, counters, sales, sedes, businesses, {
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters), sales, sedes, businesses, {
       obtenerPorSede: async () => null,
     } as any);
   });
@@ -159,7 +160,7 @@ describe('EinvoicingService · emisión frente a choques del índice', () => {
       throw choqueVenta();
     });
     const doc = await emitir();
-    expect(doc).toBe(existente);
+    expect(doc).toMatchObject(existente as object);
     expect(businesses.refundDocument).toHaveBeenCalledTimes(1);
     expect(seq).toBe(0); // el folio tomado volvió al contador
   });
@@ -227,7 +228,7 @@ describe('EinvoicingService.registerResolution · número inicial y prefijo', ()
       listConClaves: vi.fn(async () => []),
     };
     audit = { record: vi.fn(async () => undefined) };
-    svc = new EinvoicingService(model, counters, {} as any, sedes, {} as any, {} as any, audit as any);
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters), {} as any, sedes, {} as any, {} as any, audit as any);
     guardada = sedeDoc;
     guardarResolucion = sedes.guardarResolucion;
   });

@@ -1,19 +1,27 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import { PayrollEDocument, type PayrollEDocumentDocument } from '../infrastructure/schemas/payroll-e-document.schema';
-import { PayrollRun, type PayrollRunDocument } from '../../payroll/infrastructure/schemas/payroll-run.schema';
-import { PayrollDeduction, type PayrollDeductionDocument } from '../../payroll/infrastructure/schemas/payroll-deduction.schema';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  PayrollLiquidacion,
-  type PayrollLiquidacionDocument,
-} from '../../payroll/infrastructure/schemas/payroll-liquidacion.schema';
+  DOCUMENTO_NOMINA_REPOSITORY,
+  type DocumentoNominaRepository,
+} from '../domain/repositories/documento-nomina.repository';
+import type { DocumentoNominaData } from '../domain/documento-nomina';
 import {
-  PayrollPagoPrestacion,
-  type PayrollPagoPrestacionDocument,
-} from '../../payroll/infrastructure/schemas/payroll-pago-prestacion.schema';
-import { PayrollQuincena, type PayrollQuincenaDocument } from '../../payroll/infrastructure/schemas/payroll-quincena.schema';
-import { Sede, type SedeDocument } from '../../sedes/infrastructure/schemas/sede.schema';
+  CORRIDA_NOMINA_REPOSITORY,
+  type CorridaNominaRepository,
+} from '../../payroll/domain/repositories/corrida-nomina.repository';
+import {
+  DEDUCCION_NOMINA_REPOSITORY,
+  type DeduccionNominaRepository,
+} from '../../payroll/domain/repositories/deduccion-nomina.repository';
+import { LIQUIDACION_REPOSITORY, type LiquidacionRepository } from '../../payroll/domain/repositories/liquidacion.repository';
+import {
+  PAGO_PRESTACION_REPOSITORY,
+  type PagoPrestacionRepository,
+} from '../../payroll/domain/repositories/pago-prestacion.repository';
+import {
+  QUINCENA_NOMINA_REPOSITORY,
+  type QuincenaNominaRepository,
+} from '../../payroll/domain/repositories/quincena-nomina.repository';
+import { SEDE_REPOSITORY, type SedeRepository } from '../../sedes/domain/repositories/sede.repository';
 import { EmployeesService } from '../../employees/application/employees.service';
 import { FiscalEmittersService } from './fiscal-emitters.service';
 import { NominaElectronicaService, type ResultadoNominaElectronica } from './nomina-electronica.service';
@@ -107,17 +115,17 @@ interface ContextoPeriodo {
 }
 
 interface LeanRun {
-  _id: Types.ObjectId;
+  _id: string;
   period: string;
   coverage: string;
   status: string;
-  sedeId?: Types.ObjectId;
+  sedeId?: string;
   /** Medio y fecha real del pago declarados al cerrar (decisión 1 del dueño). */
   pago?: { medio?: string; fecha?: string };
   slips: {
     employeeId: string;
     employeeName?: string;
-    sedeId?: Types.ObjectId;
+    sedeId?: string;
     diasTrabajados: number;
     salaryType?: string;
     breakdown: never;
@@ -141,18 +149,18 @@ const enmascarar = (doc: string): string => (doc.length <= 4 ? '••••' : 
 @Injectable()
 export class NominaPeriodoService {
   constructor(
-    @InjectModel(PayrollEDocument.name) private readonly docs: Model<PayrollEDocumentDocument>,
-    @InjectModel(PayrollRun.name) private readonly runs: Model<PayrollRunDocument>,
-    @InjectModel(PayrollDeduction.name) private readonly deducciones: Model<PayrollDeductionDocument>,
-    @InjectModel(Sede.name) private readonly sedes: Model<SedeDocument>,
+    @Inject(DOCUMENTO_NOMINA_REPOSITORY) private readonly docs: DocumentoNominaRepository,
+    @Inject(CORRIDA_NOMINA_REPOSITORY) private readonly runs: CorridaNominaRepository,
+    @Inject(DEDUCCION_NOMINA_REPOSITORY) private readonly deducciones: DeduccionNominaRepository,
+    @Inject(SEDE_REPOSITORY) private readonly sedes: SedeRepository,
     private readonly empleados: EmployeesService,
     private readonly emisores: FiscalEmittersService,
     private readonly nomina: NominaElectronicaService,
     private readonly audit: AuditService,
     private readonly params: ParamsService,
-    @InjectModel(PayrollLiquidacion.name) private readonly liquidaciones: Model<PayrollLiquidacionDocument>,
-    @InjectModel(PayrollPagoPrestacion.name) private readonly pagosPrestaciones: Model<PayrollPagoPrestacionDocument>,
-    @InjectModel(PayrollQuincena.name) private readonly quincenas: Model<PayrollQuincenaDocument>,
+    @Inject(LIQUIDACION_REPOSITORY) private readonly liquidaciones: LiquidacionRepository,
+    @Inject(PAGO_PRESTACION_REPOSITORY) private readonly pagosPrestaciones: PagoPrestacionRepository,
+    @Inject(QUINCENA_NOMINA_REPOSITORY) private readonly quincenas: QuincenaNominaRepository,
   ) {}
 
   // ── Pre-vuelo ─────────────────────────────────────────────────────────────
@@ -226,7 +234,7 @@ export class NominaPeriodoService {
   private async emitirUno(
     ctx: ContextoPeriodo,
     id: string,
-    existente: PayrollEDocumentDocument | undefined,
+    existente: DocumentoNominaData | undefined,
     user: JwtUser,
   ): Promise<ResultadoTrabajadorEmision> {
     const nombre = this.nombre(ctx, id);
@@ -240,9 +248,7 @@ export class NominaPeriodoService {
       const res = await this.nomina.emitir({ emision: this.emision(ctx), documento: r.modelo }, ctx.sedeId, user);
       if (res.documentoId) {
         // Deja a quién pertenece el documento: el ajuste recalcula desde ahí.
-        await this.docs
-          .updateOne({ _id: res.documentoId, 'empleado.employeeId': null }, { $set: { 'empleado.employeeId': new Types.ObjectId(id) } })
-          .exec();
+        await this.docs.vincularEmpleado(res.documentoId, id);
       }
       return this.deResultado(id, nombre, res, r.advertencias);
     } catch (err) {
@@ -255,14 +261,7 @@ export class NominaPeriodoService {
   async listar(periodo: string, sedeId: string, user: JwtUser): Promise<VistaDocumentoNomina[]> {
     TenantContext.currentOrThrow();
     const { emisor, sedes } = await this.alcance(periodo, sedeId, user);
-    const filas = await this.docs
-      .find({
-        'emisor.nitNorm': emisor.nitNorm,
-        periodo,
-        sedeId: { $in: sedes.map((s) => new Types.ObjectId(s)) },
-      })
-      .sort({ 'empleado.docNumber': 1, createdAt: 1 })
-      .exec();
+    const filas = await this.docs.listarDelPeriodo(emisor.nitNorm, periodo, sedes);
     await this.auditar('einvoicing.nomina.periodo.listada', user, '/einvoicing/nomina', { periodo, sedeId, documentos: String(filas.length) }, true, 'GET');
     return filas.map((d) => ({
       id: String(d._id),
@@ -284,9 +283,9 @@ export class NominaPeriodoService {
 
   async ajustar(docId: string, tipoNota: 'reemplazar' | 'eliminar', user: JwtUser): Promise<ResultadoNominaElectronica> {
     TenantContext.currentOrThrow();
-    const doc = Types.ObjectId.isValid(docId) ? await this.docs.findById(docId).exec() : null;
+    const doc = await this.docs.buscarPorId(docId);
     if (!doc) throw new NotFoundException('Documento de nómina electrónica no encontrado');
-    const sedeId = doc.sedeId.toString();
+    const sedeId = String(doc.sedeId);
     assertSedeAccess(user, sedeId);
     try {
       const cabeza = await this.cabezaDeCadena(doc);
@@ -314,24 +313,15 @@ export class NominaPeriodoService {
   }
 
   /** El último documento aceptado y vigente de la cadena del documento pedido. */
-  private async cabezaDeCadena(doc: PayrollEDocumentDocument): Promise<PayrollEDocumentDocument> {
-    const raiz = doc.raizId ?? doc._id;
-    const cabeza = await this.docs
-      .findOne({
-        $or: [{ _id: raiz }, { raizId: raiz }],
-        dianStatus: 'accepted',
-        vigente: true,
-        superado: { $ne: true },
-      })
-      .sort({ createdAt: -1 })
-      .exec();
+  private async cabezaDeCadena(doc: DocumentoNominaData): Promise<DocumentoNominaData> {
+    const cabeza = await this.docs.cabezaDeCadena(String(doc.raizId ?? doc.id));
     if (!cabeza) {
       throw new BadRequestException('La cadena de este documento no tiene un documento aceptado y vigente que ajustar (está eliminada o aún sin aceptar).');
     }
     return cabeza;
   }
 
-  private async eliminar(cabeza: PayrollEDocumentDocument, sedeId: string, user: JwtUser): Promise<ResultadoNominaElectronica> {
+  private async eliminar(cabeza: DocumentoNominaData, sedeId: string, user: JwtUser): Promise<ResultadoNominaElectronica> {
     const ctx = await this.contextoDeDocumento(cabeza, sedeId, user);
     return this.nomina.emitir(
       { tipoNota: TipoNota.Eliminar, emision: this.emision(ctx), predecesor: this.predecesor(cabeza) },
@@ -340,7 +330,7 @@ export class NominaPeriodoService {
     );
   }
 
-  private async reemplazar(cabeza: PayrollEDocumentDocument, sedeId: string, user: JwtUser): Promise<ResultadoNominaElectronica> {
+  private async reemplazar(cabeza: DocumentoNominaData, sedeId: string, user: JwtUser): Promise<ResultadoNominaElectronica> {
     const ctx = await this.contextoDeDocumento(cabeza, sedeId, user);
     const empleadoId = this.empleadoDeDocumento(ctx, cabeza);
     // Recalcula desde las corridas actuales (p. ej. se reabrió una y se volvió a cerrar).
@@ -362,11 +352,11 @@ export class NominaPeriodoService {
     );
   }
 
-  private predecesor(d: PayrollEDocumentDocument) {
+  private predecesor(d: DocumentoNominaData) {
     return { numero: d.fullNumber, cune: d.cune, fecha: d.issueDate };
   }
 
-  private empleadoDeDocumento(ctx: ContextoPeriodo, d: PayrollEDocumentDocument): string {
+  private empleadoDeDocumento(ctx: ContextoPeriodo, d: DocumentoNominaData): string {
     const directo = d.empleado?.employeeId ? String(d.empleado.employeeId) : undefined;
     if (directo && ctx.empleados.has(directo)) return directo;
     const doc = (d.empleado?.docNumber ?? '').replace(/\D/g, '');
@@ -380,22 +370,22 @@ export class NominaPeriodoService {
 
   private async alcance(periodo: string, sedeId: string, user: JwtUser) {
     if (!PERIODO.test(periodo ?? '')) throw new BadRequestException('periodo debe ser un mes YYYY-MM');
-    if (!sedeId || !Types.ObjectId.isValid(sedeId)) throw new BadRequestException('sedeId es obligatorio');
+    if (!sedeId || !/^[0-9a-fA-F]{24}$/.test(sedeId)) throw new BadRequestException('sedeId es obligatorio');
     assertSedeAccess(user, sedeId);
     const emisor = await this.emisores.obtenerPorSede(sedeId);
     if (!emisor) throw new ConflictException('La sede no tiene emisor fiscal.');
-    const delEmisor = await this.sedes.find({ emisorId: emisor._id }).exec();
+    const delEmisor = await this.sedes.idsDelEmisor(emisor.id);
     const limitadas = allowedSedeIds(user);
-    const sedes = delEmisor.map((s) => String(s._id)).filter((id) => limitadas === null || limitadas.includes(id));
+    const sedes = delEmisor.filter((id) => limitadas === null || limitadas.includes(id));
     if (!sedes.includes(sedeId)) sedes.push(sedeId);
-    return { emisor, sedes, sedesEmisor: delEmisor.map((s) => String(s._id)), veTodas: sedes.length === delEmisor.length };
+    return { emisor, sedes, sedesEmisor: [...delEmisor], veTodas: sedes.length === delEmisor.length };
   }
 
   private async contexto(periodo: string, sedeId: string, user: JwtUser): Promise<ContextoPeriodo> {
     const { emisor, sedes, sedesEmisor, veTodas } = await this.alcance(periodo, sedeId, user);
     const empleador = empleadorDeEmisor(emisor);
     if (!empleador.ok) throw new ConflictException(`Falta configurar: ${empleador.motivos.join('; ')}.`);
-    const todas = (await this.runs.find({ period: periodo }).lean().exec()) as unknown as LeanRun[];
+    const todas = (await this.runs.listarDelPeriodo(periodo)) as unknown as LeanRun[];
     const lista = await this.empleados.list();
     const empleados = new Map<string, EmpleadoConsolidar & { sedeId?: string }>();
     for (const e of lista) {
@@ -414,10 +404,7 @@ export class NominaPeriodoService {
     const smmlv = await this.params.number('nomina.salario_minimo', DEFAULT_PAYROLL_SETTINGS.smmlv, { date: finMes });
     const uvt = await this.params.number('fiscal.uvt', DEFAULT_PAYROLL_SETTINGS.uvt, { date: finMes });
     // Prima, cesantías e intereses pagados en el mes (decisión 2 del dueño): se reportan en el mes de su pago.
-    const filas = (await this.pagosPrestaciones
-      .find({ estado: 'registrado', 'pago.fecha': { $gte: `${periodo}-01`, $lte: finMes } })
-      .lean()
-      .exec()) as unknown as (PayrollPagoPrestacion & { _id: Types.ObjectId })[];
+    const filas = await this.pagosPrestaciones.listarRegistradosPagadosEntre(`${periodo}-01`, finMes);
     const prestaciones: ContextoPeriodo['prestaciones'] = new Map();
     for (const f of filas) {
       const sedeEfectiva = f.sedeId ? String(f.sedeId) : empleados.get(f.employeeId)?.sedeId;
@@ -425,7 +412,7 @@ export class NominaPeriodoService {
       if (!sedeEfectiva || !sedesEmisor.includes(sedeEfectiva)) continue;
       const lista = prestaciones.get(f.employeeId) ?? [];
       lista.push({
-        id: String(f._id),
+        id: String(f.id),
         tipo: f.tipo,
         monto: f.monto,
         retencionFuente: f.retencionFuente ?? 0,
@@ -441,7 +428,7 @@ export class NominaPeriodoService {
   }
 
   /** Contexto para ajustar un documento ya emitido: el de su mes. */
-  private contextoDeDocumento(d: PayrollEDocumentDocument, sedeId: string, user: JwtUser): Promise<ContextoPeriodo> {
+  private contextoDeDocumento(d: DocumentoNominaData, sedeId: string, user: JwtUser): Promise<ContextoPeriodo> {
     return this.contexto(d.periodo, sedeId, user);
   }
 
@@ -525,19 +512,14 @@ export class NominaPeriodoService {
       });
     }
     // Primera quincena del mes pagada a este trabajador.
-    const quincenas = (await this.quincenas
-      .find({ period: ctx.periodo, estado: 'pagada', 'lineas.employeeId': id })
-      .lean()
-      .exec()) as unknown as (PayrollQuincena & { _id: Types.ObjectId })[];
+    const quincenas = await this.quincenas.listarPagadasDeEmpleado(ctx.periodo, id);
     const pagosQuincena: PagoQuincenaConsolidar[] = quincenas.flatMap((q) =>
       q.lineas
         .filter((l) => l.employeeId === id)
-        .map((l) => ({ id: String(q._id), valor: l.neto, pago: { medio: q.pago.medio, fecha: q.pago.fecha } })),
+        .map((l) => ({ id: String(q.id), valor: l.neto, pago: { medio: q.pago!.medio, fecha: q.pago!.fecha } })),
     );
-    const cerradas = ctx.corridas.filter((r) => r.status === 'cerrada').map((r) => r._id);
-    const filas = cerradas.length
-      ? await this.deducciones.find({ employeeId: id, appliedRunId: { $in: cerradas } }).lean().exec()
-      : [];
+    const cerradas = ctx.corridas.filter((r) => r.status === 'cerrada').map((r) => String(r._id));
+    const filas = cerradas.length ? await this.deducciones.listarDeEmpleadoEnCorridas(id, cerradas) : [];
     const deducciones: DeduccionConsolidar[] = (filas as unknown as DeduccionConsolidar[]).map((f) => ({
       employeeId: f.employeeId,
       concept: f.concept,
@@ -548,10 +530,7 @@ export class NominaPeriodoService {
     }));
     // Liquidación de retiro APROBADA cuyo retiro cae en el mes (decisión 4 del dueño).
     const finMes = new Date(Date.UTC(Number(ctx.periodo.slice(0, 4)), Number(ctx.periodo.slice(5, 7)), 0)).toISOString().slice(0, 10);
-    const liq = (await this.liquidaciones
-      .findOne({ employeeId: id, estado: 'aprobada', fechaRetiro: { $gte: `${ctx.periodo}-01`, $lte: finMes } })
-      .lean()
-      .exec()) as unknown as (PayrollLiquidacion & { _id: Types.ObjectId }) | null;
+    const liq = await this.liquidaciones.buscarAprobadaConRetiroEntre(id, `${ctx.periodo}-01`, finMes);
     const devengadoUltimos6Meses = liq ? await this.devengadoUltimos6Meses(id, ctx.periodo) : undefined;
     const entrada: EntradaConsolidar = {
       periodo: ctx.periodo,
@@ -569,7 +548,7 @@ export class NominaPeriodoService {
       ...(liq
         ? {
             liquidacion: {
-              id: String(liq._id),
+              id: String(liq.id),
               fechaRetiro: liq.fechaRetiro,
               diasLiquidados: liq.breakdown.diasLiquidados,
               diasPrima: liq.breakdown.diasPrima,
@@ -609,10 +588,8 @@ export class NominaPeriodoService {
       const d = new Date(Date.UTC(y, m - 1 - i, 1));
       return d.toISOString().slice(0, 7);
     });
-    const corridas = (await this.runs
-      .find({ period: { $in: meses }, status: 'cerrada', 'slips.employeeId': employeeId })
-      .lean()
-      .exec()) as unknown as LeanRun[];
+    // Solo trae las colillas de ESTE trabajador: el filtro de abajo queda igual.
+    const corridas = await this.runs.colillasDeEmpleado({ employeeId, periodos: meses, estados: ['cerrada'] });
     const porMes = new Map<string, number>();
     for (const r of corridas) {
       for (const sl of r.slips) {
@@ -631,17 +608,20 @@ export class NominaPeriodoService {
   }
 
   /** 102 vigentes del mes por trabajador (documento de identidad normalizado). */
-  private async existentes(ctx: ContextoPeriodo, ids: string[]): Promise<Map<string, PayrollEDocumentDocument>> {
+  private async existentes(ctx: ContextoPeriodo, ids: string[]): Promise<Map<string, DocumentoNominaData>> {
     const porDoc = new Map<string, string>();
     for (const id of ids) {
       const n = (ctx.empleados.get(id)?.docNumber ?? '').replace(/\D/g, '');
       if (n) porDoc.set(n, id);
     }
-    const salida = new Map<string, PayrollEDocumentDocument>();
+    const salida = new Map<string, DocumentoNominaData>();
     if (porDoc.size === 0) return salida;
-    const filas = await this.docs
-      .find({ 'emisor.nitNorm': ctx.emisor.nitNorm, periodo: ctx.periodo, tipoXml: '102', vigente: true, sedeId: { $in: ctx.sedesEmisor.map((x) => new Types.ObjectId(x)) }, 'empleado.docNumber': { $in: [...porDoc.keys()] } })
-      .exec();
+    const filas = await this.docs.vigentes102({
+      nitNorm: ctx.emisor.nitNorm,
+      periodo: ctx.periodo,
+      sedeIds: ctx.sedesEmisor,
+      docNumbers: [...porDoc.keys()],
+    });
     for (const f of filas) {
       const id = porDoc.get(f.empleado?.docNumber ?? '');
       if (id) salida.set(id, f);
@@ -649,7 +629,7 @@ export class NominaPeriodoService {
     return salida;
   }
 
-  private refExistente(d?: PayrollEDocumentDocument): { documentoExistente?: PrevueloTrabajador['documentoExistente'] } {
+  private refExistente(d?: DocumentoNominaData): { documentoExistente?: PrevueloTrabajador['documentoExistente'] } {
     return d ? { documentoExistente: { id: String(d._id), fullNumber: d.fullNumber, dianStatus: d.dianStatus } } : {};
   }
 

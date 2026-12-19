@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  PayrollHabilitacion,
-  type PayrollHabilitacionDocument,
-} from '../infrastructure/schemas/payroll-habilitacion.schema';
+  HABILITACION_NOMINA_REPOSITORY,
+  type HabilitacionNominaRepository,
+} from '../domain/repositories/habilitacion.repository';
 import { FiscalEmittersService } from './fiscal-emitters.service';
 import {
   AmbienteNoCoincideError,
@@ -85,8 +83,8 @@ export class HabilitacionNominaService {
   private readonly logger = new Logger(HabilitacionNominaService.name);
 
   constructor(
-    @InjectModel(PayrollHabilitacion.name)
-    private readonly model: Model<PayrollHabilitacionDocument>,
+    @Inject(HABILITACION_NOMINA_REPOSITORY)
+    private readonly sets: HabilitacionNominaRepository,
     private readonly emisores: FiscalEmittersService,
     @Inject(FIRMANTE_DIAN) private readonly firmante: FirmanteDian,
     @Inject(PROVEEDOR_TRANSMISOR_NOMINA) private readonly transmisores: ProveedorTransmisorDian,
@@ -134,11 +132,11 @@ export class HabilitacionNominaService {
     TenantContext.currentOrThrow();
     const ahora = opts.ahora ?? new Date();
     const cifras = cifrasVacias();
-    const filas = await this.model.find({}).sort({ updatedAt: 1 }).exec();
+    const filas = await this.sets.listarPorActualizacion();
     const enCurso = filas.filter((f) => !resumenSetNomina(f.conjunto).aprobada).slice(0, Math.max(0, limite));
     for (const fila of enCurso) {
       if (opts.hasta !== undefined && Date.now() + MARGEN_PLAZO_RECONSULTA_MS > opts.hasta) break;
-      const sedeId = fila.sedeId.toString();
+      const sedeId = String(fila.sedeId);
       cifras.revisados++;
       try {
         const antes = resumenSetNomina(fila.conjunto);
@@ -163,21 +161,20 @@ export class HabilitacionNominaService {
 
   private async correr(sedeId: string, enviar: boolean, ahora: Date, hasta?: number): Promise<VistaHabilitacionNomina> {
     const base = await this.preparar(sedeId);
-    // emisorId como ObjectId, igual que lo guarda `create` (ver HabilitacionFacturaService.filtroSet).
-    let fila = await this.model.findOne({ emisorId: new Types.ObjectId(base.emisorId) }).exec();
+    let fila = await this.sets.buscar(base.emisorId);
     if (!fila) {
       if (!enviar) {
         return { estado: 'sin_iniciar', aprobada: false, mensaje: 'El set de pruebas de nómina aún no se inició.', documentos: [] };
       }
       try {
-        fila = await this.model.create({
-          emisorId: new Types.ObjectId(base.emisorId),
-          sedeId: new Types.ObjectId(sedeId),
+        fila = await this.sets.crear({
+          emisorId: base.emisorId,
+          sedeId,
           conjunto: planSetNomina(base.testSetId, ahora),
         });
       } catch (err) {
         if ((err as { code?: number })?.code !== 11000) throw err;
-        fila = await this.model.findOne({ emisorId: new Types.ObjectId(base.emisorId) }).exec();
+        fila = await this.sets.buscar(base.emisorId);
         if (!fila) {
           // El índice único dice que el set existe pero no se pudo leer: no se crea otro.
           this.logger.error(`Set de nómina del emisor ${base.emisorId}: el índice único lo ve pero findOne no lo devuelve.`);
@@ -188,13 +185,7 @@ export class HabilitacionNominaService {
       }
     }
     const bloqueo = randomUUID();
-    const tomado = await this.model
-      .findOneAndUpdate(
-        { _id: fila._id, $or: [{ bloqueoHasta: null }, { bloqueoHasta: { $lte: new Date() } }] },
-        { $set: { bloqueo, bloqueoHasta: new Date(ahora.getTime() + BLOQUEO_CORRIDA_MS) } },
-        { returnDocument: 'after' },
-      )
-      .exec();
+    const tomado = await this.sets.tomarBloqueo(fila.id, bloqueo, new Date(ahora.getTime() + BLOQUEO_CORRIDA_MS));
     if (!tomado) throw new ConflictException('Ya hay una prueba de habilitación en curso: espera un minuto y consulta el avance.');
 
     // Desde aquí manda la copia leída DESPUÉS de tomar el bloqueo: la anterior pudo quedar vieja.
@@ -202,7 +193,7 @@ export class HabilitacionNominaService {
     let error: string | undefined;
     const persistir = async (nuevo: SetHabilitacionNe): Promise<void> => {
       set = nuevo;
-      await this.model.updateOne({ _id: fila!._id, bloqueo }, { $set: { conjunto: nuevo } }).exec();
+      await this.sets.guardarConjunto(fila!.id, bloqueo, nuevo);
     };
     try {
       if (set.testSetId !== base.testSetId) {
@@ -227,9 +218,7 @@ export class HabilitacionNominaService {
       }
     } finally {
       // Siempre se guarda lo avanzado y se suelta el bloqueo (un envío hecho no se puede perder).
-      await this.model
-        .updateOne({ _id: fila._id, bloqueo }, { $set: { conjunto: set }, $unset: { bloqueo: '', bloqueoHasta: '' } })
-        .exec();
+      await this.sets.soltar(fila.id, bloqueo, set);
     }
     return this.vista(set, error);
   }

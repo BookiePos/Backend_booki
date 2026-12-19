@@ -2,22 +2,19 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PERMISSIONS } from '../../core-auth/domain/permissions';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import {
-  ElectronicDocument,
-  ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
-import {
-  Counter,
-  CounterDocument,
-} from '../../sales/infrastructure/schemas/counter.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
+import { FOLIO_REPOSITORY, type FolioRepository } from '../domain/repositories/folio.repository';
 import { SalesService } from '../../sales/application/sales.service';
 import { SedesService } from '../../sedes/application/sedes.service';
 import { camposClaveAlGuardar } from '../../sedes/application/clave-tecnica';
@@ -147,7 +144,7 @@ export const MENSAJE_SIN_REFERENCIA_SIN_FACTURAS =
 
 /** Lo que devuelve `emitirNotaDeVenta`. */
 export type ResultadoNotaDeVenta =
-  | { estado: 'emitida'; nota: ElectronicDocumentDocument }
+  | { estado: 'emitida'; nota: DocumentoElectronicoData }
   | { estado: 'sin_nota'; motivo: string };
 
 /** Rechazo de la nota cuando el emisor no tiene PIN: sin él no hay CUDE. */
@@ -228,8 +225,6 @@ const startOfDay = (d: Date) =>
 const endOfDay = (d: Date) =>
   new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 
-/** El XML de la DIAN (base64, hasta ~1 MB) lo lee la entrega; la API no lo devuelve. */
-const SIN_APPLICATION_RESPONSE = '-respuestaDian.applicationResponse';
 
 /**
  * Campos internos que `GET /einvoicing` y `GET /einvoicing/:id` no devuelven:
@@ -240,10 +235,8 @@ const SIN_APPLICATION_RESPONSE = '-respuestaDian.applicationResponse';
 export const CAMPOS_INTERNOS_DOCUMENTO = ['xmlPath', 'pdfPath', 'attachedPath', 'xmlUrl'] as const;
 
 /** Copia plana del documento sin rutas internas (ni `contingencia.xmlOriginalPath`). */
-export function sinCamposInternos(doc: ElectronicDocumentDocument): Record<string, unknown> {
-  const plano = (
-    typeof doc.toObject === 'function' ? doc.toObject() : { ...doc }
-  ) as unknown as Record<string, unknown>;
+export function sinCamposInternos(doc: DocumentoElectronicoData): Record<string, unknown> {
+  const plano = { ...doc } as unknown as Record<string, unknown>;
   for (const campo of CAMPOS_INTERNOS_DOCUMENTO) delete plano[campo];
   const c = plano.contingencia;
   if (c && typeof c === 'object') {
@@ -266,10 +259,10 @@ export class EinvoicingService {
   private readonly logger = new Logger(EinvoicingService.name);
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
-    @InjectModel(Counter.name)
-    private readonly counters: Model<CounterDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
+    @Inject(FOLIO_REPOSITORY)
+    private readonly folios: FolioRepository,
     private readonly sales: SalesService,
     private readonly sedes: SedesService,
     private readonly businesses: BusinessService,
@@ -388,7 +381,7 @@ export class EinvoicingService {
     prefix: string;
     nit: string | undefined;
     construir: (number: number) => Record<string, unknown>;
-    existente: () => Promise<ElectronicDocumentDocument | null>;
+    existente: () => Promise<DocumentoElectronicoData | null>;
     /** Mensaje del 409 si choca la exclusión POS/FEV con el otro tipo. */
     exclusion?: string;
     /** Quién emite: queda en la fila de auditoría de la emisión. */
@@ -399,16 +392,16 @@ export class EinvoicingService {
      */
     numeroFijo?: number;
     choqueNumeroFijo?: string;
-  }): Promise<ElectronicDocumentDocument> {
+  }): Promise<DocumentoElectronicoData> {
     const MAX_INTENTOS = 3;
     for (let intento = 1; ; intento++) {
       // Cupo del plan antes de quemar folio: si no hay cupo, 402 sin consumir nada.
       const origen = await this.consumeDocQuota();
       let number: number | undefined;
-      let creado: ElectronicDocumentDocument | undefined;
+      let creado: DocumentoElectronicoData | undefined;
       try {
         number = o.numeroFijo ?? (await this.nextNumber(o.counterId, o.desde, o.hasta));
-        creado = await this.model.create(o.construir(number));
+        creado = await this.docs.crear(o.construir(number));
       } catch (err) {
         await this.refundDocQuota(origen);
         const choque = tipoDeChoque(err);
@@ -457,7 +450,7 @@ export class EinvoicingService {
    * y su CUFE/CUDE. Solo ids y códigos: nunca el XML, la clave ni el PIN. Es
    * aparte de la fila HTTP del interceptor, que no sabe el número.
    */
-  private async auditarEmision(doc: ElectronicDocumentDocument, user: JwtUser): Promise<void> {
+  private async auditarEmision(doc: DocumentoElectronicoData, user: JwtUser): Promise<void> {
     await this.audit?.record({
       userId: user.userId,
       userEmail: user.email,
@@ -486,17 +479,7 @@ export class EinvoicingService {
   ): Promise<number> {
     const norm = normalizarNit(nit);
     if (!norm) return 0;
-    const ultimo = await this.model
-      .findOne({
-        prefix: prefijo || null,
-        // `nitNorm` en los nuevos; `nit` tal cual en los que aún no se rellenaron.
-        $or: [{ 'emisor.nitNorm': norm }, { 'emisor.nit': nit }],
-      })
-      .sort({ number: -1 })
-      .select('number')
-      .lean()
-      .exec();
-    return ultimo?.number ?? 0;
+    return this.docs.mayorNumeroEmitido(prefijo || null, norm, nit);
   }
 
   /** Sube el contador al mayor número emitido (nunca lo baja). */
@@ -508,13 +491,7 @@ export class EinvoicingService {
   }): Promise<void> {
     const mayor = await this.mayorNumeroEmitido(o.nit, o.prefix);
     if (mayor < o.desde) return;
-    await this.counters
-      .findOneAndUpdate(
-        { _id: o.counterId },
-        { $max: { seq: mayor - o.desde + 1 } },
-        { upsert: true },
-      )
-      .exec();
+    await this.folios.subirA(o.counterId, mayor - o.desde + 1);
   }
 
   /**
@@ -522,29 +499,20 @@ export class EinvoicingService {
    * sigue en `seq`): bajarlo a ciegas pisaría el número de otra emisión.
    */
   private async devolverFolio(counterId: string, seq: number): Promise<void> {
-    await this.counters
-      .findOneAndUpdate({ _id: counterId, seq }, { $inc: { seq: -1 } })
-      .exec();
+    await this.folios.devolver(counterId, seq);
   }
 
   /** Documentos electrónicos de una sede (más recientes primero). */
   async list(sedeId: string, user: JwtUser): Promise<Record<string, unknown>[]> {
     assertSedeAccess(user, sedeId);
-    const docs = await this.model
-      .find({ sedeId: new Types.ObjectId(sedeId) })
-      .select(SIN_APPLICATION_RESPONSE)
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .exec();
+    const docs = await this.docs.listarDeSede(sedeId, 200);
     return docs.map(sinCamposInternos);
   }
 
   async get(id: string, user: JwtUser): Promise<Record<string, unknown>> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).select(SIN_APPLICATION_RESPONSE).exec()
-      : null;
+    const doc = await this.docs.buscarPorId(id, { sinApplicationResponse: true });
     if (!doc) throw new NotFoundException('Documento no encontrado');
-    assertSedeAccess(user, doc.sedeId.toString());
+    assertSedeAccess(user, String(doc.sedeId));
     return sinCamposInternos(doc);
   }
 
@@ -554,28 +522,13 @@ export class EinvoicingService {
    * los ids vienen de ventas que quien llama ya puede ver.
    */
   async notasPorTransmitirDeContingencia(documentoIds: string[]): Promise<Record<string, number>> {
-    const ids = documentoIds.filter((i) => Types.ObjectId.isValid(i)).slice(0, 200);
+    const ids = documentoIds.filter((i) => /^[0-9a-fA-F]{24}$/.test(String(i))).slice(0, 200);
     const out: Record<string, number> = {};
     if (ids.length === 0) return out;
-    const docs = (await this.model
-      .find({ _id: { $in: ids }, 'contingencia.tipo': { $exists: true } })
-      .select({ _id: 1 })
-      .lean()
-      .exec()) as unknown as { _id: unknown }[];
-    for (const d of docs) out[String(d._id)] = 0;
+    for (const id of await this.docs.idsDeContingencia(ids)) out[id] = 0;
     const claves = Object.keys(out);
     if (claves.length === 0) return out;
-    const notas = (await this.model
-      .find({
-        type: { $in: ['credit_note', 'debit_note'] },
-        referenceId: { $in: claves },
-        dianStatus: { $ne: 'accepted' },
-      })
-      .select({ referenceId: 1 })
-      .lean()
-      .exec()) as unknown as { referenceId?: unknown }[];
-    for (const n of notas) {
-      const k = String(n.referenceId);
+    for (const k of await this.docs.referenciasDeNotasNoAceptadas(claves)) {
       if (k in out) out[k]! += 1;
     }
     return out;
@@ -585,7 +538,7 @@ export class EinvoicingService {
   async createFromSale(
     saleId: string,
     user: JwtUser,
-  ): Promise<ElectronicDocumentDocument> {
+  ): Promise<DocumentoElectronicoData> {
     const sale = await this.sales.getOrFail(saleId);
     const sedeId = this.saleSedeId(sale);
     assertSedeAccess(user, sedeId);
@@ -596,7 +549,7 @@ export class EinvoicingService {
     }
 
     // Idempotente por venta+tipo, y excluyente con el POS (D1).
-    const existing = await this.documentoFiscalDeVenta(new Types.ObjectId(sale._id), 'invoice');
+    const existing = await this.documentoFiscalDeVenta(String(sale._id), 'invoice');
     if (existing) return existing;
 
     const sede = await this.sedes.findOrFail(sedeId);
@@ -648,8 +601,7 @@ export class EinvoicingService {
       hasta: resolucion.rangoHasta,
       prefix,
       nit: emisor.nit,
-      existente: () =>
-        this.model.findOne({ saleId: sale._id, type: 'invoice' }).exec(),
+      existente: () => this.docs.buscarDeVenta(String(sale._id), 'invoice'),
       exclusion: MENSAJE_EXCLUSION_POS_FEV.invoice,
       construir: (number) => {
         const fullNumber = `${prefix}${number}`;
@@ -669,7 +621,7 @@ export class EinvoicingService {
           type: 'invoice',
           saleId: sale._id,
           ventaFiscal: sale._id,
-          sedeId: new Types.ObjectId(sedeId),
+          sedeId,
           prefix: prefix || undefined,
           number,
           fullNumber,
@@ -719,7 +671,7 @@ export class EinvoicingService {
     saleId: string,
     modo: ModoPos,
     user: JwtUser,
-  ): Promise<ElectronicDocumentDocument> {
+  ): Promise<DocumentoElectronicoData> {
     const sale = await this.sales.getOrFail(saleId);
     const sedeId = this.saleSedeId(sale);
     assertSedeAccess(user, sedeId);
@@ -729,7 +681,7 @@ export class EinvoicingService {
       );
     }
 
-    const existing = await this.documentoFiscalDeVenta(new Types.ObjectId(sale._id), 'pos');
+    const existing = await this.documentoFiscalDeVenta(String(sale._id), 'pos');
     if (existing) return existing;
 
     const sede = await this.sedes.findOrFail(sedeId);
@@ -773,7 +725,7 @@ export class EinvoicingService {
       hasta: resolucion.rangoHasta,
       prefix,
       nit: emisor.nit,
-      existente: () => this.model.findOne({ saleId: sale._id, type: 'pos' }).exec(),
+      existente: () => this.docs.buscarDeVenta(String(sale._id), 'pos'),
       exclusion: MENSAJE_EXCLUSION_POS_FEV.pos,
       construir: (number) => {
         const fullNumber = `${prefix}${number}`;
@@ -791,7 +743,7 @@ export class EinvoicingService {
           type: 'pos',
           saleId: sale._id,
           ventaFiscal: sale._id,
-          sedeId: new Types.ObjectId(sedeId),
+          sedeId,
           prefix: prefix || undefined,
           number,
           fullNumber,
@@ -850,14 +802,12 @@ export class EinvoicingService {
     solicitado: { tipo: 'pos' | 'invoice'; modo?: ModoPos },
     opts: { talonario?: { numero: number; fecha: string; hora?: string }; superadaAt?: Date },
     user: JwtUser,
-  ): Promise<ElectronicDocumentDocument> {
+  ): Promise<DocumentoElectronicoData> {
     const sale = await this.sales.getOrFail(saleId);
     const sedeId = this.saleSedeId(sale);
     assertSedeAccess(user, sedeId);
 
-    const previo = await this.model
-      .findOne({ saleId: sale._id, type: { $in: [...TIPOS_EXCLUYENTES_POR_VENTA] } })
-      .exec();
+    const previo = await this.docs.buscarDeVentaEntre(String(sale._id), TIPOS_EXCLUYENTES_POR_VENTA);
     if (previo) {
       if (previo.type === solicitado.tipo && previo.contingencia?.tipo) return previo;
       throw new ConflictException('La venta ya tiene su documento electrónico: no se transcribe en contingencia.');
@@ -960,7 +910,7 @@ export class EinvoicingService {
       nit: emisor.nit,
       numeroFijo: talonario?.numero,
       choqueNumeroFijo: `El número ${prefix}${talonario?.numero ?? ''} del talonario ya fue transcrito.`,
-      existente: () => this.model.findOne({ saleId: sale._id, type: solicitado.tipo }).exec(),
+      existente: () => this.docs.buscarDeVenta(String(sale._id), solicitado.tipo),
       exclusion: MENSAJE_EXCLUSION_POS_FEV[solicitado.tipo],
       construir: (number) => {
         const fullNumber = `${prefix}${number}`;
@@ -978,7 +928,7 @@ export class EinvoicingService {
           type: solicitado.tipo,
           saleId: sale._id,
           ventaFiscal: sale._id,
-          sedeId: new Types.ObjectId(sedeId),
+          sedeId,
           prefix: prefix || undefined,
           number,
           fullNumber,
@@ -1020,12 +970,10 @@ export class EinvoicingService {
    * no entran al índice de exclusión.
    */
   private async documentoFiscalDeVenta(
-    saleId: Types.ObjectId,
+    saleId: string,
     tipo: 'pos' | 'invoice',
-  ): Promise<ElectronicDocumentDocument | null> {
-    const previo = await this.model
-      .findOne({ saleId, type: { $in: [...TIPOS_EXCLUYENTES_POR_VENTA] } })
-      .exec();
+  ): Promise<DocumentoElectronicoData | null> {
+    const previo = await this.docs.buscarDeVentaEntre(saleId, TIPOS_EXCLUYENTES_POR_VENTA);
     if (!previo) return null;
     if (previo.type === tipo) return previo;
     throw new ConflictException(MENSAJE_EXCLUSION_POS_FEV[tipo]);
@@ -1045,9 +993,9 @@ export class EinvoicingService {
     documentoId: string,
     reason: string,
     user: JwtUser,
-  ): Promise<ElectronicDocumentDocument> {
+  ): Promise<DocumentoElectronicoData> {
     const doc = await this.getOrFail(documentoId);
-    assertSedeAccess(user, doc.sedeId.toString());
+    assertSedeAccess(user, String(doc.sedeId));
     if (doc.type !== 'invoice' && doc.type !== 'pos') {
       throw new BadRequestException('Solo se anula una factura de venta o un documento POS');
     }
@@ -1057,9 +1005,9 @@ export class EinvoicingService {
     if (doc.dianStatus === 'rejected') {
       throw new BadRequestException(MENSAJE_REFERIDO_RECHAZADO(doc.fullNumber));
     }
-    const saleId = doc.saleId.toString();
+    const saleId = String(doc.saleId);
     // Todo lo que impide la nota se revisa ANTES de anular la venta.
-    const referido = await this.documentoReferido(doc.saleId);
+    const referido = await this.documentoReferido(saleId);
     if (!referido || String(referido._id) !== String(doc._id)) {
       throw new ConflictException('Ese documento ya no es el documento fiscal vigente de la venta.');
     }
@@ -1077,7 +1025,7 @@ export class EinvoicingService {
       if (r.estado !== 'emitida') throw new BadRequestException(r.motivo);
       return r.nota;
     }
-    const nota = await this.model.findOne({ origenNota: origen }).select(SIN_APPLICATION_RESPONSE).exec();
+    const nota = await this.docs.buscarPorOrigenNota(origen, { sinApplicationResponse: true });
     if (!nota) {
       throw new ConflictException('La venta se anuló pero su nota no quedó registrada: revísalo en el detalle de la venta.');
     }
@@ -1089,13 +1037,10 @@ export class EinvoicingService {
    * (`ventaFiscal`, Fase 7) o, en las facturas anteriores, el `invoice`/`pos`
    * con su `saleId`.
    */
-  private async documentoReferido(saleId: Types.ObjectId): Promise<ElectronicDocumentDocument | null> {
-    const vigente = await this.model.findOne({ ventaFiscal: saleId }).exec();
+  private async documentoReferido(saleId: string): Promise<DocumentoElectronicoData | null> {
+    const vigente = await this.docs.buscarVigenteDeVenta(saleId);
     if (vigente) return vigente;
-    return this.model
-      .findOne({ saleId, type: { $in: [...TIPOS_EXCLUYENTES_POR_VENTA] } })
-      .sort({ createdAt: -1 })
-      .exec();
+    return this.docs.ultimoDeVentaEntre(saleId, TIPOS_EXCLUYENTES_POR_VENTA);
   }
 
   /**
@@ -1128,22 +1073,17 @@ export class EinvoicingService {
     const sedeId = this.saleSedeId(sale);
     assertSedeAccess(user, sedeId);
 
-    const previaMisma = await this.model.findOne({ origenNota: s.origen }).exec();
+    const previaMisma = await this.docs.buscarPorOrigenNota(s.origen);
     if (previaMisma && previaMisma.dianStatus !== 'rejected') {
       return { estado: 'emitida', nota: previaMisma };
     }
     if (previaMisma) {
       // La DIAN rechazó la nota de esta operación: queda como historia y su
       // llave se libera para la nota que la reemplaza.
-      await this.model
-        .updateOne(
-          { _id: previaMisma._id, dianStatus: 'rejected', origenNota: s.origen },
-          { $set: { origenNota: `${s.origen}#rechazada:${String(previaMisma._id)}` } },
-        )
-        .exec();
+      await this.docs.liberarOrigenRechazado(previaMisma.id, s.origen, `${s.origen}#rechazada:${previaMisma.id}`);
     }
 
-    const referido = await this.documentoReferido(new Types.ObjectId(sale._id));
+    const referido = await this.documentoReferido(String(sale._id));
     if (!referido) {
       return { estado: 'sin_nota', motivo: MENSAJE_SIN_DOCUMENTO_FISCAL };
     }
@@ -1162,15 +1102,9 @@ export class EinvoicingService {
 
     // Lo ya reconocido se lee y la nota se guarda con el candado del documento
     // tomado: otra nota a la vez sobre él (con o sin referencia) espera aquí.
-    return this.conCandadoDeNotas([referido._id], async () => {
-      const previas = await this.model
-        .find({
-          type: 'credit_note',
-          dianStatus: { $ne: 'rejected' },
-          // Tope cruzado (Fase 6C): también lo que una nota sin referencia le asignó.
-          $or: [{ referenceId: referido._id }, { 'asignaciones.referenceId': referido._id }],
-        })
-        .exec();
+    return this.conCandadoDeNotas([referido.id], async () => {
+      // Tope cruzado (Fase 6C): también lo que una nota sin referencia le asignó.
+      const previas = await this.docs.notasCreditoVivasDe(referido.id);
       // Una nota de antes de la Fase 6B (sin `refKey`) ya anuló el documento
       // entero ante la DIAN sin tocar el libro: es justo el hueco que deja la
       // venta con ingreso e IVA/INC vivos. Anular la venta ahora la reutiliza
@@ -1183,7 +1117,7 @@ export class EinvoicingService {
       if (s.concepto === '2' && legado) {
         return { estado: 'emitida', nota: legado };
       }
-      const lineasPrevias = previas.map((p) => this.lineasPreviasDe(p, referido._id));
+      const lineasPrevias = previas.map((p) => this.lineasPreviasDe(p, referido.id));
       let lineas: LineaReferida[];
       let cargos: CargoDocumento[];
       try {
@@ -1250,7 +1184,7 @@ export class EinvoicingService {
         referido,
         lineas,
         cargos,
-        notaDeVenta: new Types.ObjectId(sale._id),
+        notaDeVenta: String(sale._id),
       });
     });
   }
@@ -1267,13 +1201,14 @@ export class EinvoicingService {
     concepto: string;
     motivo: string;
     /** El documento que corrige; en la nota sin referencia, la última factura del periodo (solo da emisor y adquiriente). */
-    referido: ElectronicDocumentDocument;
+    referido: DocumentoElectronicoData;
     sinReferencia?: { desde: string; hasta: string };
     lineas: LineaReferida[];
     cargos: CargoDocumento[];
-    notaDeVenta?: Types.ObjectId;
+    /** Venta de la nota (cadena; el repositorio la guarda como ObjectId). */
+    notaDeVenta?: string;
     /** Nota sin referencia: su reparto entre las facturas del periodo. */
-    asignaciones?: { referenceId: Types.ObjectId; saleId?: Types.ObjectId; refKey: string; taxScheme?: string; taxRate: number; base: number; taxAmount: number }[];
+    asignaciones?: { referenceId: string; saleId?: string; refKey: string; taxScheme?: string; taxRate: number; base: number; taxAmount: number }[];
   }): Promise<ResultadoNotaDeVenta & { estado: 'emitida' }> {
     const { user, sedeId, referido, lineas, cargos } = o;
     const s = { origen: o.origen, concepto: o.concepto, motivo: o.motivo };
@@ -1311,7 +1246,7 @@ export class EinvoicingService {
     const { issueDate, issueTime } = this.now();
     const valores = totalesUbl(lineas, cargos);
     const numAdquiriente = this.numeroAdquiriente(this.plano(referido.adquiriente) as { docType?: string; docNumber?: string });
-    const existente = () => this.model.findOne({ origenNota: s.origen }).exec();
+    const existente = () => this.docs.buscarPorOrigenNota(s.origen);
     try {
       const nota = await this.emitir({
         actor: user,
@@ -1341,7 +1276,7 @@ export class EinvoicingService {
             : {
                 referenceNumber: referido.fullNumber,
                 referenceCufe: referido.cufe,
-                referenceId: referido._id,
+                referenceId: referido.id,
                 referenceIssueDate: referido.issueDate,
                 referenceType,
                 referenceScheme: esquemaDeOrigen(referenceType === 'pos' ? 'pos' : 'factura'),
@@ -1404,7 +1339,7 @@ export class EinvoicingService {
   async emitirNotaSinReferencia(
     s: SolicitudNotaSinReferencia,
     user: JwtUser,
-  ): Promise<ElectronicDocumentDocument> {
+  ): Promise<DocumentoElectronicoData> {
     if (!s.origen?.trim()) throw new BadRequestException('La nota necesita la operación que la origina');
     if (!['3', '4', '5', '6'].includes(s.concepto)) {
       throw new BadRequestException('La nota sin referencia admite los conceptos 3 a 6 (nunca la anulación).');
@@ -1422,36 +1357,26 @@ export class EinvoicingService {
     }
     const monto = cop(s.monto);
 
-    const previa = await this.model.findOne({ origenNota: s.origen }).exec();
+    const previa = await this.docs.buscarPorOrigenNota(s.origen);
     if (previa && previa.dianStatus !== 'rejected') return previa;
     if (previa) {
-      await this.model
-        .updateOne(
-          { _id: previa._id, dianStatus: 'rejected', origenNota: s.origen },
-          { $set: { origenNota: `${s.origen}#rechazada:${String(previa._id)}` } },
-        )
-        .exec();
+      await this.docs.liberarOrigenRechazado(previa.id, s.origen, `${s.origen}#rechazada:${previa.id}`);
     }
 
-    const sedeOid = new Types.ObjectId(s.sedeId);
     const docNumber = s.docNumber.trim();
     // El documento puede haberse congelado con o sin puntos y guion (NIT con DV aparte).
     const docs = [...new Set([docNumber, docNumber.replace(/\D/g, '')].filter(Boolean))];
-    const facturas = await this.model
-      .find({
-        type: 'invoice',
-        sedeId: sedeOid,
-        'adquiriente.docNumber': { $in: docs },
-        issueDate: { $gte: s.desde, $lte: s.hasta },
-        dianStatus: { $ne: 'rejected' },
-      })
-      .sort({ issueDate: -1, createdAt: -1 })
-      .exec();
+    const facturas = await this.docs.facturasDelAdquiriente({
+      sedeId: s.sedeId,
+      docNumbers: docs,
+      desde: s.desde,
+      hasta: s.hasta,
+    });
     if (facturas.length === 0) throw new BadRequestException(MENSAJE_SIN_REFERENCIA_SIN_FACTURAS);
     // El candado de TODAS las facturas del periodo: el saldo de cada una se lee
     // y la nota se guarda sin que otra nota (con o sin referencia) se cuele.
     return this.conCandadoDeNotas(
-      facturas.map((f) => f._id as Types.ObjectId),
+      facturas.map((f) => f.id),
       async () => {
         // Unidades del reparto: lo que queda de cada producto (y del domicilio) de
         // cada factura, descontando sus notas con referencia y lo que ya le
@@ -1460,7 +1385,7 @@ export class EinvoicingService {
         try {
           for (const f of facturas) {
             if (!f.saleId) continue;
-            const venta = await this.sales.getOrFail(f.saleId.toString());
+            const venta = await this.sales.getOrFail(String(f.saleId));
             const referidas = gruposDelDocumento(
               (f.lines ?? []).map((l) => this.plano(l) as unknown as LineaDocumento),
               venta.lines.map((l) => l.productId.toString()),
@@ -1468,7 +1393,7 @@ export class EinvoicingService {
             );
             let saldo: Map<string, SaldoGrupo>;
             try {
-              saldo = saldoAcreditable(referidas, await this.previasDe(f._id));
+              saldo = saldoAcreditable(referidas, await this.previasDe(f.id));
             } catch (err) {
               // Ya anulada por una nota por el total (anterior a la 6B): no le queda nada.
               if (err instanceof TopeNotaExcedidoError) continue;
@@ -1482,7 +1407,7 @@ export class EinvoicingService {
               const valor = Math.max(g.base, 0) + impuesto;
               unidades.push({
                 referenceId: String(f._id),
-                saleId: f.saleId.toString(),
+                saleId: String(f.saleId),
                 refKey: r.refKey,
                 taxScheme: scheme,
                 taxRate: scheme ? (r.taxRate ?? 0) : 0,
@@ -1514,10 +1439,11 @@ export class EinvoicingService {
           sinReferencia: { desde: s.desde, hasta: s.hasta },
           lineas: reparto.lineas,
           cargos: [],
+          // Ids en cadena: el repositorio los guarda como ObjectId.
           asignaciones: reparto.asignaciones.map((a) => ({
             ...a,
-            referenceId: new Types.ObjectId(a.referenceId),
-            saleId: a.saleId ? new Types.ObjectId(a.saleId) : undefined,
+            referenceId: String(a.referenceId),
+            saleId: a.saleId ? String(a.saleId) : undefined,
           })),
         });
         return r.nota;
@@ -1541,19 +1467,14 @@ export class EinvoicingService {
    * al soltarlo ya no era nuestro, la emisión tardó más que el vencimiento y
    * pudo cruzarse con otra: queda en el log para conciliar.
    */
-  private async conCandadoDeNotas<T>(ids: Types.ObjectId[], fn: () => Promise<T>): Promise<T> {
-    const orden = [...new Map(ids.map((id) => [String(id), id])).values()].sort((a, b) =>
-      String(a) < String(b) ? -1 : 1,
-    );
+  private async conCandadoDeNotas<T>(ids: string[], fn: () => Promise<T>): Promise<T> {
+    const orden = [...new Set(ids.map(String))].sort((a, b) => (a < b ? -1 : 1));
     const token = randomUUID();
-    const tomados: Types.ObjectId[] = [];
+    const tomados: string[] = [];
     const soltar = async () => {
       for (const id of tomados) {
-        const r = await this.model
-          .updateOne({ _id: id, 'candadoNotas.token': token }, { $unset: { candadoNotas: 1 } }, { timestamps: false })
-          .exec()
-          .catch(() => null);
-        if (r && r.modifiedCount === 0) {
+        const soltado = await this.docs.soltarCandadoNotas(id, token).catch(() => null);
+        if (soltado === false) {
           this.logger.error(
             `CONCILIAR: el candado de notas del documento ${String(id)} venció antes de terminar la emisión; revisa sus notas crédito.`,
           );
@@ -1566,14 +1487,7 @@ export class EinvoicingService {
         for (let intento = 0; intento < CANDADO_NOTAS_INTENTOS && !tomado; intento += 1) {
           if (intento > 0) await new Promise((r) => setTimeout(r, CANDADO_NOTAS_ESPERA_MS));
           const ahora = new Date();
-          const doc = await this.model
-            .findOneAndUpdate(
-              { _id: id, $or: [{ candadoNotas: { $exists: false } }, { 'candadoNotas.hasta': { $lt: ahora } }] },
-              { $set: { candadoNotas: { token, hasta: new Date(ahora.getTime() + CANDADO_NOTAS_MS) } } },
-              { new: true, timestamps: false },
-            )
-            .exec();
-          tomado = !!doc;
+          tomado = await this.docs.tomarCandadoNotas(id, token, new Date(ahora.getTime() + CANDADO_NOTAS_MS), ahora);
         }
         if (!tomado) throw new ConflictException(MENSAJE_NOTA_EN_CURSO);
         tomados.push(id);
@@ -1589,19 +1503,13 @@ export class EinvoicingService {
    * (líneas con `refKey`) y la parte que le asignaron las notas sin
    * referencia (Fase 6C, tope cruzado). No rechazadas.
    */
-  private async previasDe(facturaId: Types.ObjectId): Promise<LineaPrevia[][]> {
-    const notas = await this.model
-      .find({
-        type: 'credit_note',
-        dianStatus: { $ne: 'rejected' },
-        $or: [{ referenceId: facturaId }, { 'asignaciones.referenceId': facturaId }],
-      })
-      .exec();
+  private async previasDe(facturaId: string): Promise<LineaPrevia[][]> {
+    const notas = await this.docs.notasCreditoVivasDe(facturaId);
     return notas.map((p) => this.lineasPreviasDe(p, facturaId));
   }
 
   /** Las líneas de una nota que cuentan contra una factura. */
-  private lineasPreviasDe(p: ElectronicDocumentDocument, facturaId: Types.ObjectId): LineaPrevia[] {
+  private lineasPreviasDe(p: DocumentoElectronicoData, facturaId: string): LineaPrevia[] {
     // Una nota con referencia cuenta por sus líneas; una sin referencia, por
     // la parte que le asignó a esta factura.
     if (!(p.asignaciones ?? []).length) {
@@ -1615,10 +1523,8 @@ export class EinvoicingService {
 
   // ── Helpers ──────────────────────────────────────────────────────────────────
 
-  private async getOrFail(id: string): Promise<ElectronicDocumentDocument> {
-    const doc = Types.ObjectId.isValid(id)
-      ? await this.model.findById(id).exec()
-      : null;
+  private async getOrFail(id: string): Promise<DocumentoElectronicoData> {
+    const doc = await this.docs.buscarPorId(id);
     if (!doc) throw new NotFoundException('Documento no encontrado');
     return doc;
   }
@@ -1803,23 +1709,11 @@ export class EinvoicingService {
     // Una por tipo: la nueva reemplaza a la del mismo tipo.
     await this.sedes.guardarResolucion(sedeId, tipo, nueva);
 
-    await this.counters
-      .findOneAndUpdate(
-        { _id: contadorDeResolucion(tipo, sedeId, nueva.prefijo) },
-        { $set: { seq: empezarEn - desde } },
-        { upsert: true },
-      )
-      .exec();
+    await this.folios.fijar(contadorDeResolucion(tipo, sedeId, nueva.prefijo), empezarEn - desde);
     if (tipo === 'contingency') {
       // La serie automática arranca en su inicio (corte + 1); si ya hay
       // números emitidos, el choque del índice sube el contador al mayor.
-      await this.counters
-        .findOneAndUpdate(
-          { _id: contadorContingenciaAutomatica(sedeId, nueva.prefijo ?? '') },
-          { $set: { seq: 0 } },
-          { upsert: true },
-        )
-        .exec();
+      await this.folios.fijar(contadorContingenciaAutomatica(sedeId, nueva.prefijo ?? ''), 0);
     }
 
     // Sin clave técnica en el detalle: solo qué se registró y desde qué número.
@@ -1859,10 +1753,7 @@ export class EinvoicingService {
     prefijo: string | undefined,
     rangoDesde: number | undefined,
   ): Promise<number> {
-    const counter = await this.counters
-      .findById(contadorDeResolucion(tipo, sedeId, prefijo))
-      .exec();
-    return (rangoDesde ?? 1) + (counter?.seq ?? 0);
+    return (rangoDesde ?? 1) + (await this.folios.leer(contadorDeResolucion(tipo, sedeId, prefijo)));
   }
 
   private async nextNumber(
@@ -1870,14 +1761,8 @@ export class EinvoicingService {
     desde: number,
     hasta: number | undefined,
   ): Promise<number> {
-    const counter = await this.counters
-      .findOneAndUpdate(
-        { _id: counterId },
-        { $inc: { seq: 1 } },
-        { upsert: true, new: true },
-      )
-      .exec();
-    const number = desde + counter.seq - 1;
+    const seq = await this.folios.siguiente(counterId);
+    const number = desde + seq - 1;
     if (hasta != null && number > hasta) {
       throw new ConflictException(
         'Se agotó el rango de numeración autorizado por la DIAN para esta sede.',

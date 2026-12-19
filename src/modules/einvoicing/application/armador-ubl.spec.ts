@@ -19,7 +19,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { ArmadorUblFactura } from './armador-ubl';
 import { MENSAJE_BUILDER_PENDIENTE } from './transmision-dian.puertos';
 import type { FiscalEmittersService } from './fiscal-emitters.service';
-import type { ElectronicDocumentDocument } from '../infrastructure/schemas/electronic-document.schema';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import { firmarXml, verificarFirma } from '../infrastructure/firma/firma-xades';
 import { p12DePrueba } from '../domain/p12-de-prueba.test';
 import { codigoSeguridadSoftware } from '../domain/ubl/factura-ubl';
@@ -42,7 +42,7 @@ describe('ArmadorUblFactura', () => {
   let emisores: { obtenerPorSede: ReturnType<typeof vi.fn>; leerSecreto: ReturnType<typeof vi.fn> };
   let armador: ArmadorUblFactura;
   const doc = (d = documento({ lines: [linea({ name: 'Camisa', precio: 119_000, impuesto: 19_000, rate: 19 })], total: 119_000 }, { cliente: CLIENTE_NIT })) =>
-    ({ ...d, sedeId: { toString: () => 'sede-1' } }) as unknown as ElectronicDocumentDocument;
+    ({ ...d, sedeId: { toString: () => 'sede-1' } }) as unknown as DocumentoElectronicoData;
 
   beforeEach(() => {
     emisores = {
@@ -74,7 +74,7 @@ describe('ArmadorUblFactura', () => {
       ({
         ...documentoPos({ lines: [linea({ name: 'Camisa', precio: 119_000, impuesto: 19_000, rate: 19 })], total: 119_000 }),
         sedeId: { toString: () => 'sede-1' },
-      }) as unknown as ElectronicDocumentDocument;
+      }) as unknown as DocumentoElectronicoData;
 
     it('arma el POS con el CUDE, el SoftwareID y el PIN de factura del emisor; firma y verifica', async () => {
       const d = pos();
@@ -92,7 +92,7 @@ describe('ArmadorUblFactura', () => {
     it('sin caja, sin fabricante o sin correo del emisor es 400 y no lee el PIN', async () => {
       const d = pos();
       for (const cambio of [{ cajaVenta: undefined }, { fabricante: undefined }, { emisor: { ...(d.emisor as object), email: undefined } }]) {
-        const err = await armador.armar({ ...d, ...cambio } as unknown as ElectronicDocumentDocument).catch((e: unknown) => e);
+        const err = await armador.armar({ ...d, ...cambio } as unknown as DocumentoElectronicoData).catch((e: unknown) => e);
         expect(err).toBeInstanceOf(BadRequestException);
       }
       expect(emisores.leerSecreto).not.toHaveBeenCalled();
@@ -107,7 +107,7 @@ describe('ArmadorUblFactura', () => {
           { tipo: type, concepto: type === 'credit_note' ? '2' : '3', cliente: CLIENTE_NIT },
         ),
         sedeId: { toString: () => 'sede-1' },
-      }) as unknown as ElectronicDocumentDocument;
+      }) as unknown as DocumentoElectronicoData;
 
     it.each(['credit_note', 'debit_note'] as const)('%s ya no da 501: arma, firma y verifica', async (type) => {
       const d = nota(type);
@@ -122,7 +122,7 @@ describe('ArmadorUblFactura', () => {
     it('sin concepto o sin referencia es 400 y no lee el PIN', async () => {
       const d = nota('credit_note');
       for (const cambio of [{ discrepancyCode: undefined }, { referenceNumber: undefined }, { reason: '' }]) {
-        const err = await armador.armar({ ...d, ...cambio } as unknown as ElectronicDocumentDocument).catch((e: unknown) => e);
+        const err = await armador.armar({ ...d, ...cambio } as unknown as DocumentoElectronicoData).catch((e: unknown) => e);
         expect(err).toBeInstanceOf(BadRequestException);
       }
       expect(emisores.leerSecreto).not.toHaveBeenCalled();
@@ -130,10 +130,10 @@ describe('ArmadorUblFactura', () => {
   });
 
   it.each(['payroll'])('%s sigue en 501 sin tocar el emisor', async (type) => {
-    await expect(armador.armar({ ...doc(), type } as unknown as ElectronicDocumentDocument)).rejects.toThrow(
+    await expect(armador.armar({ ...doc(), type } as unknown as DocumentoElectronicoData)).rejects.toThrow(
       NotImplementedException,
     );
-    await expect(armador.armar({ ...doc(), type } as unknown as ElectronicDocumentDocument)).rejects.toThrow(
+    await expect(armador.armar({ ...doc(), type } as unknown as DocumentoElectronicoData)).rejects.toThrow(
       MENSAJE_BUILDER_PENDIENTE,
     );
     expect(emisores.obtenerPorSede).not.toHaveBeenCalled();
@@ -142,7 +142,7 @@ describe('ArmadorUblFactura', () => {
   it('un documento que no cuadra es 400 y no lee el PIN', async () => {
     const d = doc();
     const err = await armador
-      .armar({ ...d, payableAmount: (d.payableAmount ?? 0) + 1 } as unknown as ElectronicDocumentDocument)
+      .armar({ ...d, payableAmount: (d.payableAmount ?? 0) + 1 } as unknown as DocumentoElectronicoData)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(/no cuadra/);
@@ -153,7 +153,7 @@ describe('ArmadorUblFactura', () => {
     const d = doc();
     const adquiriente = { ...(d.adquiriente as object), address: undefined };
     await expect(
-      armador.armar({ ...d, adquiriente } as unknown as ElectronicDocumentDocument),
+      armador.armar({ ...d, adquiriente } as unknown as DocumentoElectronicoData),
     ).rejects.toThrow(/dirección/);
     expect(emisores.leerSecreto).not.toHaveBeenCalled();
   });
@@ -162,7 +162,7 @@ describe('ArmadorUblFactura', () => {
     const d = doc();
     const lines = (d.lines as unknown as Array<Record<string, unknown>>).map((l) => ({ ...l, description: 'Camisa\u0000' }));
     const err = await armador
-      .armar({ ...d, lines } as unknown as ElectronicDocumentDocument)
+      .armar({ ...d, lines } as unknown as DocumentoElectronicoData)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(/lineas\[0\]\.description/);
@@ -179,8 +179,8 @@ describe('ArmadorUblFactura', () => {
   it('el PIN no queda en ningún error', async () => {
     const d = doc();
     const errores = await Promise.all([
-      armador.armar({ ...d, payableAmount: 1 } as unknown as ElectronicDocumentDocument).catch((e: unknown) => e),
-      armador.armar({ ...d, cufe: 'x' } as unknown as ElectronicDocumentDocument).catch((e: unknown) => e),
+      armador.armar({ ...d, payableAmount: 1 } as unknown as DocumentoElectronicoData).catch((e: unknown) => e),
+      armador.armar({ ...d, cufe: 'x' } as unknown as DocumentoElectronicoData).catch((e: unknown) => e),
     ]);
     for (const e of errores) {
       expect(e).toBeInstanceOf(BadRequestException);

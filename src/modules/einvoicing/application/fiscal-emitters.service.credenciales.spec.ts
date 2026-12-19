@@ -29,12 +29,14 @@ import {
 import { ConfigurarNominaDto } from './dto/configurar-nomina.dto';
 import { StubDian } from '../domain/stub-dian';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoEmisores, repoSedes } from '../testing/repos-sobre-modelos.test';
 
-/** Documento falso con `id`, `_id` y `get`, como uno hidratado. */
+/** Documento falso con `id`, `_id`, `get` y `toObject`, como uno hidratado. */
 function doc(campos: Record<string, any>) {
   const d: any = { ...campos };
   d.id = String(d._id);
-  d.get = (k: string) => d[k];
+  Object.defineProperty(d, 'get', { value: (k: string) => d[k], enumerable: false });
+  Object.defineProperty(d, 'toObject', { value: () => ({ ...d }), enumerable: false });
   return d;
 }
 
@@ -95,7 +97,7 @@ describe('FiscalEmittersService', () => {
     };
     storage = { leerCertificado: vi.fn(async () => Buffer.from('p12')) };
     audit = { record: vi.fn(async () => undefined) };
-    svc = new FiscalEmittersService(model, sedeModel, storage as never, audit as never);
+    svc = new FiscalEmittersService(repoEmisores(model), repoSedes(sedeModel), storage as never, audit as never);
   });
 
   afterEach(() => {

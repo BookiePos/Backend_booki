@@ -16,7 +16,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 
 import { ArmadorUblFactura } from './armador-ubl';
 import type { FiscalEmittersService } from './fiscal-emitters.service';
-import type { ElectronicDocumentDocument } from '../infrastructure/schemas/electronic-document.schema';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import { firmarXml, verificarFirma } from '../infrastructure/firma/firma-xades';
 import { p12DePrueba } from '../domain/p12-de-prueba.test';
 import { construirAttachedDocument } from '../domain/entrega/attached-document';
@@ -57,7 +57,7 @@ describe('ArmadorUblFactura → entrega (AttachedDocument de la Fase 5B)', () =>
       { cliente },
     );
     const xmlFactura = firmarXml(
-      await armador.armar({ ...d, sedeId: { toString: () => 'sede-1' } } as unknown as ElectronicDocumentDocument),
+      await armador.armar({ ...d, sedeId: { toString: () => 'sede-1' } } as unknown as DocumentoElectronicoData),
       CERT,
     );
     const ar =

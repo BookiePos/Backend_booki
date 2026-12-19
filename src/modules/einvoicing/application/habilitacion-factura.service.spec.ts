@@ -16,6 +16,7 @@ import { HabilitacionFacturaService } from './habilitacion-factura.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { RESOLUCION_SETP, SET_FACTURA_EXIGIDO } from '../domain/habilitacion/set-habilitacion-factura';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoHabilitacionFactura } from '../testing/repos-sobre-modelos.test';
 
 const SEDE = new Types.ObjectId().toString();
 const owner = { userId: 'u', email: 'o@x.co', name: 'O', role: 'owner', permissions: [], sedeIds: [] } as unknown as JwtUser;
@@ -123,7 +124,7 @@ function armar(
   };
   const firmante = { firmar: async (xml: string) => xml };
   const s = new HabilitacionFacturaService(
-    modelo as any,
+    repoHabilitacionFactura(modelo as any),
     emisores as any,
     firmante as any,
     { para: async () => transmisor } as any,
@@ -423,7 +424,7 @@ describe('HabilitacionFacturaService', () => {
       const { s, filas, envios } = armar();
       await dentro(() => s.iniciar(SEDE, owner));
       envios.length = 0;
-      (s as any).model.findOne = () => ({ exec: async () => null });
+      (s as any).sets.model.findOne = () => ({ exec: async () => null });
       await expect(dentro(() => s.iniciar(SEDE, owner))).rejects.toThrow(/no se pudo leer/);
       expect(filas).toHaveLength(1);
       expect(envios).toHaveLength(0);

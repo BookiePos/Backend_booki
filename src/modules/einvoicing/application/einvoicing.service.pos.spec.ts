@@ -20,6 +20,7 @@ import { EinvoicingService, MENSAJE_POS_SIN_PIN } from './einvoicing.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import { calcularCudePos, dianVerificationUrl } from '../domain/cufe';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Emisión del documento equivalente electrónico POS (PR 7B). Constructor:
@@ -113,8 +114,8 @@ describe('EinvoicingService.createPosFromSale', () => {
     };
     audit = { record: vi.fn(async () => undefined) };
     svc = new EinvoicingService(
-      model,
-      counters,
+      repoDocumentos(model),
+      repoFolios(counters),
       { getOrFail: vi.fn(async () => saleData) } as any,
       { findOrFail: vi.fn(async () => sede()) } as any,
       businesses,
@@ -185,13 +186,17 @@ describe('EinvoicingService.createPosFromSale', () => {
       fullNumber: 'POS100',
       dianStatus: 'draft',
       tipoAmbiente: '2',
-      ventaFiscal: saleId,
+      ventaFiscal: saleId.toString(),
       adquiriente: { docType: '13', docNumber: '222222222222', name: 'Consumidor final' },
       cajaVenta: { placa: 'CAJA-01', ubicacion: 'Mostrador', tipo: 'Caja', cajero: 'Ana', codigoVenta: 'FV-000007' },
       fabricante: { nombreSoftware: expect.any(String), nombreApellido: expect.any(String) },
       pagos: [{ metodo: 'cash', monto: 0, formaPago: '1' }],
       resolution: { prefijo: 'POS', numero: '18760000001' },
     });
+    // Lo guardado: las referencias Mixed van como ObjectId (como antes de los repositorios).
+    const guardado = model.create.mock.calls.at(-1)[0];
+    for (const campo of ['saleId', 'ventaFiscal', 'sedeId']) expect(guardado[campo]).toBeInstanceOf(Types.ObjectId);
+    expect(String(guardado.ventaFiscal)).toBe(saleId.toString());
     const cude = calcularCudePos({
       numero: 'POS100',
       fecha: doc.issueDate,
@@ -229,7 +234,7 @@ describe('EinvoicingService.createPosFromSale', () => {
 
   it('idempotente: si la venta ya tiene su POS (doble clic) lo devuelve sin cobrar cupo', async () => {
     previo = { _id: 'pos-previo', type: 'pos' };
-    await expect(emitir()).resolves.toBe(previo);
+    await expect(emitir()).resolves.toMatchObject(previo);
     nadaConsumido();
   });
 
@@ -253,7 +258,7 @@ describe('EinvoicingService.createPosFromSale', () => {
     model.create.mockImplementation(async () => {
       throw choque({ ventaFiscal: 1 });
     });
-    await expect(emitir()).resolves.toBe(existentePos);
+    await expect(emitir()).resolves.toMatchObject(existentePos);
     expect(businesses.refundDocument).toHaveBeenCalledTimes(1);
     expect(seq).toBe(0);
   });
@@ -291,8 +296,8 @@ describe('EinvoicingService.createFromSale · exclusión con el POS', () => {
     };
     const businesses: any = { consumeDocument: vi.fn(), refundDocument: vi.fn() };
     const svc = new EinvoicingService(
-      model,
-      { findOneAndUpdate: vi.fn() } as any,
+      repoDocumentos(model),
+      repoFolios({ findOneAndUpdate: vi.fn() } as any),
       { getOrFail: async () => ({ _id: saleId, sedeId, status: 'completed', lines: [], payment: { method: 'cash' }, total: 0 }) } as any,
       { findOrFail: vi.fn() } as any,
       businesses,

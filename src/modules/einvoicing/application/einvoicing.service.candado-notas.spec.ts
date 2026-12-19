@@ -19,6 +19,7 @@ import { EinvoicingService, MENSAJE_NOTA_EN_CURSO } from './einvoicing.service';
 import { documentoDeVenta } from '../domain/documento-venta';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
+import { repoDocumentos, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Candado de notas por documento (deuda de la Fase 6C): una nota con
@@ -155,7 +156,7 @@ describe('EinvoicingService · candado de notas por documento (deuda de la 6C)',
       obtenerPorSede: vi.fn(async () => ({ id: 'e1', tipoAmbiente: '2' })),
       leerSecreto: vi.fn(async () => '12345'),
     };
-    svc = new EinvoicingService(model, counters as any, sales as any, sedes as any, businesses as any, emisores as any);
+    svc = new EinvoicingService(repoDocumentos(model), repoFolios(counters as any), sales as any, sedes as any, businesses as any, emisores as any);
   });
 
   afterEach(() => vi.useRealTimers());

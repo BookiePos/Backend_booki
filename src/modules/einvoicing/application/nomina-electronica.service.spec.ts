@@ -20,6 +20,7 @@ import type { RespuestaDian, TransmisorDian } from '../domain/transmisor-dian';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { JwtUser } from '../../core-auth/infrastructure/jwt.strategy';
 import { modeloAjuste, modeloIndividual } from '../domain/nomina/__fixtures__/modelo-prueba.test';
+import { repoDocumentosNomina, repoFolios } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Firma, persistencia y transmisión de la nómina con dobles del modelo, de los
@@ -204,7 +205,7 @@ describe('NominaElectronicaService', () => {
       rangos: vi.fn(),
     } as never;
     proveedor = { para: vi.fn(async () => transmisor) };
-    svc = new NominaElectronicaService(modelo as never, contadores as never, emisores as never, storage, firmante as never, proveedor as never, audit as never);
+    svc = new NominaElectronicaService(repoDocumentosNomina(modelo as never), repoFolios(contadores as never), emisores as never, storage, firmante as never, proveedor as never, audit as never);
   });
 
   it('102 en producción: número propio NE1, XML firmado al bucket, enviar con tipo payroll y aceptado', async () => {

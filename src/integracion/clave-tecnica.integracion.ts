@@ -15,6 +15,8 @@ import { Counter, type CounterDocument } from '../modules/sales/infrastructure/s
 import { SedeMongoRepository } from '../modules/sedes/infrastructure/mongo/sede.mongo-repository';
 import { SedesService } from '../modules/sedes/application/sedes.service';
 import { EinvoicingService } from '../modules/einvoicing/application/einvoicing.service';
+import { DocumentoElectronicoMongoRepository } from '../modules/einvoicing/infrastructure/mongo/documento-electronico.mongo-repository';
+import { FolioMongoRepository } from '../modules/einvoicing/infrastructure/mongo/folio.mongo-repository';
 import { ClaveTecnicaSinLlaveError } from '../modules/sedes/application/clave-tecnica';
 import { SecretoIlegibleError, VARIABLE_LLAVE } from '../shared/crypto/secretos';
 import type { JwtUser } from '../modules/core-auth/infrastructure/jwt.strategy';
@@ -64,7 +66,7 @@ describe('clave técnica de las resoluciones · cifrada y fuera de las respuesta
     const counters = env.modelo<Model<CounterDocument>>(Counter.name, null);
     svc = new SedesService(new SedeMongoRepository(sedes));
     audit = { record: vi.fn(async () => undefined) };
-    fe = new EinvoicingService(docs, counters, {} as never, svc, {} as never, {} as never, audit as never);
+    fe = new EinvoicingService(new DocumentoElectronicoMongoRepository(docs), new FolioMongoRepository(counters), {} as never, svc, {} as never, {} as never, audit as never);
   });
   afterAll(async () => {
     await env?.cerrar();

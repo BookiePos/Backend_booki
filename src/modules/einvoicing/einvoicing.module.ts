@@ -17,20 +17,28 @@ import {
   PayrollEDocumentSchema,
 } from './infrastructure/schemas/payroll-e-document.schema';
 import { PayrollHabilitacion, PayrollHabilitacionSchema } from './infrastructure/schemas/payroll-habilitacion.schema';
-import { PayrollRun, PayrollRunSchema } from '../payroll/infrastructure/schemas/payroll-run.schema';
-import { PayrollDeduction, PayrollDeductionSchema } from '../payroll/infrastructure/schemas/payroll-deduction.schema';
-import { PayrollLiquidacion, PayrollLiquidacionSchema } from '../payroll/infrastructure/schemas/payroll-liquidacion.schema';
+import { PayrollModule } from '../payroll/payroll.module';
+import { DOCUMENTO_ELECTRONICO_REPOSITORY } from './domain/repositories/documento-electronico.repository';
+import { DOCUMENTO_NOMINA_REPOSITORY } from './domain/repositories/documento-nomina.repository';
+import { EMISOR_FISCAL_REPOSITORY } from './domain/repositories/emisor-fiscal.repository';
+import { FOLIO_REPOSITORY } from './domain/repositories/folio.repository';
 import {
-  PayrollPagoPrestacion,
-  PayrollPagoPrestacionSchema,
-} from '../payroll/infrastructure/schemas/payroll-pago-prestacion.schema';
-import { PayrollQuincena, PayrollQuincenaSchema } from '../payroll/infrastructure/schemas/payroll-quincena.schema';
+  HABILITACION_FACTURA_REPOSITORY,
+  HABILITACION_NOMINA_REPOSITORY,
+} from './domain/repositories/habilitacion.repository';
+import { DocumentoElectronicoMongoRepository } from './infrastructure/mongo/documento-electronico.mongo-repository';
+import { DocumentoNominaMongoRepository } from './infrastructure/mongo/documento-nomina.mongo-repository';
+import { EmisorFiscalMongoRepository } from './infrastructure/mongo/emisor-fiscal.mongo-repository';
+import { FolioMongoRepository } from './infrastructure/mongo/folio.mongo-repository';
+import {
+  HabilitacionFacturaMongoRepository,
+  HabilitacionNominaMongoRepository,
+} from './infrastructure/mongo/habilitacion.mongo-repository';
 import { EmployeesModule } from '../employees/employees.module';
 import { NominaPeriodoService } from './application/nomina-periodo.service';
 import { HabilitacionNominaService } from './application/habilitacion-nomina.service';
 import { HabilitacionFacturaService } from './application/habilitacion-factura.service';
 import { EinvoicingHabilitacion, EinvoicingHabilitacionSchema } from './infrastructure/schemas/einvoicing-habilitacion.schema';
-import { Sede, SedeSchema } from '../sedes/infrastructure/schemas/sede.schema';
 import { EinvoicingService } from './application/einvoicing.service';
 import { FiscalEmittersService } from './application/fiscal-emitters.service';
 import { CertificadoEmisorService } from './application/certificado-emisor.service';
@@ -71,16 +79,12 @@ import { ControlModule } from '../control/control.module';
       { name: PayrollEDocument.name, schema: PayrollEDocumentSchema },
       { name: PayrollHabilitacion.name, schema: PayrollHabilitacionSchema },
       { name: EinvoicingHabilitacion.name, schema: EinvoicingHabilitacionSchema },
-      { name: PayrollRun.name, schema: PayrollRunSchema },
-      { name: PayrollDeduction.name, schema: PayrollDeductionSchema },
-      { name: PayrollLiquidacion.name, schema: PayrollLiquidacionSchema },
-      { name: PayrollPagoPrestacion.name, schema: PayrollPagoPrestacionSchema },
-      { name: PayrollQuincena.name, schema: PayrollQuincenaSchema },
       { name: Counter.name, schema: CounterSchema },
       { name: FiscalEmitter.name, schema: FiscalEmitterSchema },
-      { name: Sede.name, schema: SedeSchema },
     ]),
     SalesModule,
+    // Nómina por periodo: corridas, deducciones, liquidaciones, pagos y quincenas por sus repositorios.
+    PayrollModule,
     EmployeesModule,
     SedesModule,
     ControlModule,
@@ -91,6 +95,12 @@ import { ControlModule } from '../control/control.module';
   ],
   controllers: [EinvoicingController],
   providers: [
+    { provide: DOCUMENTO_ELECTRONICO_REPOSITORY, useClass: DocumentoElectronicoMongoRepository },
+    { provide: DOCUMENTO_NOMINA_REPOSITORY, useClass: DocumentoNominaMongoRepository },
+    { provide: EMISOR_FISCAL_REPOSITORY, useClass: EmisorFiscalMongoRepository },
+    { provide: FOLIO_REPOSITORY, useClass: FolioMongoRepository },
+    { provide: HABILITACION_FACTURA_REPOSITORY, useClass: HabilitacionFacturaMongoRepository },
+    { provide: HABILITACION_NOMINA_REPOSITORY, useClass: HabilitacionNominaMongoRepository },
     EinvoicingService,
     FiscalEmittersService,
     CertificadoEmisorService,

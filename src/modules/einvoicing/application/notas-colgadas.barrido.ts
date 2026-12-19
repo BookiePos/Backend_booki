@@ -1,16 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import {
-  ElectronicDocument,
-  ElectronicDocumentDocument,
-} from '../infrastructure/schemas/electronic-document.schema';
+  DOCUMENTO_ELECTRONICO_REPOSITORY,
+  type DocumentoElectronicoRepository,
+} from '../domain/repositories/documento-electronico.repository';
 import { BusinessService } from '../../control/application/business.service';
 import {
-  FiscalEmitter,
-  FiscalEmitterDocument,
-} from '../infrastructure/schemas/fiscal-emitter.schema';
+  EMISOR_FISCAL_REPOSITORY,
+  type EmisorFiscalRepository,
+} from '../domain/repositories/emisor-fiscal.repository';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
 import type { ResultadoBarrido } from '../../../shared/barridos/resultado-barrido';
 import { recorrerEmpresas } from '../../../shared/barridos/recorrer-empresas';
@@ -45,12 +43,12 @@ export class NotasColgadasBarrido {
   private running = false;
 
   constructor(
-    @InjectModel(ElectronicDocument.name)
-    private readonly model: Model<ElectronicDocumentDocument>,
+    @Inject(DOCUMENTO_ELECTRONICO_REPOSITORY)
+    private readonly docs: DocumentoElectronicoRepository,
     private readonly businesses: BusinessService,
     private readonly config: ConfigService,
-    @InjectModel(FiscalEmitter.name)
-    private readonly emisores: Model<FiscalEmitterDocument>,
+    @Inject(EMISOR_FISCAL_REPOSITORY)
+    private readonly emisores: EmisorFiscalRepository,
   ) {}
 
   /** Minutos de la alerta: `FE_NOTA_DRAFT_ALERTA_MIN` o 60. */
@@ -81,32 +79,17 @@ export class NotasColgadasBarrido {
             async () => {
               // Solo empresas que emiten (habilitadas o con el set de pruebas en
               // curso): las demás no transmiten y solo meterían ruido.
-              const emite = await this.emisores
-                .countDocuments({
-                  $or: [{ habilitado: true }, { facturaTestSetId: { $exists: true, $nin: [null, ''] } }],
-                })
-                .exec();
+              const emite = await this.emisores.contarQueEmiten();
               if (emite === 0) {
                 sinEmisor += 1;
                 return;
               }
-              const filtro = {
-                type: { $in: ['credit_note' as const, 'debit_note' as const] },
-                dianStatus: 'draft' as const,
-                createdAt: { $lt: limite },
-              };
-              const n = await this.model.countDocuments(filtro).exec();
+              const n = await this.docs.contarNotasDraftAntesDe(limite);
               if (n === 0) return;
               colgadas += n;
               conColgadas += 1;
-              const muestra = await this.model
-                .find(filtro)
-                .select({ fullNumber: 1 })
-                .sort({ createdAt: 1 })
-                .limit(MUESTRA)
-                .lean()
-                .exec();
-              const numeros = muestra.map((d) => (d as { fullNumber?: string }).fullNumber ?? '?').join(', ');
+              const muestra = await this.docs.numerosNotasDraftAntesDe(limite, MUESTRA);
+              const numeros = muestra.map((n) => n ?? '?').join(', ');
               this.logger.error(
                 `ALERTA FE: empresa ${businessId} tiene ${n} nota(s) en draft hace más de ${minutos} min: ${numeros}${n > MUESTRA ? '…' : ''}`,
               );

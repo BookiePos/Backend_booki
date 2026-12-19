@@ -14,6 +14,7 @@ vi.mock('@nestjs/mongoose', async (importOriginal) => {
 import { EntregaDianService } from './entrega-dian.service';
 import { EinvoicingStorageService } from '../../../shared/storage/einvoicing-storage.service';
 import { TenantContext } from '../../../shared/tenancy/tenant-context';
+import { repoDocumentos } from '../testing/repos-sobre-modelos.test';
 
 /**
  * Entrega de la factura 04 al declararla (Fase 9): PDF y XML 04 firmado sin
@@ -102,7 +103,7 @@ describe('EntregaDianService · contingencia 04', () => {
       descargarPrivado: async (p: string) => ({ buffer: bucket.get(p)! }),
     } as never);
     mail = { sendFacturaElectronica: vi.fn(async () => ({ sent: true, id: 'm1' })) };
-    svc = new EntregaDianService(modelo as never, storage, { firmar: vi.fn() } as never, { record: vi.fn() } as never, mail as never);
+    svc = new EntregaDianService(repoDocumentos(modelo as never), storage, { firmar: vi.fn() } as never, { record: vi.fn() } as never, mail as never);
   });
 
   it('PDF y ZIP con el XML 04 (sin AttachedDocument) y un correo al adquiriente', async () => {

@@ -7,7 +7,7 @@ import {
   resolverTransmisor,
   type EmisorTransmision,
 } from '../domain/resolver-transmisor';
-import type { ElectronicDocumentDocument } from '../infrastructure/schemas/electronic-document.schema';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 import { firmarXml } from '../infrastructure/firma/firma-xades';
 import { abrirP12 } from '../infrastructure/firma/material-p12';
 import { crearDirectoDian, type TransporteHttp } from '../infrastructure/dian/directo-dian';
@@ -38,7 +38,7 @@ const MENSAJE_DATOS_EMISOR =
 
 /** Arma el XML UBL 2.1 SIN firmar del documento (con la ranura de la firma vacía). */
 export interface ArmadorXmlDian {
-  armar(doc: ElectronicDocumentDocument): Promise<string>;
+  armar(doc: DocumentoElectronicoData): Promise<string>;
 }
 
 /** Firma un XML con el certificado del emisor. */
@@ -61,7 +61,7 @@ export const MENSAJE_BUILDER_PENDIENTE = 'Builder UBL pendiente (Fase 5)';
  */
 @Injectable()
 export class ArmadorUblPendiente implements ArmadorXmlDian {
-  armar(_doc: ElectronicDocumentDocument): Promise<string> {
+  armar(_doc: DocumentoElectronicoData): Promise<string> {
     return Promise.reject(new NotImplementedException(MENSAJE_BUILDER_PENDIENTE));
   }
 }

@@ -2,16 +2,15 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import {
-  FiscalEmitter,
-  FiscalEmitterDocument,
-} from '../infrastructure/schemas/fiscal-emitter.schema';
+  EMISOR_FISCAL_REPOSITORY,
+  type EmisorFiscalRepository,
+} from '../domain/repositories/emisor-fiscal.repository';
 import { FiscalEmittersService, type EmisorVista } from './fiscal-emitters.service';
 import { EinvoicingStorageService } from '../../../shared/storage/einvoicing-storage.service';
 import { AuditService } from '../../core-audit/application/audit.service';
@@ -98,8 +97,8 @@ export class CertificadoEmisorService {
   private barriendo = false;
 
   constructor(
-    @InjectModel(FiscalEmitter.name)
-    private readonly model: Model<FiscalEmitterDocument>,
+    @Inject(EMISOR_FISCAL_REPOSITORY)
+    private readonly repo: EmisorFiscalRepository,
     private readonly emisores: FiscalEmittersService,
     private readonly storage: EinvoicingStorageService,
     private readonly audit: AuditService,
@@ -160,32 +159,29 @@ export class CertificadoEmisorService {
     const { pathname } = await this.storage.guardarCertificado(emisorId, nombre, archivo.buffer);
 
     const aviso = avisoCertificado(validado.venceAt, ahora);
-    let res: { matchedCount?: number };
+    let escrito: boolean;
     try {
       // Condicionado al certificado que había al leer: si otra carga ganó la
       // carrera, esta no la pisa (y su archivo se borra abajo).
-      res = await this.model
-        .updateOne(
-          { _id: emisor._id, certPath: anterior ?? null },
-          {
-            $set: {
-              certPath: pathname,
-              certVenceAt: validado.venceAt,
-              certTitular: validado.titular,
-              certHuella: validado.huellaSha256,
-              certPasswordCifrada: passwordCifrada,
-              ...(aviso ? { certAviso: aviso, certAvisoAt: ahora } : {}),
-            },
-            ...(aviso ? {} : { $unset: { certAviso: 1, certAvisoAt: 1 } }),
-          },
-        )
-        .exec();
+      escrito = await this.repo.reemplazarCertificado(
+        emisorId,
+        anterior ?? null,
+        {
+          certPath: pathname,
+          certVenceAt: validado.venceAt,
+          certTitular: validado.titular,
+          certHuella: validado.huellaSha256,
+          certPasswordCifrada: passwordCifrada,
+          ...(aviso ? { certAviso: aviso, certAvisoAt: ahora } : {}),
+        },
+        aviso ? [] : ['certAviso', 'certAvisoAt'],
+      );
     } catch (err) {
-      await this.borrarSiNoEsElVigente(emisor._id, emisorId, pathname, nombre);
+      await this.borrarSiNoEsElVigente(emisorId, pathname, nombre);
       throw err;
     }
-    if (!res.matchedCount) {
-      await this.borrarSiNoEsElVigente(emisor._id, emisorId, pathname, nombre);
+    if (!escrito) {
+      await this.borrarSiNoEsElVigente(emisorId, pathname, nombre);
       throw new ConflictException(
         'Otro certificado se cargó al mismo tiempo para este emisor. Recarga y vuelve a intentarlo.',
       );
@@ -226,10 +222,7 @@ export class CertificadoEmisorService {
    * aplica. Devuelve cuántos quedaron en cada estado.
    */
   async marcarAvisos(ahora: Date = new Date()): Promise<{ porVencer: number; vencidos: number }> {
-    const emisores = await this.model
-      .find({ certPath: { $exists: true, $ne: null } })
-      .select('_id certVenceAt certAviso')
-      .exec();
+    const emisores = await this.repo.listarConCertificado();
     let porVencer = 0;
     let vencidos = 0;
     for (const e of emisores) {
@@ -237,14 +230,7 @@ export class CertificadoEmisorService {
       if (aviso === 'por-vencer') porVencer++;
       if (aviso === 'vencido') vencidos++;
       if ((e.certAviso ?? null) === aviso) continue;
-      await this.model
-        .updateOne(
-          { _id: e._id },
-          aviso
-            ? { $set: { certAviso: aviso, certAvisoAt: ahora } }
-            : { $unset: { certAviso: 1, certAvisoAt: 1 } },
-        )
-        .exec();
+      await this.repo.marcarAvisoCertificado(e.id, aviso, ahora);
     }
     return { porVencer, vencidos };
   }
@@ -316,15 +302,13 @@ export class CertificadoEmisorService {
    * respuesta): nunca se borra el certificado vigente.
    */
   private async borrarSiNoEsElVigente(
-    _id: unknown,
     emisorId: string,
     pathname: string,
     nombre: string,
   ): Promise<void> {
     let vigente: string | undefined;
     try {
-      const actual = await this.model.findById(_id).select('certPath').exec();
-      vigente = actual?.certPath;
+      vigente = await this.repo.certPathDe(emisorId);
     } catch {
       // Sin poder confirmar, se deja el archivo: un huérfano es mejor que
       // borrar el certificado con el que se firma.

@@ -6,6 +6,7 @@ import {
   type ElectronicDocumentDocument,
 } from '../modules/einvoicing/infrastructure/schemas/electronic-document.schema';
 import { TransmisionDianService } from '../modules/einvoicing/application/transmision-dian.service';
+import { DocumentoElectronicoMongoRepository } from '../modules/einvoicing/infrastructure/mongo/documento-electronico.mongo-repository';
 import type { RespuestaDian } from '../modules/einvoicing/domain/transmisor-dian';
 import { Entorno, levantarEntorno } from './mongo-real';
 
@@ -33,7 +34,7 @@ describe('transmisión DIAN · bloqueo y orden contra Mongo real', () => {
     const transmisor = { enviar: vi.fn(enviar), consultar: vi.fn(), enviarSetPruebas: vi.fn(), rangos: vi.fn() };
     const firmante = { firmar: vi.fn(async (xml: string) => `${xml}<!--firmado-->`) };
     const svc = new TransmisionDianService(
-      docs,
+      new DocumentoElectronicoMongoRepository(docs),
       {
         obtenerPorSede: async () => ({ id: 'e1', tipoAmbiente: '2', habilitado: false, nitNorm: NIT }),
         estadoConfiguracion: async () => ({ faltaParaTransmitir: [] }),

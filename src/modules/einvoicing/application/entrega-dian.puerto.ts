@@ -1,4 +1,4 @@
-import type { ElectronicDocumentDocument } from '../infrastructure/schemas/electronic-document.schema';
+import type { DocumentoElectronicoData } from '../domain/documento-electronico';
 
 /**
  * Puerto de la entrega al adquiriente (Fase 5B): representación gráfica (PDF)
@@ -36,10 +36,10 @@ export interface OpcionesEntrega {
 }
 
 export interface EntregaDian {
-  entregar(doc: ElectronicDocumentDocument, opciones?: OpcionesEntrega): Promise<ResultadoEntrega>;
+  entregar(doc: DocumentoElectronicoData, opciones?: OpcionesEntrega): Promise<ResultadoEntrega>;
   /**
    * Entrega de la factura 04 al declararla (Fase 9): PDF y XML 04 firmado, sin
    * ApplicationResponse. Idempotente: una sola vez por documento.
    */
-  entregarContingencia?(doc: ElectronicDocumentDocument): Promise<ResultadoEntrega>;
+  entregarContingencia?(doc: DocumentoElectronicoData): Promise<ResultadoEntrega>;
 }
