@@ -43,4 +43,5 @@ export * from '../../modules/core-params/infrastructure/postgres/core-params.sch
 export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
 export * from '../../modules/finance/infrastructure/postgres/finance.schema';
 export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';
+export * from '../../modules/sales/infrastructure/postgres/sales.schema';
 export * from '../../modules/sedes/infrastructure/postgres/sedes.schema';

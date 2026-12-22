@@ -1,4 +1,25 @@
 import { Module } from '@nestjs/common';
+import { repositorio } from '../../shared/db/motor';
+import type { ContadorRepository } from './domain/repositories/contador.repository';
+import type { CuentaRepository } from './domain/repositories/cuenta.repository';
+import type { ReservaOfflineRepository } from './domain/repositories/reserva-offline.repository';
+import type { ReclamoOfflineRepository } from './domain/repositories/reclamo-offline.repository';
+import type { ConflictoOfflineRepository } from './domain/repositories/conflicto-offline.repository';
+import type { LiquidacionPlataformaRepository } from './domain/repositories/liquidacion-plataforma.repository';
+import type { SaldoFavorClienteRepository, SaldoFavorMovimientoRepository } from './domain/repositories/saldo-favor.repository';
+import type { NotaSinReferenciaRepository } from './domain/repositories/nota-sin-referencia.repository';
+import type { DevolucionRepository } from './domain/repositories/devolucion.repository';
+import type { VentaRepository } from './domain/repositories/venta.repository';
+import { ContadorPgRepository } from './infrastructure/postgres/contador.pg-repository';
+import { CuentaPgRepository } from './infrastructure/postgres/cuenta.pg-repository';
+import { ReservaOfflinePgRepository } from './infrastructure/postgres/reserva-offline.pg-repository';
+import { ReclamoOfflinePgRepository } from './infrastructure/postgres/reclamo-offline.pg-repository';
+import { ConflictoOfflinePgRepository } from './infrastructure/postgres/conflicto-offline.pg-repository';
+import { LiquidacionPlataformaPgRepository } from './infrastructure/postgres/liquidacion-plataforma.pg-repository';
+import { NotaSinReferenciaPgRepository } from './infrastructure/postgres/nota-sin-referencia.pg-repository';
+import { DevolucionPgRepository } from './infrastructure/postgres/devolucion.pg-repository';
+import { VentaPgRepository } from './infrastructure/postgres/venta.pg-repository';
+import { SaldoFavorClientePgRepository, SaldoFavorMovimientoPgRepository } from './infrastructure/postgres/saldo-favor.pg-repository';
 import { TenantMongooseModule } from '../../shared/tenancy/tenant-mongoose.module';
 import { Sale, SaleSchema } from './infrastructure/schemas/sale.schema';
 import {
@@ -159,17 +180,17 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
     NotasSinReferenciaService,
     SaldoFavorService,
     PlatformSettlementsService,
-    { provide: CONTADOR_REPOSITORY, useClass: ContadorMongoRepository },
-    { provide: CUENTA_REPOSITORY, useClass: CuentaMongoRepository },
-    { provide: RESERVA_OFFLINE_REPOSITORY, useClass: ReservaOfflineMongoRepository },
-    { provide: RECLAMO_OFFLINE_REPOSITORY, useClass: ReclamoOfflineMongoRepository },
-    { provide: CONFLICTO_OFFLINE_REPOSITORY, useClass: ConflictoOfflineMongoRepository },
-    { provide: LIQUIDACION_PLATAFORMA_REPOSITORY, useClass: LiquidacionPlataformaMongoRepository },
-    { provide: SALDO_FAVOR_CLIENTE_REPOSITORY, useClass: SaldoFavorClienteMongoRepository },
-    { provide: SALDO_FAVOR_MOVIMIENTO_REPOSITORY, useClass: SaldoFavorMovimientoMongoRepository },
-    { provide: NOTA_SIN_REFERENCIA_REPOSITORY, useClass: NotaSinReferenciaMongoRepository },
-    { provide: DEVOLUCION_REPOSITORY, useClass: DevolucionMongoRepository },
-    { provide: VENTA_REPOSITORY, useClass: VentaMongoRepository },
+    repositorio<ContadorRepository>(CONTADOR_REPOSITORY, ContadorMongoRepository, ContadorPgRepository),
+    repositorio<CuentaRepository>(CUENTA_REPOSITORY, CuentaMongoRepository, CuentaPgRepository),
+    repositorio<ReservaOfflineRepository>(RESERVA_OFFLINE_REPOSITORY, ReservaOfflineMongoRepository, ReservaOfflinePgRepository),
+    repositorio<ReclamoOfflineRepository>(RECLAMO_OFFLINE_REPOSITORY, ReclamoOfflineMongoRepository, ReclamoOfflinePgRepository),
+    repositorio<ConflictoOfflineRepository>(CONFLICTO_OFFLINE_REPOSITORY, ConflictoOfflineMongoRepository, ConflictoOfflinePgRepository),
+    repositorio<LiquidacionPlataformaRepository>(LIQUIDACION_PLATAFORMA_REPOSITORY, LiquidacionPlataformaMongoRepository, LiquidacionPlataformaPgRepository),
+    repositorio<SaldoFavorClienteRepository>(SALDO_FAVOR_CLIENTE_REPOSITORY, SaldoFavorClienteMongoRepository, SaldoFavorClientePgRepository),
+    repositorio<SaldoFavorMovimientoRepository>(SALDO_FAVOR_MOVIMIENTO_REPOSITORY, SaldoFavorMovimientoMongoRepository, SaldoFavorMovimientoPgRepository),
+    repositorio<NotaSinReferenciaRepository>(NOTA_SIN_REFERENCIA_REPOSITORY, NotaSinReferenciaMongoRepository, NotaSinReferenciaPgRepository),
+    repositorio<DevolucionRepository>(DEVOLUCION_REPOSITORY, DevolucionMongoRepository, DevolucionPgRepository),
+    repositorio<VentaRepository>(VENTA_REPOSITORY, VentaMongoRepository, VentaPgRepository),
     // El fiado (CxC) es de finanzas, pero finanzas ya importa a ventas (el «Real»
     // lee ventas): importar FinanceModule aquí cerraría un ciclo. Se instancia el
     // mismo repositorio con el esquema registrado arriba (sin estado propio).
