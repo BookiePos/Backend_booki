@@ -16,6 +16,9 @@ import { PurchasingService } from './application/purchasing.service';
 import { PurchasingController } from './infrastructure/purchasing.controller';
 import { ORDEN_COMPRA_REPOSITORY } from './domain/repositories/orden-compra.repository';
 import { OrdenCompraMongoRepository } from './infrastructure/mongo/orden-compra.mongo-repository';
+import { OrdenCompraPgRepository } from './infrastructure/postgres/orden-compra.pg-repository';
+import { repositorio } from '../../shared/db/motor';
+import type { OrdenCompraRepository } from './domain/repositories/orden-compra.repository';
 
 @Module({
   imports: [
@@ -36,7 +39,7 @@ import { OrdenCompraMongoRepository } from './infrastructure/mongo/orden-compra.
   controllers: [PurchasingController],
   providers: [
     PurchasingService,
-    { provide: ORDEN_COMPRA_REPOSITORY, useClass: OrdenCompraMongoRepository },
+    repositorio<OrdenCompraRepository>(ORDEN_COMPRA_REPOSITORY, OrdenCompraMongoRepository, OrdenCompraPgRepository),
   ],
   exports: [PurchasingService, ORDEN_COMPRA_REPOSITORY],
 })
