@@ -51,6 +51,7 @@ export * from '../../modules/einvoicing/infrastructure/postgres/einvoicing.schem
 export * from '../../modules/employees/infrastructure/postgres/employees.schema';
 export * from '../../modules/finance/infrastructure/postgres/finance.schema';
 export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';
+export * from '../../modules/invoice-scan/infrastructure/postgres/invoice-scan.schema';
 export * from '../../modules/payroll/infrastructure/postgres/payroll.schema';
 export * from '../../modules/production/infrastructure/postgres/production.schema';
 export * from '../../modules/purchasing/infrastructure/postgres/purchasing.schema';

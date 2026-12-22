@@ -29,6 +29,11 @@ import {
 } from './application/invoice-extractor';
 import { InvoiceScanController } from './infrastructure/invoice-scan.controller';
 import { NombresProveedorController } from './infrastructure/nombres-proveedor.controller';
+import type { AliasProveedorRepository } from './domain/repositories/alias-proveedor.repository';
+import type { FacturaEscaneadaRepository } from './domain/repositories/factura-escaneada.repository';
+import { repositorio } from '../../shared/db/motor';
+import { AliasProveedorPgRepository } from './infrastructure/postgres/alias-proveedor.pg-repository';
+import { FacturaEscaneadaPgRepository } from './infrastructure/postgres/factura-escaneada.pg-repository';
 
 /**
  * Facturas de compra cargadas por foto.
@@ -57,8 +62,8 @@ import { NombresProveedorController } from './infrastructure/nombres-proveedor.c
   ],
   controllers: [InvoiceScanController, NombresProveedorController],
   providers: [
-    { provide: FACTURA_ESCANEADA_REPOSITORY, useClass: FacturaEscaneadaMongoRepository },
-    { provide: ALIAS_PROVEEDOR_REPOSITORY, useClass: AliasProveedorMongoRepository },
+    repositorio<FacturaEscaneadaRepository>(FACTURA_ESCANEADA_REPOSITORY, FacturaEscaneadaMongoRepository, FacturaEscaneadaPgRepository),
+    repositorio<AliasProveedorRepository>(ALIAS_PROVEEDOR_REPOSITORY, AliasProveedorMongoRepository, AliasProveedorPgRepository),
     InvoiceScanService,
     InvoiceMatchingService,
     QwenExtractorService,
