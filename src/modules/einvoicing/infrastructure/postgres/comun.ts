@@ -28,14 +28,26 @@ export function revivirFechas<T>(valor: T): T {
 /**
  * Fila → objeto plano de dominio, el mismo que armaba `aPlano` en Mongo: sin
  * `businessId` ni `seq`, sin los campos nulos (en Mongo un campo sin valor no
- * existe; el texto vacío `''` sí sale), con las fechas de los `jsonb` como `Date`
+ * existe; el texto vacío `''` sí sale), con las fechas de los `jsonb` como `Date` (salvo `SIN_REVIVIR`)
  * y con `id`/`_id` como cadena.
  */
+/**
+ * Columnas `jsonb` que NO se revive. En Mongo son `Object` (Mixed), que conserva el
+ * tipo de cada valor tal como se escribió, y los servicios guardan ahí sus
+ * instantes como TEXTO ISO (`respuestaDian.recibidaAt`; `iniciadaAt`, `enviadoAt`,
+ * `listoMarcadoAt`… del `conjunto` de habilitación): Mongo los devolvía como texto.
+ * Revivirlos rompía la línea «Validación DIAN» del PDF, que exige
+ * `typeof === 'string'` (auditoría de einvoicing). El resto de los `jsonb`
+ * (contingencia, candado de notas, resolución, entrega, correo, intento sin red)
+ * recibe `Date` y se revive.
+ */
+const SIN_REVIVIR = new Set(['respuestaDian', 'conjunto']);
+
 export function aPlanoEinv<T>(fila: object): T {
   const plano: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fila)) {
     if (k === 'businessId' || k === 'seq' || v === null || v === undefined) continue;
-    plano[k] = v instanceof Date ? v : revivirFechas(v);
+    plano[k] = v instanceof Date || SIN_REVIVIR.has(k) ? v : revivirFechas(v);
   }
   const id = String(plano.id);
   return { ...plano, id, _id: id } as unknown as T;

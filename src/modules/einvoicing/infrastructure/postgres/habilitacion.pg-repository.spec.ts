@@ -25,15 +25,17 @@ describe('Habilitaciones sobre Postgres', () => {
   ] as const) {
     describe(nombre, () => {
       const repo = () => crearRepo(base);
-      const conjunto = () => ({ documentos: [{ n: 1, enviadoAt: new Date('2026-12-01T10:00:00.000Z') }] }) as never;
+      // Los servicios guardan los instantes del set como texto ISO (`toISOString()`), y
+      // Mongo (Mixed) los devolvía como texto: así deben salir.
+      const conjunto = () => ({ documentos: [{ n: 1, enviadoAt: '2026-12-01T10:00:00.000Z' }] }) as never;
       const crear = (e = A) => en(e, () => repo().crear({ emisorId: EMISOR, sedeId: SEDE, clase, conjunto: conjunto() }));
 
-      it('crea y busca por emisor: referencias como cadena y el set con sus fechas', async () => {
+      it('crea y busca por emisor: referencias como cadena y el set con sus fechas en texto, como Mongo', async () => {
         const fila = await crear();
         const leida = await en(A, () => repo().buscar(EMISOR, clase));
         expect(leida).toMatchObject({ id: fila.id, _id: fila.id, emisorId: EMISOR, sedeId: SEDE });
-        expect((leida!.conjunto as unknown as { documentos: { enviadoAt: Date }[] }).documentos[0]!.enviadoAt).toEqual(
-          new Date('2026-12-01T10:00:00.000Z'),
+        expect((leida!.conjunto as unknown as { documentos: { enviadoAt: string }[] }).documentos[0]!.enviadoAt).toEqual(
+          '2026-12-01T10:00:00.000Z',
         );
         if (clase) expect(leida!.clase).toBe(clase);
         else expect(leida).not.toHaveProperty('clase');

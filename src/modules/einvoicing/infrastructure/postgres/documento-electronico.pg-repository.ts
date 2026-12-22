@@ -145,14 +145,22 @@ export class DocumentoElectronicoPgRepository implements DocumentoElectronicoRep
   /** `update … where <condición> returning`: una sola sentencia; `null` si la condición no se cumplía. */
   private async actualizar(where: SQL, set: Record<string, unknown>): Promise<DocumentoElectronicoData | null> {
     const cambios = Object.keys(set).length > 0 ? set : { updatedAt: new Date() };
-    const [fila] = await this.pg.tenantTx((tx) => tx.update(D).set(cambios).where(where).returning(COLUMNAS));
+    // Un update también puede chocar con un índice único (p. ej. volver a ocupar el
+    // predecesor u origen de nota): se traduce como en los inserts (auditoría).
+    const [fila] = await insertarTraduciendo(
+      () => this.pg.tenantTx((tx) => tx.update(D).set(cambios).where(where).returning(COLUMNAS)),
+      DUPLICADOS,
+    );
     return fila ? plano(fila) : null;
   }
 
   /** Como `actualizar`, pero solo dice si encontró el documento (el `matchedCount` de Mongo). */
   private async tocar(where: SQL, set: Record<string, unknown>): Promise<boolean> {
     const cambios = Object.keys(set).length > 0 ? set : { updatedAt: new Date() };
-    const filas = await this.pg.tenantTx((tx) => tx.update(D).set(cambios).where(where).returning({ id: D.id }));
+    const filas = await insertarTraduciendo(
+      () => this.pg.tenantTx((tx) => tx.update(D).set(cambios).where(where).returning({ id: D.id })),
+      DUPLICADOS,
+    );
     return filas.length > 0;
   }
 

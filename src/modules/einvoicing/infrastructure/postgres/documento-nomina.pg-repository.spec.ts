@@ -128,6 +128,18 @@ describe('DocumentoNominaPgRepository', () => {
 
   // ── Candados y veredicto ──
 
+  it('un update que vuelve a ocupar el predecesor sale como E11000 (el servicio responde 409)', async () => {
+    const d = await crear({ number: 70 });
+    await crear({ number: 71, tipoXml: '103', tipoNota: 1, predecesor: { cune: d.cune }, ocupaPredecesor: true });
+    const otro = await crear({ number: 72, tipoXml: '103', tipoNota: 2, predecesor: { cune: d.cune }, dianStatus: 'signed' });
+    const hasta = new Date(Date.now() + 60_000);
+    const b = (await en(A, () => repo.tomarBloqueo(otro.id, 'signed', 'b1', hasta, new Date())))!.bloqueoTransmision!;
+    const err = await en(A, () =>
+      repo.escribirConBloqueo(otro.id, 'signed', b, { $set: { ocupaPredecesor: true } }),
+    ).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 11000, keyPattern: { 'predecesor.cune': 1 } });
+  });
+
   it('tomarBloqueo y aplicarVeredicto: de dos llamadas a la vez gana una', async () => {
     const d = await crear({ dianStatus: 'signed' });
     const hasta = new Date(Date.now() + 60_000);

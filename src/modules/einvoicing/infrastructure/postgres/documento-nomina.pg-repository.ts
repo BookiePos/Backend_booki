@@ -104,12 +104,17 @@ export class DocumentoNominaPgRepository implements DocumentoNominaRepository {
   /** `update … where <condición> returning`: una sola sentencia; `null` si la condición no se cumplía. */
   private async actualizar(where: SQL, set: Record<string, unknown>): Promise<DocumentoNominaData | null> {
     const cambios = Object.keys(set).length > 0 ? set : { updatedAt: new Date() };
-    const [fila] = await this.pg.tenantTx((tx) => tx.update(N).set(cambios).where(where).returning(COLUMNAS));
+    // Un update también puede chocar con un índice único (p. ej. volver a ocupar el
+    // predecesor u origen de nota): se traduce como en los inserts (auditoría).
+    const [fila] = await insertarTraduciendo(
+      () => this.pg.tenantTx((tx) => tx.update(N).set(cambios).where(where).returning(COLUMNAS)),
+      DUPLICADOS,
+    );
     return fila ? plano(fila) : null;
   }
 
   private async tocar(where: SQL, set: Record<string, unknown>): Promise<void> {
-    await this.pg.tenantTx((tx) => tx.update(N).set(set).where(where));
+    await insertarTraduciendo(() => this.pg.tenantTx((tx) => tx.update(N).set(set).where(where)), DUPLICADOS);
   }
 
   async buscarPorId(id: string): Promise<DocumentoNominaData | null> {

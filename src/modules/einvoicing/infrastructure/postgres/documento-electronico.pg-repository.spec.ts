@@ -73,6 +73,15 @@ describe('DocumentoElectronicoPgRepository', () => {
     expect(r.createdAt).toBeInstanceOf(Date);
   });
 
+  it('respuestaDian (Mixed) conserva sus fechas como texto; contingencia las revive como Date', async () => {
+    const recibidaAt = new Date().toISOString();
+    const d = await crear({ respuestaDian: { recibidaAt }, contingencia: { declaradaAt: new Date() } });
+    const leido = await en(A, () => repo.buscarPorId(d.id));
+    expect(leido?.respuestaDian).toMatchObject({ recibidaAt });
+    expect(typeof (leido?.respuestaDian as Record<string, unknown>).recibidaAt).toBe('string');
+    expect(leido?.contingencia?.declaradaAt).toBeInstanceOf(Date);
+  });
+
   it('busca por venta, venta fiscal, sede, referido o asignación y adquiriente', async () => {
     const f = await crear({ saleId: VENTA, ventaFiscal: VENTA, adquiriente: { docNumber: '123' } });
     const nc1 = await crear({ type: 'credit_note', referenceId: f.id });
