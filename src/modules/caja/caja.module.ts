@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { repositorio } from '../../shared/db/motor';
 import { TenantMongooseModule } from '../../shared/tenancy/tenant-mongoose.module';
 import {
   CajaSession,
@@ -14,12 +15,14 @@ import { CoreParamsModule } from '../core-params/core-params.module';
 import { SedesModule } from '../sedes/sedes.module';
 import { CajaService } from './application/caja.service';
 import { CajaController } from './infrastructure/caja.controller';
-import { SESION_CAJA_REPOSITORY } from './domain/repositories/sesion-caja.repository';
-import { MOVIMIENTO_CAJA_REPOSITORY } from './domain/repositories/movimiento-caja.repository';
+import { SESION_CAJA_REPOSITORY, type SesionCajaRepository } from './domain/repositories/sesion-caja.repository';
+import { MOVIMIENTO_CAJA_REPOSITORY, type MovimientoCajaRepository } from './domain/repositories/movimiento-caja.repository';
 import { VENTAS_DEL_TURNO_REPOSITORY } from './domain/repositories/ventas-del-turno.repository';
 import { SesionCajaMongoRepository } from './infrastructure/mongo/sesion-caja.mongo-repository';
 import { MovimientoCajaMongoRepository } from './infrastructure/mongo/movimiento-caja.mongo-repository';
 import { VentasDelTurnoMongoRepository } from './infrastructure/mongo/ventas-del-turno.mongo-repository';
+import { MovimientoCajaPgRepository } from './infrastructure/postgres/movimiento-caja.pg-repository';
+import { SesionCajaPgRepository } from './infrastructure/postgres/sesion-caja.pg-repository';
 
 @Module({
   imports: [
@@ -35,8 +38,9 @@ import { VentasDelTurnoMongoRepository } from './infrastructure/mongo/ventas-del
   controllers: [CajaController],
   providers: [
     CajaService,
-    { provide: SESION_CAJA_REPOSITORY, useClass: SesionCajaMongoRepository },
-    { provide: MOVIMIENTO_CAJA_REPOSITORY, useClass: MovimientoCajaMongoRepository },
+    repositorio<SesionCajaRepository>(SESION_CAJA_REPOSITORY, SesionCajaMongoRepository, SesionCajaPgRepository),
+    repositorio<MovimientoCajaRepository>(MOVIMIENTO_CAJA_REPOSITORY, MovimientoCajaMongoRepository, MovimientoCajaPgRepository),
+    // Solo Mongo: lee `sales` (ventas y cuentas abiertas), que aún no tiene tablas Postgres.
     { provide: VENTAS_DEL_TURNO_REPOSITORY, useClass: VentasDelTurnoMongoRepository },
   ],
   // Los repositorios de turnos y movimientos los usa `sales` (cobrar, anular, modo sin conexión).
