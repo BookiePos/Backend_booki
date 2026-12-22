@@ -25,8 +25,8 @@ const NULOS = ['saleId'];
 
 const aAbono = (f: typeof RP.$inferSelect): AbonoData => {
   const abono: AbonoData = { date: f.date, amount: f.amount, userEmail: f.userEmail };
-  if (f.method) abono.method = f.method;
-  if (f.note) abono.note = f.note;
+  if (f.method != null) abono.method = f.method;
+  if (f.note != null) abono.note = f.note;
   return abono;
 };
 
@@ -301,15 +301,23 @@ export class CuentaCobrarPgRepository implements CuentaCobrarRepository {
         .orderBy(asc(R.id))
         .limit(1);
       if (!candidata) return null;
+      // Primero se borra el ajuste y solo se devuelve el abono si de verdad se
+      // borró algo. Un `update … where exists (ajuste)` no basta: con READ
+      // COMMITTED la subconsulta usa la foto inicial, y dos reversas a la vez
+      // devolverían el monto dos veces (auditor-dinero). El `delete` bloquea
+      // las filas del ajuste: la segunda reversa borra 0 y no suma, como el
+      // `findOneAndUpdate` + `$pull` atómico de Mongo.
+      const borrados = await tx
+        .delete(AJ)
+        .where(and(eq(AJ.businessId, empresa), eq(AJ.receivableId, candidata.id), eq(AJ.returnId, returnId)))
+        .returning({ id: AJ.id });
+      if (borrados.length === 0) return null;
       const [fila] = await tx
         .update(R)
         .set({ amount: sql`${R.amount} + ${abono}` })
-        .where(and(eq(R.businessId, empresa), eq(R.id, candidata.id), tieneAjuste))
+        .where(and(eq(R.businessId, empresa), eq(R.id, candidata.id)))
         .returning();
       if (!fila) return null;
-      await tx
-        .delete(AJ)
-        .where(and(eq(AJ.businessId, empresa), eq(AJ.receivableId, fila.id), eq(AJ.returnId, returnId)));
       return (await this.armar(tx, empresa, [fila]))[0]!;
     });
   }

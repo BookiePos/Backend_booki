@@ -20,8 +20,8 @@ type Fila = typeof P.$inferSelect;
 /** Fila de abono → el abono del dominio (sin llaves ni campos vacíos). */
 export function aAbono(f: Pick<typeof PP.$inferSelect, 'date' | 'amount' | 'method' | 'note' | 'userEmail'>): AbonoData {
   const abono: AbonoData = { date: f.date, amount: f.amount, userEmail: f.userEmail };
-  if (f.method) abono.method = f.method;
-  if (f.note) abono.note = f.note;
+  if (f.method != null) abono.method = f.method;
+  if (f.note != null) abono.note = f.note;
   return abono;
 }
 

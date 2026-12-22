@@ -171,6 +171,30 @@ describe('CuentaCobrarPgRepository', () => {
     });
   });
 
+  it('dos revertirAjuste a la vez devuelven el abono una sola vez (auditor-dinero)', async () => {
+    await enA(async () => {
+      const c = await repo.crear(nueva({ amount: 7_000, ajustes: [ajuste('r1')] }));
+      const rs = await Promise.all([
+        repo.revertirAjuste({ cuentaId: c.id }, 'r1', 3_000),
+        repo.revertirAjuste({ cuentaId: c.id }, 'r1', 3_000),
+      ]);
+      expect(rs.filter((r) => r === null)).toHaveLength(1);
+      expect((await repo.buscarPorId(c.id))?.amount).toBe(10_000);
+    });
+  });
+
+  it('un abono con nota vacía la devuelve vacía, como Mongo', async () => {
+    await enA(async () => {
+      const c = await repo.crear(nueva({ amount: 5_000 }));
+      const r = await repo.abonar(c.id, {
+        paidAmountLeido: 0,
+        abono: { date: '2026-12-01', amount: 1_000, userEmail: 'a@b.co', note: '' },
+        estado: 'partial',
+      });
+      expect(r?.payments[r.payments.length - 1]).toHaveProperty('note', '');
+    });
+  });
+
   it('fijarEstado cambia solo el estado', async () => {
     await enA(async () => {
       const c = await repo.crear(nueva());
