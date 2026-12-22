@@ -46,7 +46,7 @@ Usa las piezas de `src/shared/db/base.ts`:
 | `timestamps: true` | `...marcasDeTiempo()` |
 | Subdocumento que siempre se lee entero | `jsonb('columna').$type<T>()` |
 | Lista que se consulta o se suma (líneas, renglones, movimientos) | tabla hija con `ref` al padre y su propio `business_id` |
-| Texto con `required: true` | `.notNull()` **y** `noVacio('<tabla>', t.col)` en la tabla: Mongoose rechaza `''` y `notNull` no |
+| Texto con `required: true` | `.notNull()`, y `noVacio('<tabla>', t.col)` **solo si** el campo se escribe por `create`/`save()` (donde Mongoose valida y rechaza `''`). Si también se escribe con `updateOne`/`findOneAndUpdate` sin `runValidators`, Mongo acepta `''` ahí: no pongas el check |
 | `enum` de Mongoose | `text` (o `text().$type<'a' \| 'b'>()`); sin `pgEnum`, porque cambiar un enum de Postgres exige migración |
 | Índice único o parcial | `uniqueIndex(...).on(t.businessId, ...)`, con `.where(sql\`...\`)` si era parcial. En tablas de empresa, el `business_id` va primero |
 | TTL | columna de vencimiento + limpieza en `/cron/diario` (anótalo en el hand-back) |
