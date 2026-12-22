@@ -35,13 +35,18 @@ export const tenancyProbe = app
 
 // ── Tablas de los módulos (fase 3). Una línea por módulo, en orden alfabético. ──
 export * from '../../modules/caja/infrastructure/postgres/caja.schema';
+export * from '../../modules/catalog/infrastructure/postgres/catalog.schema';
 export * from '../../modules/control/infrastructure/postgres/control.schema';
 export * from '../../modules/core-audit/infrastructure/postgres/core-audit.schema';
 export * from '../../modules/core-auth/infrastructure/postgres/core-auth.schema';
 export * from '../../modules/core-ledger/infrastructure/postgres/core-ledger.schema';
 export * from '../../modules/core-params/infrastructure/postgres/core-params.schema';
 export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
+export * from '../../modules/customers/infrastructure/postgres/customers.schema';
+export * from '../../modules/delivery/infrastructure/postgres/delivery.schema';
+export * from '../../modules/discounts/infrastructure/postgres/discounts.schema';
 export * from '../../modules/finance/infrastructure/postgres/finance.schema';
 export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';
 export * from '../../modules/sales/infrastructure/postgres/sales.schema';
 export * from '../../modules/sedes/infrastructure/postgres/sedes.schema';
+export * from '../../modules/suppliers/infrastructure/postgres/suppliers.schema';
