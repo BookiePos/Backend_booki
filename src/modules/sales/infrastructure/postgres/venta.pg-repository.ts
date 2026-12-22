@@ -203,8 +203,8 @@ function aVenta(f: FilaVenta, h: Hijos): VentaData {
   return o as unknown as VentaData;
 }
 
-/** Trae las ventas con sus hijas (líneas, componentes, lotes, faltantes) en la misma `tx`. */
-async function armar(tx: TxPg, filas: FilaVenta[], empresa: string): Promise<VentaData[]> {
+/** Trae las ventas con sus hijas (líneas, componentes, lotes, faltantes) en la misma `tx`. Lo comparte `DomicilioPgRepository`. */
+export async function armar(tx: TxPg, filas: FilaVenta[], empresa: string): Promise<VentaData[]> {
   if (filas.length === 0) return [];
   const ids = filas.map((f) => f.id);
   const lineas = await tx
