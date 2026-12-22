@@ -1,7 +1,7 @@
 import { sql, type ExtractTablesWithRelations } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from 'drizzle-orm/pg-core';
 import { TenantContext } from '../tenancy/tenant-context';
-import { ROL_APP } from './schema';
+import { ROL_APP } from './base';
 
 /**
  * Puente entre el `TenantContext` (AsyncLocalStorage) y RLS de Postgres.
@@ -55,4 +55,20 @@ export function tenantTx<H extends PgQueryResultHKT, S extends Record<string, un
   fn: (tx: TxDeEmpresa<H, S>) => Promise<T>,
 ): Promise<T> {
   return withTenant(db, undefined, fn);
+}
+
+/**
+ * Transacción del plano de control (empresas, usuarios, membresías…): tablas
+ * sin empresa. Corre como `booki_app` y SIN `app.business_id`, así que una
+ * tabla de empresa no devuelve nada aquí (falla cerrado) y solo responden las
+ * tablas con `politicaControl`.
+ */
+export async function withControl<H extends PgQueryResultHKT, S extends Record<string, unknown>, T>(
+  db: PgDatabase<H, S>,
+  fn: (tx: TxDeEmpresa<H, S>) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`set local role ${ROL_APP}`));
+    return fn(tx);
+  });
 }

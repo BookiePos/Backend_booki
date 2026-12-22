@@ -1,0 +1,102 @@
+# Migración a Postgres — fase 3: esquema y repositorios
+
+Guía para escribir la versión Postgres (Drizzle) de cada repositorio. La fase 2 dejó
+cada servicio hablando con interfaces (`domain/repositories/*.repository.ts`) y una
+implementación Mongo (`infrastructure/mongo/*.mongo-repository.ts`). La fase 3 agrega
+la implementación Postgres de **la misma interfaz**. Ningún servicio cambia.
+
+## Interruptor
+
+`BD_MOTOR=mongo|postgres` (por defecto `mongo`). El módulo registra:
+
+```ts
+providers: [repositorio(VENTA_REPOSITORY, VentaMongoRepository, VentaPgRepository)]
+```
+
+`repositorio()` vive en `src/shared/db/motor.ts`. Producción sigue en Mongo hasta el corte
+(fase 5), cuando los datos se copian todos a la vez.
+
+## Archivos por módulo
+
+```
+modules/<m>/infrastructure/postgres/
+  <m>.schema.ts                tablas Drizzle del módulo
+  <x>.pg-repository.ts         implementa la misma interfaz que <x>.mongo-repository.ts
+  <x>.pg-repository.spec.ts    los mismos casos que el spec Mongo, contra PGlite
+```
+
+- Agrega `export * from '../../modules/<m>/infrastructure/postgres/<m>.schema';` al
+  final de `src/shared/db/schema.ts`, una línea por módulo y en orden alfabético.
+- **No generes migraciones** (`pnpm db:generate`) ni toques `src/shared/db/migrations/`:
+  dos ramas generando a la vez chocan en el journal. Las genera quien integra, una por
+  tanda. El arnés de pruebas aplica solo lo que falta.
+
+## Tablas
+
+Usa las piezas de `src/shared/db/base.ts`:
+
+| Mongo | Postgres |
+|---|---|
+| `_id` | `id: idPk()`: los mismos 24 hex, `text`. Los nuevos se generan con `nuevoId()` (`shared/db/ids.ts`) |
+| Base `biz_<id>` | `businessId: businessId()` + índice + `politicaEmpresa('<tabla>')` + `.enableRLS()` |
+| Base `control` | sin `business_id`, `politicaControl('<tabla>')` + `.enableRLS()` |
+| Referencia `ObjectId` (muchas son `Mixed`) | `ref('columna')`: siempre la cadena hex |
+| `Number` de dinero o cantidad | `dinero('columna')`: `numeric` sin escala, se lee como `number`. No redondea ni cambia cálculos |
+| `Date` | `fecha('columna')` |
+| `timestamps: true` | `...marcasDeTiempo()` |
+| Subdocumento que siempre se lee entero | `jsonb('columna').$type<T>()` |
+| Lista que se consulta o se suma (líneas, renglones, movimientos) | tabla hija con `ref` al padre y su propio `business_id` |
+| `enum` de Mongoose | `text` (o `text().$type<'a' \| 'b'>()`); sin `pgEnum`, porque cambiar un enum de Postgres exige migración |
+| Índice único o parcial | `uniqueIndex(...).on(t.businessId, ...)`, con `.where(sql\`...\`)` si era parcial. En tablas de empresa, el `business_id` va primero |
+| TTL | columna de vencimiento + limpieza en `/cron/diario` (anótalo en el hand-back) |
+
+- Las tablas van en snake_case (`sale_lines`). Las columnas también en snake_case, pero la
+  **propiedad TS lleva el nombre exacto del campo Mongo** (`customerId: ref('customer_id')`),
+  para que la fila salga con la misma forma.
+- Las tablas de empresa llevan `business_id` también en las tablas hijas: RLS no sigue
+  llaves foráneas.
+
+## Repositorios
+
+- Inyecta `PostgresService` (global). Toda operación de empresa corre en
+  `this.pg.tenantTx(tx => …)`. Las de control corren en `this.pg.control(tx => …)`.
+- **Filtra siempre `business_id` en el `where`**, además de RLS, con la empresa de
+  `empresaParaConsulta()` (`shared/db/tenancy.ts`). Al insertar, pon `businessId` con esa
+  misma empresa. RLS es la segunda barrera, no la única.
+- Devuelve el mismo objeto plano que el repositorio Mongo: `{ ...fila, id, _id: id }`, con
+  las referencias como cadena. Si la interfaz devuelve hijos anidados (líneas dentro de la
+  venta), arma ese árbol.
+- Equivalencias atómicas:
+  - `findOneAndUpdate` con condición como candado → `update … where <condición> returning`.
+    Si no devuelve filas, la condición no se cumplía.
+  - `$inc` → `set x = x + $1` (`sql\`${t.x} + ${n}\``) con `returning`.
+  - `session`/`withTransaction` → la misma `tx` en todo el bloque.
+  - Errores de duplicado (`E11000`) → código `23505` de Postgres. Si el servicio reconoce
+    el error de duplicado, tradúcelo al mismo error que entiende.
+  - `populate()` → `join` o una segunda consulta dentro de la misma `tx`.
+- Paginación y orden: el mismo `sort`, el mismo límite y el mismo desempate.
+
+## Pruebas
+
+```ts
+import { basePrueba, type BasePrueba } from '../../../../shared/db/testing/base-prueba.test';
+
+let base: BasePrueba;
+beforeAll(async () => { base = await basePrueba(); }, 60_000);
+afterEach(() => base.vaciar());
+afterAll(() => base.cerrar());
+// repo = new VentaPgRepository(base.servicio);
+// TenantContext.run({ businessId, dbName: dbNameForBusiness(businessId) }, () => repo.metodo(...))
+```
+
+- Cubre los mismos casos que el spec Mongo del repositorio y añade uno de aislamiento: la
+  empresa B no ve ni modifica filas de A.
+- Siembra con `base.db` (salta RLS) o con el propio repositorio.
+
+## Verificación antes del hand-back
+
+- `node scripts/gates.mjs` en verde y `pnpm test:integracion` (sigue en Mongo).
+- `pnpm build` y arranque del DI dos veces: con `BD_MOTOR` sin definir y con `BD_MOTOR=postgres`.
+  Usa `PORT=3999 timeout 60 node --env-file=../Backend/.env dist/main.js`; debe decir
+  «Nest application successfully started».
+- Ningún cálculo de dinero, libro, DIAN o nómina cambia. Solo cambia dónde se guarda.

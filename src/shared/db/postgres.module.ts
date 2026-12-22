@@ -4,7 +4,7 @@ import postgres from 'postgres';
 import { esPoolerTransaccion, leerConfigPostgres, OPCIONES_POSTGRES } from '../config/postgres';
 import { uriSinCredenciales } from '../config/mongo';
 import * as schema from './schema';
-import { tenantTx, withTenant, type TxDeEmpresa } from './tenancy';
+import { tenantTx, withControl, withTenant, type TxDeEmpresa } from './tenancy';
 
 export type EsquemaDb = typeof schema;
 export type BaseDatosPg = PostgresJsDatabase<EsquemaDb>;
@@ -56,6 +56,11 @@ export class PostgresService implements OnModuleDestroy {
   /** Transacción de la empresa del `TenantContext` activo. */
   tenantTx<T>(fn: (tx: TxPg) => Promise<T>): Promise<T> {
     return tenantTx(this.base(), fn);
+  }
+
+  /** Transacción del plano de control (tablas sin empresa, con `politicaControl`). */
+  control<T>(fn: (tx: TxPg) => Promise<T>): Promise<T> {
+    return withControl(this.base(), fn);
   }
 
   async onModuleDestroy(): Promise<void> {
