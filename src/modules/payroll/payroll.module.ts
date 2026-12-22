@@ -29,6 +29,21 @@ import { NovedadNominaMongoRepository } from './infrastructure/mongo/novedad-nom
 import { LiquidacionMongoRepository } from './infrastructure/mongo/liquidacion.mongo-repository';
 import { QuincenaNominaMongoRepository } from './infrastructure/mongo/quincena-nomina.mongo-repository';
 import { PagoPrestacionMongoRepository } from './infrastructure/mongo/pago-prestacion.mongo-repository';
+import { ParametrosNominaPgRepository } from './infrastructure/postgres/parametros-nomina.pg-repository';
+import { CorridaNominaPgRepository } from './infrastructure/postgres/corrida-nomina.pg-repository';
+import { DeduccionNominaPgRepository } from './infrastructure/postgres/deduccion-nomina.pg-repository';
+import { NovedadNominaPgRepository } from './infrastructure/postgres/novedad-nomina.pg-repository';
+import { LiquidacionPgRepository } from './infrastructure/postgres/liquidacion.pg-repository';
+import { QuincenaNominaPgRepository } from './infrastructure/postgres/quincena-nomina.pg-repository';
+import { PagoPrestacionPgRepository } from './infrastructure/postgres/pago-prestacion.pg-repository';
+import type { ParametrosNominaRepository } from './domain/repositories/parametros-nomina.repository';
+import type { CorridaNominaRepository } from './domain/repositories/corrida-nomina.repository';
+import type { DeduccionNominaRepository } from './domain/repositories/deduccion-nomina.repository';
+import type { NovedadNominaRepository } from './domain/repositories/novedad-nomina.repository';
+import type { LiquidacionRepository } from './domain/repositories/liquidacion.repository';
+import type { QuincenaNominaRepository } from './domain/repositories/quincena-nomina.repository';
+import type { PagoPrestacionRepository } from './domain/repositories/pago-prestacion.repository';
+import { repositorio } from '../../shared/db/motor';
 import { DOCUMENTO_NOMINA_REPOSITORY } from '../einvoicing/domain/repositories/documento-nomina.repository';
 import { DocumentoNominaMongoRepository } from '../einvoicing/infrastructure/mongo/documento-nomina.mongo-repository';
 import {
@@ -81,13 +96,13 @@ import { PayrollController } from './infrastructure/payroll.controller';
     PayrollService,
     PagosPrestacionesService,
     QuincenaService,
-    { provide: PARAMETROS_NOMINA_REPOSITORY, useClass: ParametrosNominaMongoRepository },
-    { provide: CORRIDA_NOMINA_REPOSITORY, useClass: CorridaNominaMongoRepository },
-    { provide: DEDUCCION_NOMINA_REPOSITORY, useClass: DeduccionNominaMongoRepository },
-    { provide: NOVEDAD_NOMINA_REPOSITORY, useClass: NovedadNominaMongoRepository },
-    { provide: LIQUIDACION_REPOSITORY, useClass: LiquidacionMongoRepository },
-    { provide: QUINCENA_NOMINA_REPOSITORY, useClass: QuincenaNominaMongoRepository },
-    { provide: PAGO_PRESTACION_REPOSITORY, useClass: PagoPrestacionMongoRepository },
+    repositorio<ParametrosNominaRepository>(PARAMETROS_NOMINA_REPOSITORY, ParametrosNominaMongoRepository, ParametrosNominaPgRepository),
+    repositorio<CorridaNominaRepository>(CORRIDA_NOMINA_REPOSITORY, CorridaNominaMongoRepository, CorridaNominaPgRepository),
+    repositorio<DeduccionNominaRepository>(DEDUCCION_NOMINA_REPOSITORY, DeduccionNominaMongoRepository, DeduccionNominaPgRepository),
+    repositorio<NovedadNominaRepository>(NOVEDAD_NOMINA_REPOSITORY, NovedadNominaMongoRepository, NovedadNominaPgRepository),
+    repositorio<LiquidacionRepository>(LIQUIDACION_REPOSITORY, LiquidacionMongoRepository, LiquidacionPgRepository),
+    repositorio<QuincenaNominaRepository>(QUINCENA_NOMINA_REPOSITORY, QuincenaNominaMongoRepository, QuincenaNominaPgRepository),
+    repositorio<PagoPrestacionRepository>(PAGO_PRESTACION_REPOSITORY, PagoPrestacionMongoRepository, PagoPrestacionPgRepository),
     // La colilla y los pagos leen si el mes ya tiene nómina electrónica aceptada. El
     // repositorio es de einvoicing, pero se provee aquí (con el esquema que este módulo
     // ya registra): importar EinvoicingModule cerraría un ciclo (él importa a este).
