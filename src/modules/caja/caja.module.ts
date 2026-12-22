@@ -20,6 +20,8 @@ import { MOVIMIENTO_CAJA_REPOSITORY, type MovimientoCajaRepository } from './dom
 import { VENTAS_DEL_TURNO_REPOSITORY } from './domain/repositories/ventas-del-turno.repository';
 import { SesionCajaMongoRepository } from './infrastructure/mongo/sesion-caja.mongo-repository';
 import { MovimientoCajaMongoRepository } from './infrastructure/mongo/movimiento-caja.mongo-repository';
+import type { VentasDelTurnoRepository } from './domain/repositories/ventas-del-turno.repository';
+import { VentasDelTurnoPgRepository } from './infrastructure/postgres/ventas-del-turno.pg-repository';
 import { VentasDelTurnoMongoRepository } from './infrastructure/mongo/ventas-del-turno.mongo-repository';
 import { MovimientoCajaPgRepository } from './infrastructure/postgres/movimiento-caja.pg-repository';
 import { SesionCajaPgRepository } from './infrastructure/postgres/sesion-caja.pg-repository';
@@ -40,8 +42,7 @@ import { SesionCajaPgRepository } from './infrastructure/postgres/sesion-caja.pg
     CajaService,
     repositorio<SesionCajaRepository>(SESION_CAJA_REPOSITORY, SesionCajaMongoRepository, SesionCajaPgRepository),
     repositorio<MovimientoCajaRepository>(MOVIMIENTO_CAJA_REPOSITORY, MovimientoCajaMongoRepository, MovimientoCajaPgRepository),
-    // Solo Mongo: lee `sales` (ventas y cuentas abiertas), que aún no tiene tablas Postgres.
-    { provide: VENTAS_DEL_TURNO_REPOSITORY, useClass: VentasDelTurnoMongoRepository },
+    repositorio<VentasDelTurnoRepository>(VENTAS_DEL_TURNO_REPOSITORY, VentasDelTurnoMongoRepository, VentasDelTurnoPgRepository),
   ],
   // Los repositorios de turnos y movimientos los usa `sales` (cobrar, anular, modo sin conexión).
   exports: [CajaService, SESION_CAJA_REPOSITORY, MOVIMIENTO_CAJA_REPOSITORY],
