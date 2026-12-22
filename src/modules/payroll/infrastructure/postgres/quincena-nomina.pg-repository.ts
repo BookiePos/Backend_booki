@@ -206,8 +206,10 @@ export class QuincenaNominaPgRepository implements QuincenaNominaRepository {
     if (!esIdValido(id)) return;
     const empresa = empresaParaConsulta();
     await this.pg.tenantTx(async (tx) => {
-      await tx.delete(LN).where(and(eq(LN.businessId, empresa), eq(LN.quincenaId, id)));
+      // Padre primero y luego hijas: el mismo orden de bloqueo que las demás escrituras
+      // (padre → hijas). Al revés se interbloqueaba con recalcular/anular (auditoría).
       await tx.delete(Q).where(and(eq(Q.businessId, empresa), eq(Q.id, id)));
+      await tx.delete(LN).where(and(eq(LN.businessId, empresa), eq(LN.quincenaId, id)));
     });
   }
 

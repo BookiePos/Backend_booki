@@ -344,8 +344,10 @@ export class CorridaNominaPgRepository implements CorridaNominaRepository {
     if (!esIdValido(id)) return;
     const empresa = empresaParaConsulta();
     await this.pg.tenantTx(async (tx) => {
-      await tx.delete(S).where(and(eq(S.businessId, empresa), eq(S.runId, id)));
+      // Padre primero y luego hijas: el mismo orden de bloqueo que las demás escrituras
+      // (padre → hijas). Al revés se interbloqueaba con recalcular/anular (auditoría).
       await tx.delete(R).where(and(eq(R.businessId, empresa), eq(R.id, id)));
+      await tx.delete(S).where(and(eq(S.businessId, empresa), eq(S.runId, id)));
     });
   }
 
