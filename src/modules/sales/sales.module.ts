@@ -82,8 +82,10 @@ import {
 import { NOTA_SIN_REFERENCIA_REPOSITORY } from './domain/repositories/nota-sin-referencia.repository';
 import { DEVOLUCION_REPOSITORY } from './domain/repositories/devolucion.repository';
 import { VENTA_REPOSITORY } from './domain/repositories/venta.repository';
-import { CUENTA_COBRAR_REPOSITORY } from '../finance/domain/repositories/cuenta-cobrar.repository';
+import { CUENTA_COBRAR_REPOSITORY, type CuentaCobrarRepository } from '../finance/domain/repositories/cuenta-cobrar.repository';
 import { CuentaCobrarMongoRepository } from '../finance/infrastructure/mongo/cuenta-cobrar.mongo-repository';
+import { repositorio } from '../../shared/db/motor';
+import { CuentaCobrarPgRepository } from '../finance/infrastructure/postgres/cuenta-cobrar.pg-repository';
 import { ContadorMongoRepository } from './infrastructure/mongo/contador.mongo-repository';
 import { CuentaMongoRepository } from './infrastructure/mongo/cuenta.mongo-repository';
 import { ReservaOfflineMongoRepository } from './infrastructure/mongo/reserva-offline.mongo-repository';
@@ -171,7 +173,7 @@ import { VentaMongoRepository } from './infrastructure/mongo/venta.mongo-reposit
     // El fiado (CxC) es de finanzas, pero finanzas ya importa a ventas (el «Real»
     // lee ventas): importar FinanceModule aquí cerraría un ciclo. Se instancia el
     // mismo repositorio con el esquema registrado arriba (sin estado propio).
-    { provide: CUENTA_COBRAR_REPOSITORY, useClass: CuentaCobrarMongoRepository },
+    repositorio<CuentaCobrarRepository>(CUENTA_COBRAR_REPOSITORY, CuentaCobrarMongoRepository, CuentaCobrarPgRepository),
   ],
   // CONTADOR_REPOSITORY: compras y producción toman sus consecutivos de aquí.
   exports: [SalesService, OrdersService, SaleReturnsService, DevolucionesVaradasBarrido, CONTADOR_REPOSITORY, VENTA_REPOSITORY],
