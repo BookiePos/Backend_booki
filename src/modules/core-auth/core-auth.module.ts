@@ -18,6 +18,11 @@ import {
   RefreshToken,
   RefreshTokenSchema,
 } from './infrastructure/schemas/refresh-token.schema';
+import type { UserRepository } from './domain/repositories/user.repository';
+import type { RoleRepository } from './domain/repositories/role.repository';
+import type { InvitationRepository } from './domain/repositories/invitation.repository';
+import type { RefreshTokenRepository } from './domain/repositories/refresh-token.repository';
+import type { IntentosLoginRepository } from './domain/repositories/intentos-login.repository';
 import { USER_REPOSITORY } from './domain/repositories/user.repository';
 import { ROLE_REPOSITORY } from './domain/repositories/role.repository';
 import { INVITATION_REPOSITORY } from './domain/repositories/invitation.repository';
@@ -28,6 +33,12 @@ import { UserMongoRepository } from './infrastructure/mongo/user.mongo-repositor
 import { RoleMongoRepository } from './infrastructure/mongo/role.mongo-repository';
 import { InvitationMongoRepository } from './infrastructure/mongo/invitation.mongo-repository';
 import { RefreshTokenMongoRepository } from './infrastructure/mongo/refresh-token.mongo-repository';
+import { repositorio } from '../../shared/db/motor';
+import { IntentosLoginPgRepository } from './infrastructure/postgres/intentos-login.pg-repository';
+import { UserPgRepository } from './infrastructure/postgres/user.pg-repository';
+import { RolePgRepository } from './infrastructure/postgres/role.pg-repository';
+import { InvitationPgRepository } from './infrastructure/postgres/invitation.pg-repository';
+import { RefreshTokenPgRepository } from './infrastructure/postgres/refresh-token.pg-repository';
 import { ControlModule } from '../control/control.module';
 import { SedesModule } from '../sedes/sedes.module';
 import { UsersService } from './application/users.service';
@@ -81,11 +92,11 @@ import { FeatureGuard } from './infrastructure/guards/feature.guard';
     InvitationsController,
   ],
   providers: [
-    { provide: USER_REPOSITORY, useClass: UserMongoRepository },
-    { provide: ROLE_REPOSITORY, useClass: RoleMongoRepository },
-    { provide: INVITATION_REPOSITORY, useClass: InvitationMongoRepository },
-    { provide: REFRESH_TOKEN_REPOSITORY, useClass: RefreshTokenMongoRepository },
-    { provide: INTENTOS_LOGIN_REPOSITORY, useClass: IntentosLoginMongoRepository },
+    repositorio<UserRepository>(USER_REPOSITORY, UserMongoRepository, UserPgRepository),
+    repositorio<RoleRepository>(ROLE_REPOSITORY, RoleMongoRepository, RolePgRepository),
+    repositorio<InvitationRepository>(INVITATION_REPOSITORY, InvitationMongoRepository, InvitationPgRepository),
+    repositorio<RefreshTokenRepository>(REFRESH_TOKEN_REPOSITORY, RefreshTokenMongoRepository, RefreshTokenPgRepository),
+    repositorio<IntentosLoginRepository>(INTENTOS_LOGIN_REPOSITORY, IntentosLoginMongoRepository, IntentosLoginPgRepository),
     UsersService,
     RolesService,
     AuthService,
