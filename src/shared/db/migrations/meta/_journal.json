@@ -15,6 +15,13 @@
       "when": 1797188489050,
       "tag": "0001_rol_app_con_set",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797966134506,
+      "tag": "0002_tanda1_control_auth_nucleo",
+      "breakpoints": true
     }
   ]
 }
