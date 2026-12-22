@@ -1,5 +1,5 @@
 import { bigint, boolean, index, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, idPk, marcasDeTiempo, politicaEmpresa } from '../../../../shared/db/base';
+import { app, businessId, idPk, marcasDeTiempo, politicaEmpresa, noVacio } from '../../../../shared/db/base';
 import type { SupplierDocType } from '../../domain/supplier.constants';
 
 /**
@@ -28,6 +28,8 @@ export const suppliers = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('suppliers', t.name),
+      noVacio('suppliers', t.docNumber),
       uniqueIndex('suppliers_business_doc_uq').on(t.businessId, t.docType, t.docNumber),
       index('suppliers_business_name_idx').on(t.businessId, t.name),
       politicaEmpresa('suppliers'),

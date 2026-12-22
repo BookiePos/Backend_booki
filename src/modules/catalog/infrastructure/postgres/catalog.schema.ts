@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, integer, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref, noVacio } from '../../../../shared/db/base';
 import type { CatalogSourceType, IvaRate, IvaType, TratamientoFiscal } from '../../domain/catalog.constants';
 
 /**
@@ -51,6 +51,8 @@ export const catalogProducts = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('catalog_products', t.sku),
+      noVacio('catalog_products', t.name),
       uniqueIndex('catalog_products_business_sku_uq').on(t.businessId, t.sku),
       index('catalog_products_business_name_idx').on(t.businessId, t.name),
       index('catalog_products_business_inventory_idx')
@@ -104,6 +106,7 @@ export const priceLists = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('price_lists', t.name),
       index('price_lists_business_name_idx').on(t.businessId, t.name),
       check('price_lists_discount_percent_check', sql`${t.discountPercent} between 0 and 100`),
       politicaEmpresa('price_lists'),

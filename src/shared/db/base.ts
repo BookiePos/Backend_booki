@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { numeric, pgPolicy, pgSchema, text, timestamp } from 'drizzle-orm/pg-core';
+import { check, numeric, pgPolicy, pgSchema, text, timestamp, type PgColumn } from 'drizzle-orm/pg-core';
 
 /**
  * Piezas comunes a todas las tablas Postgres (fase 3 de la migración).
@@ -90,3 +90,12 @@ export const marcasDeTiempo = () => ({
     .defaultNow()
     .$onUpdate(() => new Date()),
 });
+
+/**
+ * `required: true` de Mongoose sobre un texto: Mongoose rechaza `''` (después del
+ * `trim`) y `notNull()` de Postgres no. Este check conserva ese rechazo, así
+ * que un nombre en blanco sigue siendo un error como en Mongo.
+ */
+export function noVacio(tabla: string, columna: PgColumn) {
+  return check(`${tabla}_${columna.name}_no_vacio`, sql`${columna} <> ''`);
+}

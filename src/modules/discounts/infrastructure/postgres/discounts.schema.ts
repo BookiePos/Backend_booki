@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, text } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref, noVacio } from '../../../../shared/db/base';
 import type { DiscountKind } from '../../domain/discount.constants';
 
 /**
@@ -23,6 +23,7 @@ export const discounts = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('discounts', t.name),
       index('discounts_business_sede_idx').on(t.businessId, t.sedeId),
       check('discounts_value_check', sql`${t.value} >= 0`),
       politicaEmpresa('discounts'),

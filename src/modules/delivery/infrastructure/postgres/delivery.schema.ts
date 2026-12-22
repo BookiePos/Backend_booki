@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, text } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref, noVacio } from '../../../../shared/db/base';
 
 /**
  * Tabla de empresa de zonas de domicilio (`biz_<id>.delivery_zones` en Mongo). Las
@@ -24,6 +24,7 @@ export const deliveryZones = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('delivery_zones', t.name),
       index('delivery_zones_business_sede_name_idx').on(t.businessId, t.sedeId, t.name),
       check('delivery_zones_fee_check', sql`${t.fee} >= 0`),
       politicaEmpresa('delivery_zones'),

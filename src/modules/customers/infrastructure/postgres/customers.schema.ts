@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, jsonb, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa, ref, noVacio } from '../../../../shared/db/base';
 import type { CustomerDocType } from '../../domain/customer.constants';
 
 /**
@@ -43,6 +43,8 @@ export const customers = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      noVacio('customers', t.name),
+      noVacio('customers', t.docNumber),
       uniqueIndex('customers_business_doc_uq').on(t.businessId, t.docType, t.docNumber),
       index('customers_business_name_idx').on(t.businessId, t.name),
       check('customers_credit_limit_check', sql`${t.creditLimit} >= 0`),
