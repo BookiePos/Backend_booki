@@ -14,7 +14,8 @@ export function conAlias<T extends { id: string }>(fila: T): T & { _id: string }
 export function aPlanoPg<T>(fila: Record<string, unknown>): T {
   const plano: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fila)) {
-    if (k === 'businessId' || v === null || v === undefined) continue;
+    // `seq` es el orden de inserción interno de Postgres: no existía en Mongo y no sale.
+    if (k === 'businessId' || k === 'seq' || v === null || v === undefined) continue;
     plano[k] = v;
   }
   return conAlias(plano as { id: string }) as unknown as T;

@@ -18,8 +18,12 @@ import { conTx, esUnidadPg } from './unidad-pg';
 
 const plano = (fila: typeof stockLots.$inferSelect) => aPlanoPg<LoteData>(fila);
 
-/** Orden de inserción: el «natural» de Mongo, del que depende el desempate de FEFO. */
-const POR_INSERCION = [asc(stockLots.createdAt), asc(stockLots.id)] as const;
+/**
+ * Orden de inserción: el «natural» de Mongo, del que depende el desempate de
+ * FEFO (y con él el costo de venta). Es la columna identidad `seq`: `created_at`
+ * empata dentro de una transacción y el id es aleatorio dentro del segundo.
+ */
+const POR_INSERCION = [asc(stockLots.seq)] as const;
 
 /** Lotes sobre Postgres (`app.stock_lots`). Mismas consultas que `LoteMongoRepository`. */
 @Injectable()

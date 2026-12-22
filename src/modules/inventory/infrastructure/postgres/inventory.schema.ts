@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, jsonb, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { bigint, boolean, index, jsonb, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import {
   app,
   businessId,
@@ -115,6 +115,13 @@ export const stockLots = app
     {
       id: idPk(),
       businessId: businessId(),
+      /**
+       * Orden de inserción (el «natural» de Mongo, del que dependen el desempate
+       * de FEFO y la paginación del kardex). `created_at` empata dentro de una
+       * transacción y el id es aleatorio dentro del segundo: esta columna no.
+       * La fase 4 debe copiar en orden de `_id` para conservarlo.
+       */
+      seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
       productId: ref('product_id').notNull(),
       sedeId: ref('sede_id').notNull(),
       lotCode: text('lot_code').notNull(),
@@ -143,6 +150,13 @@ export const stockMovements = app
     {
       id: idPk(),
       businessId: businessId(),
+      /**
+       * Orden de inserción (el «natural» de Mongo, del que dependen el desempate
+       * de FEFO y la paginación del kardex). `created_at` empata dentro de una
+       * transacción y el id es aleatorio dentro del segundo: esta columna no.
+       * La fase 4 debe copiar en orden de `_id` para conservarlo.
+       */
+      seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
       type: text('type').$type<MovementType>().notNull(),
       productId: ref('product_id').notNull(),
       sedeId: ref('sede_id').notNull(),

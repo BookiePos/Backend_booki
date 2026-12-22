@@ -3,7 +3,7 @@ import { dbNameForBusiness, TenantContext } from '../../../../shared/tenancy/ten
 import { basePrueba, type BasePrueba } from '../../../../shared/db/testing/base-prueba.test';
 import type { NuevoLote } from '../../domain/existencias';
 import { LotePgRepository } from './lote.pg-repository';
-import { TransaccionInventarioPg } from './unidad-pg';
+import { esConflictoTransitorio, TransaccionInventarioPg } from './unidad-pg';
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'bbbbbbbbbbbbbbbbbbbbbbbb';
@@ -230,5 +230,41 @@ describe('LotePgRepository', () => {
       expect(await repo.resumenPorProductoYSede({})).toEqual([]);
     });
     expect((await enA(() => repo.buscarDeProductoEnSede(l.id, P1, S1)))?.qty).toBe(10);
+  });
+
+  it('FEFO: lotes creados juntos en una transacción salen en orden de inserción, siempre (auditoría)', async () => {
+    const codigos = Array.from({ length: 12 }, (_, i) => `L${String(i).padStart(2, '0')}`);
+    await enA(() =>
+      transaccion.ejecutar(async (u) => {
+        for (const lotCode of codigos) await repo.crear(lote({ lotCode }), u);
+      }),
+    );
+    const abiertos = await enA(() => repo.listarAbiertos(P1, S1));
+    expect(abiertos.map((l) => l.lotCode)).toEqual(codigos);
+    expect(abiertos[0]).not.toHaveProperty('seq');
+  });
+
+  it('la transacción reintenta un interbloqueo (40P01) y no reintenta otros errores', async () => {
+    let llamadas = 0;
+    const r = await enA(() =>
+      transaccion.ejecutar(async () => {
+        llamadas++;
+        if (llamadas < 3) throw Object.assign(new Error('deadlock'), { cause: { code: '40P01' } });
+        return 'ok';
+      }),
+    );
+    expect([r, llamadas]).toEqual(['ok', 3]);
+    let otras = 0;
+    await expect(
+      enA(() =>
+        transaccion.ejecutar(async () => {
+          otras++;
+          throw Object.assign(new Error('duplicado'), { code: '23505' });
+        }),
+      ),
+    ).rejects.toThrow('duplicado');
+    expect(otras).toBe(1);
+    expect(esConflictoTransitorio({ code: '40001' })).toBe(true);
+    expect(esConflictoTransitorio(null)).toBe(false);
   });
 });

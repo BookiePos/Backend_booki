@@ -138,7 +138,7 @@ export class MovimientoPgRepository implements MovimientoRepository {
         .select()
         .from(stockMovements)
         .where(donde)
-        .orderBy(desc(stockMovements.createdAt))
+        .orderBy(desc(stockMovements.createdAt), desc(stockMovements.seq))
         .offset((pagina - 1) * limite)
         .limit(limite);
       return [cuenta?.n ?? 0, rows] as const;
@@ -163,7 +163,7 @@ export class MovimientoPgRepository implements MovimientoRepository {
             filtro.hasta ? lte(stockMovements.createdAt, filtro.hasta) : undefined,
           ),
         )
-        .orderBy(desc(stockMovements.createdAt))
+        .orderBy(desc(stockMovements.createdAt), desc(stockMovements.seq))
         .limit(filtro.tope),
     );
     return filas.map(plano);

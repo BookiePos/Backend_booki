@@ -32,6 +32,15 @@ export function conTx<T>(
   return esUnidadPg(unidad) ? fn(unidad.tx) : pg.tenantTx(fn);
 }
 
+const REINTENTOS = 3;
+
+/** Interbloqueo o fallo de serialización: el error viene directo o en `cause` (Drizzle). */
+export function esConflictoTransitorio(e: unknown): boolean {
+  const codigo = (x: unknown) => (x as { code?: unknown } | null)?.code;
+  const c = codigo(e) ?? codigo((e as { cause?: unknown } | null)?.cause);
+  return c === '40P01' || c === '40001';
+}
+
 /**
  * Transacción de Postgres sobre la empresa activa: es la única forma en que el
  * inventario agrupa escrituras (stock, fusión de productos). Si `fn` lanza, se
@@ -41,7 +50,20 @@ export function conTx<T>(
 export class TransaccionInventarioPg implements TransaccionInventario {
   constructor(private readonly pg: PostgresService) {}
 
-  ejecutar<T>(fn: (unidad?: UnidadDeTrabajo) => Promise<T>): Promise<T> {
-    return this.pg.tenantTx((tx) => fn(comoUnidadPg(tx)));
+  /**
+   * Reintenta ante interbloqueo (40P01) o fallo de serialización (40001), como
+   * `withTransaction` de Mongo reintentaba los `TransientTransactionError`: dos
+   * ventas que descuentan los mismos productos en orden inverso se bloquean y
+   * Postgres aborta una. `fn` ya era reejecutable (Mongo la repetía).
+   */
+  async ejecutar<T>(fn: (unidad?: UnidadDeTrabajo) => Promise<T>): Promise<T> {
+    for (let intento = 1; ; intento++) {
+      try {
+        return await this.pg.tenantTx((tx) => fn(comoUnidadPg(tx)));
+      } catch (e) {
+        if (intento >= REINTENTOS || !esConflictoTransitorio(e)) throw e;
+        await new Promise((r) => setTimeout(r, 20 * intento + Math.floor(Math.random() * 20)));
+      }
+    }
   }
 }

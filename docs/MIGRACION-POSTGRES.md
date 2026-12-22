@@ -93,7 +93,22 @@ migración de la tanda, con `REVOKE ALL … FROM PUBLIC` y `GRANT EXECUTE … TO
 cada función nueva. El arnés de pruebas aplica las migraciones versionadas, así que esos
 triggers también corren en los specs.
 
+## Cambios de comportamiento aceptados
+
+- **Cantidades fraccionarias:** lo que se suma o compara en SQL (`qty + n`, `qty >= n`,
+  `sum`) es decimal exacto, no double como en Mongo: 0,7 + 0,1 da 0,8 y no
+  0,7999999999999999. En COP entero no cambia nada. Lo que se calcula en JS sigue igual.
+- **Orden de inserción:** las tablas cuyo orden natural importaba en Mongo (lotes para FEFO,
+  kardex) llevan una columna identidad `seq`; nunca se desempata solo con `created_at`.
+- **Transacciones:** las de inventario reintentan interbloqueos (40P01/40001) hasta 3 veces,
+  como `withTransaction` de Mongo.
+- **Repositorio en Mongo dentro de una transacción Postgres:** se rechaza con 501
+  (`inventory/infrastructure/mongo/sesion.ts`). Hoy afecta a la fusión de productos hasta que
+  catálogo, recetas, compras y producción tengan tablas.
+
 ## Notas para la fase 4 (copia de datos)
+
+- **Orden:** copiar cada colección en orden de `_id` para que `seq` reproduzca el orden natural.
 
 - **Contadores:** sembrar `seq = greatest(counters[clave].seq de Mongo, mayor consecutivo
   existente)`. **No** sembrar «mayor + 1»: el siguiente saldría mayor + 2.
