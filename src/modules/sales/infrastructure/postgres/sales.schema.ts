@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, check, index, integer, jsonb, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, index, integer, jsonb, primaryKey, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { app, businessId, dinero, fecha, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
 import type { CuentaData } from '../../domain/cuenta';
 import type { ComponenteDevolucionData, LineaDevolucionData } from '../../domain/devolucion';
@@ -327,7 +327,10 @@ export const salesCounters = app
       id: idPk(),
       businessId: businessId(),
       clave: text('clave').notNull(),
-      seq: integer('seq').notNull().default(0),
+      // bigint: además de consecutivos, el servicio guarda aquí `Date.now()`
+      // como candado de las llaves de idempotencia (`idem:<key>`); en int4 se
+      // desbordaba y todo cobro con llave daba 500 (auditoría de sales).
+      seq: bigint('seq', { mode: 'number' }).notNull().default(0),
     },
     (t) => [uniqueIndex('sales_counters_business_clave_uq').on(t.businessId, t.clave), politicaEmpresa('sales_counters')],
   )
@@ -367,7 +370,12 @@ export const offlineSaleClaims = app
   .table(
     'offline_sale_claims',
     {
-      id: idPk(),
+      /**
+       * UUID del terminal: único POR EMPRESA (llave compuesta), como en Mongo, donde
+       * cada empresa tenía su base. Una PK global dejaba que el UUID de otra
+       * empresa bloqueara este para siempre (auditoría de sales).
+       */
+      id: text('id').notNull(),
       businessId: businessId(),
       sedeId: ref('sede_id').notNull(),
       saleNumber: text('sale_number').notNull(),
@@ -379,6 +387,7 @@ export const offlineSaleClaims = app
       ...marcasDeTiempo(),
     },
     (t) => [
+      primaryKey({ name: 'offline_sale_claims_pk', columns: [t.businessId, t.id] }),
       uniqueIndex('offline_sale_claims_sede_numero_uq').on(t.businessId, t.sedeId, t.saleNumber),
       index('offline_sale_claims_business_reserva_idx').on(t.businessId, t.reservationId, t.status),
       politicaEmpresa('offline_sale_claims'),
@@ -391,7 +400,12 @@ export const offlineConflicts = app
   .table(
     'offline_conflicts',
     {
-      id: idPk(),
+      /**
+       * UUID del terminal: único POR EMPRESA (llave compuesta), como en Mongo, donde
+       * cada empresa tenía su base. Una PK global dejaba que el UUID de otra
+       * empresa bloqueara este para siempre (auditoría de sales).
+       */
+      id: text('id').notNull(),
       businessId: businessId(),
       sedeId: ref('sede_id').notNull(),
       saleNumber: text('sale_number').notNull(),
@@ -411,7 +425,7 @@ export const offlineConflicts = app
     },
     (t) => [
       // Destino del upsert de `guardarAbierto` (la empresa va primero).
-      uniqueIndex('offline_conflicts_business_id_uq').on(t.businessId, t.id),
+      primaryKey({ name: 'offline_conflicts_pk', columns: [t.businessId, t.id] }),
       index('offline_conflicts_business_sede_estado_idx').on(t.businessId, t.sedeId, t.status, sql`${t.updatedAt} desc`),
       check('offline_conflicts_importes_no_negativos', sql`(${t.expectedGrandTotal} is null or ${t.expectedGrandTotal} >= 0)`), politicaEmpresa('offline_conflicts'),
     ],
@@ -477,7 +491,11 @@ export const saldoFavorClientes = app
       seq: seq(),
       ...marcasDeTiempo(),
     },
-    (t) => [uniqueIndex('saldo_favor_cliente').on(t.businessId, t.customerId), check('saldo_favor_clientes_importes_no_negativos', sql`(${t.saldo} is null or ${t.saldo} >= 0)`), politicaEmpresa('saldo_favor_clientes')],
+    // Sin check(saldo >= 0) a propósito: `deshacer` resta sin condición, como el
+    // `$inc` de Mongo (que no valida `min`). Si el cliente ya gastó el saldo de un
+    // abono que se suelta, el saldo queda negativo —refleja lo que debe— en vez
+    // de fallar y dejar el movimiento sin retirar (auditoría de sales).
+    (t) => [uniqueIndex('saldo_favor_cliente').on(t.businessId, t.customerId), politicaEmpresa('saldo_favor_clientes')],
   )
   .enableRLS();
 

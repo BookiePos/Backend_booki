@@ -52,4 +52,10 @@ describe('ContadorPgRepository', () => {
     expect(await en(A, () => repo.siguiente('sale:s1'))).toBe(11);
     expect(await en(B, () => repo.retomarSiMenorQue('sale:s1', 100, 5))).toBe(false);
   });
+
+  it('guarda Date.now() como candado de idempotencia (no cabe en int4)', async () => {
+    const ahora = Date.now();
+    expect(await en(A, () => repo.crearSiNoExiste('idem:cobro-1', ahora))).toBe(true);
+    expect(await en(A, () => repo.retomarSiMenorQue('idem:cobro-1', ahora + 60_000, ahora))).toBe(true);
+  });
 });

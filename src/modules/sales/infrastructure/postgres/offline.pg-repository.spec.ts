@@ -125,4 +125,13 @@ describe('Registros del modo sin conexión (Postgres)', () => {
     // El mismo número en otra empresa no choca.
     await en(B, () => reclamos.tomar({ id: 'u9', sedeId: SEDE, saleNumber: 'FVC-000001', reservationId: CAJA, userId: 'u' }));
   });
+
+  it('el mismo UUID de terminal en dos empresas no choca (llave por empresa)', async () => {
+    const reclamo = { id: 'uuid-comun', sedeId: SEDE, saleNumber: 'FVC-000001', reservationId: CAJA, userId: 'u' };
+    await en(A, () => reclamos.tomar(reclamo));
+    await expect(en(B, () => reclamos.tomar(reclamo))).resolves.not.toThrow();
+    const conflicto = { sedeId: SEDE, saleNumber: 'n', reason: 'r', message: 'm', userId: 'u', payload: {} };
+    await en(A, () => conflictos.guardarAbierto('off-comun', conflicto));
+    await expect(en(B, () => conflictos.guardarAbierto('off-comun', conflicto))).resolves.not.toThrow();
+  });
 });

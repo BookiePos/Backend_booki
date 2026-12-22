@@ -106,6 +106,14 @@ triggers también corren en los specs.
   (`inventory/infrastructure/mongo/sesion.ts`). Hoy afecta a la fusión de productos hasta que
   catálogo, recetas, compras y producción tengan tablas.
 
+- **Checks de montos:** se ponen donde Mongoose tenía `min: 0` y la escritura era un documento
+  completo. Donde Mongo hacía `$inc` (que no valida `min`) y el saldo puede quedar negativo
+  con razón (p. ej. `saldo_favor_clientes.saldo` al deshacer un abono ya gastado), no se pone.
+- **Contadores:** `seq` es `bigint`: `sales_counters` también guarda `Date.now()` como
+  candado de llaves de idempotencia.
+- **IDs que vienen del cliente** (UUID del terminal offline): llave primaria
+  `(business_id, id)`, nunca global; en Mongo cada empresa tenía su base.
+
 ## Notas para la fase 4 (copia de datos)
 
 - **Orden:** copiar cada colección en orden de `_id` para que `seq` reproduzca el orden natural.
