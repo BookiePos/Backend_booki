@@ -35,6 +35,7 @@ export const tenancyProbe = app
 
 // ── Tablas de los módulos (fase 3). Una línea por módulo, en orden alfabético. ──
 export * from '../../modules/attendance/infrastructure/postgres/attendance.schema';
+export * from '../../modules/billing/infrastructure/postgres/billing.schema';
 export * from '../../modules/caja/infrastructure/postgres/caja.schema';
 export * from '../../modules/catalog/infrastructure/postgres/catalog.schema';
 export * from '../../modules/control/infrastructure/postgres/control.schema';
