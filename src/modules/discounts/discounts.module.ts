@@ -6,8 +6,10 @@ import {
 } from './infrastructure/schemas/discount.schema';
 import { DiscountsService } from './application/discounts.service';
 import { DiscountsController } from './infrastructure/discounts.controller';
-import { DESCUENTO_REPOSITORY } from './domain/repositories/descuento.repository';
+import { DESCUENTO_REPOSITORY, type DescuentoRepository } from './domain/repositories/descuento.repository';
 import { DescuentoMongoRepository } from './infrastructure/mongo/descuento.mongo-repository';
+import { DescuentoPgRepository } from './infrastructure/postgres/descuento.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 
 @Module({
   imports: [
@@ -16,7 +18,7 @@ import { DescuentoMongoRepository } from './infrastructure/mongo/descuento.mongo
   controllers: [DiscountsController],
   providers: [
     DiscountsService,
-    { provide: DESCUENTO_REPOSITORY, useClass: DescuentoMongoRepository },
+    repositorio<DescuentoRepository>(DESCUENTO_REPOSITORY, DescuentoMongoRepository, DescuentoPgRepository),
   ],
   // El repositorio se exporta para que SalesModule resuelva los descuentos de
   // una venta sin tocar el modelo.
