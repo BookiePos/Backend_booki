@@ -142,6 +142,7 @@ export class OrdenCompraPgRepository implements OrdenCompraRepository {
         if (!fila) return null;
       }
       if (renglones) {
+        if (!(await this.bloquearOrden(tx, empresa, id))) return null;
         await tx.delete(L).where(and(eq(L.businessId, empresa), eq(L.orderId, id)));
         await this.insertarRenglones(tx, empresa, id, renglones.lines);
       }
@@ -162,6 +163,21 @@ export class OrdenCompraPgRepository implements OrdenCompraRepository {
     });
   }
 
+  /**
+   * Bloquea la orden ANTES que sus renglones. Todas las escrituras de la orden
+   * toman los candados en ese mismo orden (orden → renglones); si la recepción
+   * bloqueara el renglón primero y la edición la orden primero, se
+   * interbloquearían (auditoría de operación).
+   */
+  private async bloquearOrden(tx: TxPg, empresa: string, id: string): Promise<boolean> {
+    const [fila] = await tx
+      .select({ id: O.id })
+      .from(O)
+      .where(and(eq(O.businessId, empresa), eq(O.id, id)))
+      .for('update');
+    return fila !== undefined;
+  }
+
   async reservarAvance(
     id: string,
     lineIndex: number,
@@ -174,6 +190,7 @@ export class OrdenCompraPgRepository implements OrdenCompraRepository {
       // Candado: `update … where qty_received <= tope`. La condición es sobre la MISMA
       // fila que se actualiza, así que Postgres la reevalúa tras esperar el bloqueo de
       // una reserva concurrente: solo una de dos que no caben juntas casa.
+      if (!(await this.bloquearOrden(tx, empresa, id))) return null;
       const [fila] = await tx
         .update(L)
         .set({ qtyReceived: sql`${L.qtyReceived} + ${qty}` })
@@ -191,6 +208,7 @@ export class OrdenCompraPgRepository implements OrdenCompraRepository {
     if (!esIdValido(id)) return;
     const empresa = empresaParaConsulta();
     await this.pg.tenantTx(async (tx) => {
+      if (!(await this.bloquearOrden(tx, empresa, id))) return;
       const filas = await tx
         .update(L)
         .set({ qtyReceived: sql`${L.qtyReceived} - ${qty}` })
