@@ -105,7 +105,6 @@ import { DEVOLUCION_REPOSITORY } from './domain/repositories/devolucion.reposito
 import { VENTA_REPOSITORY } from './domain/repositories/venta.repository';
 import { CUENTA_COBRAR_REPOSITORY, type CuentaCobrarRepository } from '../finance/domain/repositories/cuenta-cobrar.repository';
 import { CuentaCobrarMongoRepository } from '../finance/infrastructure/mongo/cuenta-cobrar.mongo-repository';
-import { repositorio } from '../../shared/db/motor';
 import { CuentaCobrarPgRepository } from '../finance/infrastructure/postgres/cuenta-cobrar.pg-repository';
 import { ContadorMongoRepository } from './infrastructure/mongo/contador.mongo-repository';
 import { CuentaMongoRepository } from './infrastructure/mongo/cuenta.mongo-repository';
