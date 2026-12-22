@@ -16,6 +16,22 @@ import type * as Sentry from '@sentry/node';
 
 const env = { EINVOICING_ENCRYPTION_KEY: randomBytes(32).toString('base64') } as NodeJS.ProcessEnv;
 
+
+/**
+ * Mejor tiempo (ms) de varias corridas. Una corrida sola falla con la máquina
+ * cargada (gates con agentes en paralelo); el ReDoS, en cambio, hace lenta
+ * TODAS las corridas, así que el mínimo sigue detectándolo con el mismo umbral.
+ */
+function mejorTiempoMs(fn: () => unknown, corridas = 5): number {
+  let mejor = Infinity;
+  for (let i = 0; i < corridas; i++) {
+    const inicio = performance.now();
+    fn();
+    mejor = Math.min(mejor, performance.now() - inicio);
+  }
+  return mejor;
+}
+
 describe('esClaveSensible', () => {
   it('reconoce los campos sensibles en cualquier estilo', () => {
     for (const c of [
@@ -171,9 +187,7 @@ describe('redactarTexto: blanco inicial y claves de dos palabras', () => {
 
   it('sigue siendo lineal con mucho blanco y palabras sueltas', () => {
     for (const texto of ['password:' + ' '.repeat(9000), 'clave '.repeat(1600), 'a :'.repeat(3000)]) {
-      const inicio = performance.now();
-      redactarTexto(texto);
-      expect(performance.now() - inicio).toBeLessThan(50);
+      expect(mejorTiempoMs(() => redactarTexto(texto))).toBeLessThan(50);
     }
   });
 });
@@ -182,9 +196,7 @@ describe('censurar (Sentry): email con cuantificadores acotados', () => {
   it("'a'.repeat(10000) tarda menos de 50 ms", () => {
     censurar('calentar a@b.co');
     for (const texto of ['a'.repeat(10000), 'a@'.repeat(5000), `${'a'.repeat(9000)}@b`]) {
-      const inicio = performance.now();
-      censurar(texto);
-      expect(performance.now() - inicio).toBeLessThan(50);
+      expect(mejorTiempoMs(() => censurar(texto))).toBeLessThan(50);
     }
   });
 
@@ -202,9 +214,7 @@ describe('redactarTexto: tiempo lineal (ReDoS)', () => {
   ] as const) {
     it(`${nombre.slice(0, 20)} tarda menos de 50 ms`, () => {
       redactarTexto('calentar password=x');
-      const inicio = performance.now();
-      redactarTexto(texto);
-      expect(performance.now() - inicio).toBeLessThan(50);
+      expect(mejorTiempoMs(() => redactarTexto(texto))).toBeLessThan(50);
     });
   }
 });
