@@ -34,3 +34,7 @@ export const tenancyProbe = app
   .enableRLS();
 
 // ── Tablas de los módulos (fase 3). Una línea por módulo, en orden alfabético. ──
+export * from '../../modules/core-audit/infrastructure/postgres/core-audit.schema';
+export * from '../../modules/core-params/infrastructure/postgres/core-params.schema';
+export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
+export * from '../../modules/sedes/infrastructure/postgres/sedes.schema';

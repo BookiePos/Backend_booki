@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { repositorio } from '../../shared/db/motor';
+import { TarifaImpuestoPgRepository } from './infrastructure/postgres/tarifa-impuesto.pg-repository';
 import { TenantMongooseModule } from '../../shared/tenancy/tenant-mongoose.module';
 import {
   TaxRate,
@@ -7,6 +9,7 @@ import {
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { TaxService } from './application/tax.service';
 import { TaxController } from './infrastructure/tax.controller';
+import type { TarifaImpuestoRepository } from './domain/repositories/tarifa-impuesto.repository';
 import { TARIFA_IMPUESTO_REPOSITORY } from './domain/repositories/tarifa-impuesto.repository';
 import { TarifaImpuestoMongoRepository } from './infrastructure/mongo/tarifa-impuesto.mongo-repository';
 
@@ -18,7 +21,7 @@ import { TarifaImpuestoMongoRepository } from './infrastructure/mongo/tarifa-imp
   controllers: [TaxController],
   providers: [
     TaxService,
-    { provide: TARIFA_IMPUESTO_REPOSITORY, useClass: TarifaImpuestoMongoRepository },
+    repositorio<TarifaImpuestoRepository>(TARIFA_IMPUESTO_REPOSITORY, TarifaImpuestoMongoRepository, TarifaImpuestoPgRepository),
   ],
   exports: [TaxService],
 })

@@ -1,9 +1,14 @@
 import { Module } from '@nestjs/common';
+import { repositorio } from '../../shared/db/motor';
+import { SedePgRepository } from './infrastructure/postgres/sede.pg-repository';
+import { EmisorDeSedePgRepository } from './infrastructure/postgres/emisor-de-sede.pg-repository';
 import { TenantMongooseModule } from '../../shared/tenancy/tenant-mongoose.module';
 import { Sede, SedeSchema } from './infrastructure/schemas/sede.schema';
 import { SedesService } from './application/sedes.service';
 import { SedesController } from './infrastructure/sedes.controller';
 import { EmisorDeSedeService } from './application/emisor-de-sede.service';
+import type { SedeRepository } from './domain/repositories/sede.repository';
+import type { EmisorDeSedeRepository } from './domain/repositories/emisor-de-sede.repository';
 import { SEDE_REPOSITORY } from './domain/repositories/sede.repository';
 import { EMISOR_DE_SEDE_REPOSITORY } from './domain/repositories/emisor-de-sede.repository';
 import { SedeMongoRepository } from './infrastructure/mongo/sede.mongo-repository';
@@ -26,8 +31,8 @@ import {
   providers: [
     SedesService,
     EmisorDeSedeService,
-    { provide: SEDE_REPOSITORY, useClass: SedeMongoRepository },
-    { provide: EMISOR_DE_SEDE_REPOSITORY, useClass: EmisorDeSedeMongoRepository },
+    repositorio<SedeRepository>(SEDE_REPOSITORY, SedeMongoRepository, SedePgRepository),
+    repositorio<EmisorDeSedeRepository>(EMISOR_DE_SEDE_REPOSITORY, EmisorDeSedeMongoRepository, EmisorDeSedePgRepository),
   ],
   // SEDE_REPOSITORY: facturación electrónica lee y enlaza las sedes de cada emisor fiscal.
   exports: [SedesService, SEDE_REPOSITORY],
