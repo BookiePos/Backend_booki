@@ -41,4 +41,5 @@ export * from '../../modules/core-auth/infrastructure/postgres/core-auth.schema'
 export * from '../../modules/core-ledger/infrastructure/postgres/core-ledger.schema';
 export * from '../../modules/core-params/infrastructure/postgres/core-params.schema';
 export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
+export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';
 export * from '../../modules/sedes/infrastructure/postgres/sedes.schema';
