@@ -76,6 +76,34 @@ Usa las piezas de `src/shared/db/base.ts`:
   - `populate()` → `join` o una segunda consulta dentro de la misma `tx`.
 - Paginación y orden: el mismo `sort`, el mismo límite y el mismo desempate.
 
+## Contadores y consecutivos
+
+- Un contador es una fila por empresa y clave (como `counters` de Mongo, `{_id: clave, seq}`):
+  `seq` = último número emitido.
+- Primero `update … set seq = seq + 1 returning`. Solo si no hay fila, se estrena con
+  `insert … on conflict do update`. Nunca recorras la tabla de documentos en cada emisión
+  (ver `siguienteNumero` en `core-ledger/infrastructure/postgres/asiento.pg-repository.ts`).
+- Corre en su propia transacción, como el `$inc` de Mongo: un número gastado no se devuelve.
+
+## Triggers y SQL a mano
+
+drizzle-kit no modela triggers ni `FORCE ROW LEVEL SECURITY`. Lo que deba proteger datos
+también contra quien salta RLS (inmutabilidad del libro) va como SQL a mano al final de la
+migración de la tanda, con `REVOKE ALL … FROM PUBLIC` y `GRANT EXECUTE … TO booki_app` para
+cada función nueva. El arnés de pruebas aplica las migraciones versionadas, así que esos
+triggers también corren en los specs.
+
+## Notas para la fase 4 (copia de datos)
+
+- **Contadores:** sembrar `seq = greatest(counters[clave].seq de Mongo, mayor consecutivo
+  existente)`. **No** sembrar «mayor + 1»: el siguiente saldría mayor + 2.
+- **Libro:** los `CHECK` exigen débitos = créditos y montos ≥ 0, así que un asiento viejo
+  descuadrado hará fallar la copia; hay que revisarlo, no saltarlo. El índice de origen vivo
+  es más estricto que el de Mongo (campo ausente = null): antes de copiar, corre en seco un
+  conteo de orígenes vivos duplicados.
+- **Referencias:** en Mongo conviven ObjectId y cadena (campos `Mixed`); al copiar, todo pasa
+  a la cadena hex.
+
 ## Pruebas
 
 ```ts

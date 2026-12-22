@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, pgPolicy, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, check, index, integer, pgPolicy, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import {
   app,
   businessId,
@@ -88,6 +88,10 @@ export const ledgerJournalEntries = app
         .where(sql`${t.reversalOf} is not null`),
       index('ledger_journal_entries_business_date_idx').on(t.businessId, sql`${t.date} desc`),
       index('ledger_journal_entries_business_origen_idx').on(t.businessId, t.sourceType, t.sourceId, t.reversalOf),
+      // Cuadre y no negativos también en la base (los `min: 0` de Mongoose más
+      // débitos = créditos, que hoy valida `LedgerService`). Un asiento viejo
+      // descuadrado hará fallar la copia de la fase 4: es lo que se quiere.
+      check('ledger_je_totales_ok', sql`${t.totalDebit} >= 0 and ${t.totalCredit} >= 0 and ${t.totalDebit} = ${t.totalCredit}`),
       pgPolicy('ledger_journal_entries_lectura', { as: 'permissive', for: 'select', using: deLaEmpresaActual }),
       pgPolicy('ledger_journal_entries_insercion', { as: 'permissive', for: 'insert', withCheck: deLaEmpresaActual }),
       pgPolicy('ledger_journal_entries_marcar_reversado', {
@@ -124,6 +128,7 @@ export const ledgerJournalLines = app
     (t) => [
       uniqueIndex('ledger_journal_lines_entry_position_uq').on(t.businessId, t.entryId, t.position),
       index('ledger_journal_lines_business_account_idx').on(t.businessId, t.accountCode),
+      check('ledger_jl_montos_no_neg', sql`${t.debit} >= 0 and ${t.credit} >= 0`),
       pgPolicy('ledger_journal_lines_lectura', { as: 'permissive', for: 'select', using: deLaEmpresaActual }),
       pgPolicy('ledger_journal_lines_insercion', { as: 'permissive', for: 'insert', withCheck: deLaEmpresaActual }),
     ],

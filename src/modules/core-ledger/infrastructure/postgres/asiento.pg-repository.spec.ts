@@ -145,7 +145,11 @@ describe('AsientoPgRepository', () => {
     it('si el contra-asiento ya existe pero el original quedó sin puntero, lo repara y avisa', async () => {
       const orig = await enA(() => repo.registrar(nuevo()));
       const contra = await enA(() => repo.reversar(orig.id, nuevo({ sourceType: 'reversal:sale' })));
+      // Estado roto fabricado a mano (dato viejo de Mongo): el trigger de
+      // inmutabilidad lo prohíbe, así que se apaga solo para prepararlo.
+      await base.pg.exec('alter table app.ledger_journal_entries disable trigger ledger_journal_entries_inmutable');
       await base.db.execute(sql`update app.ledger_journal_entries set reversed_by = null where id = ${orig.id}`);
+      await base.pg.exec('alter table app.ledger_journal_entries enable trigger ledger_journal_entries_inmutable');
       await expect(enA(() => repo.reversar(orig.id, nuevo({ sourceType: 'reversal:sale' })))).rejects.toBeInstanceOf(
         AsientoYaReversadoError,
       );
@@ -215,6 +219,35 @@ describe('AsientoPgRepository', () => {
           ),
         ),
       ).rejects.toThrow();
+    });
+  });
+
+  describe('inmutabilidad contra quien salta RLS (triggers de la migración 0003)', () => {
+    // `base.db` es el superusuario: RLS no lo frena, los triggers sí.
+    const RECHAZO = { cause: { message: expect.stringMatching(/inmutable|solo se marca|contra-asiento/) } };
+
+    it('el dueño no puede editar, borrar ni re-apuntar asientos, ni tocar renglones', async () => {
+      const orig = await enA(() => repo.registrar(nuevo()));
+      const otro = await enA(() => repo.registrar(nuevo({ sourceId: 'otro' })));
+      const enOrig = sql`id = ${orig.id}`;
+      await expect(base.db.update(ledgerJournalEntries).set({ totalDebit: 1 }).where(enOrig)).rejects.toMatchObject(RECHAZO);
+      await expect(base.db.delete(ledgerJournalEntries).where(enOrig)).rejects.toMatchObject(RECHAZO);
+      // reversed_by debe apuntar a un contra-asiento DE ESTE asiento.
+      await expect(
+        base.db.update(ledgerJournalEntries).set({ reversedBy: otro.id }).where(enOrig),
+      ).rejects.toMatchObject(RECHAZO);
+      await expect(base.db.update(ledgerJournalLines).set({ debit: 1 })).rejects.toMatchObject(RECHAZO);
+      await expect(base.db.delete(ledgerJournalLines)).rejects.toMatchObject(RECHAZO);
+    });
+
+    it('la reversa del repositorio sigue pasando (marca reversed_by una sola vez)', async () => {
+      const orig = await enA(() => repo.registrar(nuevo()));
+      const contra = await enA(() => repo.reversar(orig.id, nuevo({ sourceType: 'reversal:sale' })));
+      const [fila] = await base.db.select().from(ledgerJournalEntries).where(sql`id = ${orig.id}`);
+      expect(fila!.reversedBy).toBe(contra.id);
+      await expect(
+        base.db.update(ledgerJournalEntries).set({ reversedBy: contra.id }).where(sql`id = ${orig.id}`),
+      ).rejects.toMatchObject(RECHAZO);
     });
   });
 
@@ -300,17 +333,21 @@ describe('AsientoPgRepository', () => {
             sourceId: 'b',
             date: '2026-09-02',
             sourceType: 'cierre_anual',
-            lines: [{ accountCode: '1105', accountName: 'Caja', debit: 500, credit: 0, sedeId: SEDE1 }],
+            // Cuadrado: la base exige débitos = créditos (ledger_je_totales_ok).
+            lines: [
+              { accountCode: '1105', accountName: 'Caja', debit: 500, credit: 0, sedeId: SEDE1 },
+              { accountCode: '3605', accountName: 'Utilidad del ejercicio', debit: 0, credit: 500 },
+            ],
             totalDebit: 500,
-            totalCredit: 0,
+            totalCredit: 500,
           }),
         ),
       );
       await enA(() => repo.registrar(nuevo({ sourceId: 'c', date: '2026-10-01' })));
       const por = async (f: Parameters<AsientoPgRepository['totalesPorCuenta']>[0]) =>
         Object.fromEntries((await enA(() => repo.totalesPorCuenta(f))).map((t) => [t.code, [t.debit, t.credit]]));
-      expect(await por({})).toEqual({ '1105': [2500, 0], '4135': [0, 2000] });
-      expect(await por({ from: '2026-09-01', to: '2026-09-30' })).toEqual({ '1105': [1500, 0], '4135': [0, 1000] });
+      expect(await por({})).toEqual({ '1105': [2500, 0], '3605': [0, 500], '4135': [0, 2000] });
+      expect(await por({ from: '2026-09-01', to: '2026-09-30' })).toEqual({ '1105': [1500, 0], '3605': [0, 500], '4135': [0, 1000] });
       expect(await por({ excluirOrigenes: ['cierre_anual'] })).toEqual({ '1105': [2000, 0], '4135': [0, 2000] });
       expect(await por({ sedeId: SEDE1 })).toEqual({ '1105': [500, 0] });
     });

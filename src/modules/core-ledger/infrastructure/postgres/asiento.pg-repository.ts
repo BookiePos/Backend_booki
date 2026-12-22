@@ -106,16 +106,26 @@ export class AsientoPgRepository implements AsientoRepository {
   }
 
   /**
-   * Siguiente consecutivo AS-n, de un contador atómico por empresa
-   * (`insert … on conflict do update seq = seq + 1 returning`). La primera vez
-   * el contador arranca en el mayor consecutivo existente + 1. Corre en su
+   * Siguiente consecutivo AS-n, de un contador atómico por empresa. Corre en su
    * propia transacción: como el `$inc` de Mongo, el número gastado no se
    * devuelve si el insert del asiento falla.
+   *
+   * Primero el `update … seq + 1` (el caso normal: una fila, sin recorrer
+   * asientos). Solo si el contador no existe se estrena con el mayor AS-n
+   * existente + 1, como hacía `mayorConsecutivo` en Mongo; el `on conflict`
+   * cubre a dos posteos que lo estrenan a la vez. Calcular el máximo en cada
+   * posteo recorría todos los asientos de la empresa (auditor-dinero).
    */
   private async siguienteNumero(): Promise<string> {
     const empresa = empresaParaConsulta();
     const seq = await this.pg.tenantTx(async (tx) => {
-      const mayor = sql`coalesce((select max(substring(${E.number} from 4)::int) from ${E}
+      const [existente] = await tx
+        .update(ledgerCounters)
+        .set({ seq: sql`${ledgerCounters.seq} + 1` })
+        .where(and(eq(ledgerCounters.businessId, empresa), eq(ledgerCounters.clave, CONTADOR_ASIENTOS)))
+        .returning({ seq: ledgerCounters.seq });
+      if (existente) return existente.seq;
+      const mayor = sql`coalesce((select max(substring(${E.number} from 4)::bigint) from ${E}
         where ${E.businessId} = ${empresa} and ${E.number} ~ '^AS-[0-9]+$'), 0) + 1`;
       const [fila] = await tx
         .insert(ledgerCounters)
