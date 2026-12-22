@@ -21,6 +21,11 @@ import { RECETA_LOTE_REPOSITORY } from './domain/repositories/receta-lote.reposi
 import { ORDEN_PRODUCCION_REPOSITORY } from './domain/repositories/orden-produccion.repository';
 import { RecetaLoteMongoRepository } from './infrastructure/mongo/receta-lote.mongo-repository';
 import { OrdenProduccionMongoRepository } from './infrastructure/mongo/orden-produccion.mongo-repository';
+import { RecetaLotePgRepository } from './infrastructure/postgres/receta-lote.pg-repository';
+import { OrdenProduccionPgRepository } from './infrastructure/postgres/orden-produccion.pg-repository';
+import { repositorio } from '../../shared/db/motor';
+import type { RecetaLoteRepository } from './domain/repositories/receta-lote.repository';
+import type { OrdenProduccionRepository } from './domain/repositories/orden-produccion.repository';
 import { ProductionController } from './infrastructure/production.controller';
 
 /**
@@ -61,8 +66,8 @@ import { ProductionController } from './infrastructure/production.controller';
   controllers: [ProductionController],
   providers: [
     ProductionService,
-    { provide: RECETA_LOTE_REPOSITORY, useClass: RecetaLoteMongoRepository },
-    { provide: ORDEN_PRODUCCION_REPOSITORY, useClass: OrdenProduccionMongoRepository },
+    repositorio<RecetaLoteRepository>(RECETA_LOTE_REPOSITORY, RecetaLoteMongoRepository, RecetaLotePgRepository),
+    repositorio<OrdenProduccionRepository>(ORDEN_PRODUCCION_REPOSITORY, OrdenProduccionMongoRepository, OrdenProduccionPgRepository),
   ],
   exports: [ProductionService, RECETA_LOTE_REPOSITORY, ORDEN_PRODUCCION_REPOSITORY],
 })
