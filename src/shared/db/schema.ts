@@ -34,6 +34,7 @@ export const tenancyProbe = app
   .enableRLS();
 
 // ── Tablas de los módulos (fase 3). Una línea por módulo, en orden alfabético. ──
+export * from '../../modules/attendance/infrastructure/postgres/attendance.schema';
 export * from '../../modules/caja/infrastructure/postgres/caja.schema';
 export * from '../../modules/catalog/infrastructure/postgres/catalog.schema';
 export * from '../../modules/control/infrastructure/postgres/control.schema';
@@ -45,8 +46,10 @@ export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
 export * from '../../modules/customers/infrastructure/postgres/customers.schema';
 export * from '../../modules/delivery/infrastructure/postgres/delivery.schema';
 export * from '../../modules/discounts/infrastructure/postgres/discounts.schema';
+export * from '../../modules/employees/infrastructure/postgres/employees.schema';
 export * from '../../modules/finance/infrastructure/postgres/finance.schema';
 export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';
+export * from '../../modules/payroll/infrastructure/postgres/payroll.schema';
 export * from '../../modules/production/infrastructure/postgres/production.schema';
 export * from '../../modules/purchasing/infrastructure/postgres/purchasing.schema';
 export * from '../../modules/restaurant/infrastructure/postgres/restaurant.schema';
