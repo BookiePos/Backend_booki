@@ -7,8 +7,10 @@ import {
 import { SuppliersService } from './application/suppliers.service';
 import { SuppliersController } from './infrastructure/suppliers.controller';
 
-import { PROVEEDOR_REPOSITORY } from './domain/repositories/proveedor.repository';
+import { PROVEEDOR_REPOSITORY, type ProveedorRepository } from './domain/repositories/proveedor.repository';
 import { ProveedorMongoRepository } from './infrastructure/mongo/proveedor.mongo-repository';
+import { ProveedorPgRepository } from './infrastructure/postgres/proveedor.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 
 @Module({
   imports: [
@@ -19,7 +21,7 @@ import { ProveedorMongoRepository } from './infrastructure/mongo/proveedor.mongo
   controllers: [SuppliersController],
   providers: [
     SuppliersService,
-    { provide: PROVEEDOR_REPOSITORY, useClass: ProveedorMongoRepository },
+    repositorio<ProveedorRepository>(PROVEEDOR_REPOSITORY, ProveedorMongoRepository, ProveedorPgRepository),
   ],
   exports: [SuppliersService],
 })
