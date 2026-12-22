@@ -43,6 +43,13 @@
       "when": 1797979091054,
       "tag": "0005_tandas4y5_comercial_operacion",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797982643070,
+      "tag": "0006_tanda6_personal_einvoicing",
+      "breakpoints": true
     }
   ]
 }
