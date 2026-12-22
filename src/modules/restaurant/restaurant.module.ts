@@ -19,6 +19,11 @@ import { MESA_REPOSITORY } from './domain/repositories/mesa.repository';
 import { COMANDA_REPOSITORY } from './domain/repositories/comanda.repository';
 import { MesaMongoRepository } from './infrastructure/mongo/mesa.mongo-repository';
 import { ComandaMongoRepository } from './infrastructure/mongo/comanda.mongo-repository';
+import { MesaPgRepository } from './infrastructure/postgres/mesa.pg-repository';
+import { ComandaPgRepository } from './infrastructure/postgres/comanda.pg-repository';
+import { repositorio } from '../../shared/db/motor';
+import type { MesaRepository } from './domain/repositories/mesa.repository';
+import type { ComandaRepository } from './domain/repositories/comanda.repository';
 
 @Module({
   imports: [
@@ -35,8 +40,8 @@ import { ComandaMongoRepository } from './infrastructure/mongo/comanda.mongo-rep
   controllers: [RestaurantController],
   providers: [
     RestaurantService,
-    { provide: MESA_REPOSITORY, useClass: MesaMongoRepository },
-    { provide: COMANDA_REPOSITORY, useClass: ComandaMongoRepository },
+    repositorio<MesaRepository>(MESA_REPOSITORY, MesaMongoRepository, MesaPgRepository),
+    repositorio<ComandaRepository>(COMANDA_REPOSITORY, ComandaMongoRepository, ComandaPgRepository),
   ],
   exports: [RestaurantService, MESA_REPOSITORY, COMANDA_REPOSITORY],
 })
