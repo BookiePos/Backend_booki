@@ -8,10 +8,13 @@ import {
   FinanceMovement,
   FinanceMovementSchema,
 } from '../infrastructure/schemas/finance-movement.schema';
-import { CUENTA_TESORERIA_REPOSITORY } from '../domain/repositories/cuenta-tesoreria.repository';
-import { MOVIMIENTO_TESORERIA_REPOSITORY } from '../domain/repositories/movimiento-tesoreria.repository';
+import { CUENTA_TESORERIA_REPOSITORY, type CuentaTesoreriaRepository } from '../domain/repositories/cuenta-tesoreria.repository';
+import { MOVIMIENTO_TESORERIA_REPOSITORY, type MovimientoTesoreriaRepository } from '../domain/repositories/movimiento-tesoreria.repository';
 import { CuentaTesoreriaMongoRepository } from '../infrastructure/mongo/cuenta-tesoreria.mongo-repository';
 import { MovimientoTesoreriaMongoRepository } from '../infrastructure/mongo/movimiento-tesoreria.mongo-repository';
+import { CuentaTesoreriaPgRepository } from '../infrastructure/postgres/cuenta-tesoreria.pg-repository';
+import { MovimientoTesoreriaPgRepository } from '../infrastructure/postgres/movimiento-tesoreria.pg-repository';
+import { repositorio } from '../../../shared/db/motor';
 import { TreasuryPostingService } from './treasury-posting.service';
 
 /**
@@ -29,8 +32,8 @@ import { TreasuryPostingService } from './treasury-posting.service';
   ],
   providers: [
     TreasuryPostingService,
-    { provide: CUENTA_TESORERIA_REPOSITORY, useClass: CuentaTesoreriaMongoRepository },
-    { provide: MOVIMIENTO_TESORERIA_REPOSITORY, useClass: MovimientoTesoreriaMongoRepository },
+    repositorio<CuentaTesoreriaRepository>(CUENTA_TESORERIA_REPOSITORY, CuentaTesoreriaMongoRepository, CuentaTesoreriaPgRepository),
+    repositorio<MovimientoTesoreriaRepository>(MOVIMIENTO_TESORERIA_REPOSITORY, MovimientoTesoreriaMongoRepository, MovimientoTesoreriaPgRepository),
   ],
   exports: [TreasuryPostingService, CUENTA_TESORERIA_REPOSITORY, MOVIMIENTO_TESORERIA_REPOSITORY],
 })

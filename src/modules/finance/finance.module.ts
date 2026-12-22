@@ -50,13 +50,13 @@ import {
   PaymentSettlementSchema,
 } from './infrastructure/schemas/payment-settlement.schema';
 import { RecurringExpenseScheduler } from './application/recurring-expense.scheduler';
-import { CATEGORIA_FINANZAS_REPOSITORY } from './domain/repositories/categoria-finanzas.repository';
-import { GASTO_REPOSITORY } from './domain/repositories/gasto.repository';
-import { GASTO_RECURRENTE_REPOSITORY } from './domain/repositories/gasto-recurrente.repository';
-import { CUENTA_PAGAR_REPOSITORY } from './domain/repositories/cuenta-pagar.repository';
-import { CUENTA_COBRAR_REPOSITORY } from './domain/repositories/cuenta-cobrar.repository';
-import { PRESUPUESTO_REPOSITORY } from './domain/repositories/presupuesto.repository';
-import { CONCILIACION_PAGO_REPOSITORY } from './domain/repositories/conciliacion-pago.repository';
+import { CATEGORIA_FINANZAS_REPOSITORY, type CategoriaFinanzasRepository } from './domain/repositories/categoria-finanzas.repository';
+import { GASTO_REPOSITORY, type GastoRepository } from './domain/repositories/gasto.repository';
+import { GASTO_RECURRENTE_REPOSITORY, type GastoRecurrenteRepository } from './domain/repositories/gasto-recurrente.repository';
+import { CUENTA_PAGAR_REPOSITORY, type CuentaPagarRepository } from './domain/repositories/cuenta-pagar.repository';
+import { CUENTA_COBRAR_REPOSITORY, type CuentaCobrarRepository } from './domain/repositories/cuenta-cobrar.repository';
+import { PRESUPUESTO_REPOSITORY, type PresupuestoRepository } from './domain/repositories/presupuesto.repository';
+import { CONCILIACION_PAGO_REPOSITORY, type ConciliacionPagoRepository } from './domain/repositories/conciliacion-pago.repository';
 import { CategoriaFinanzasMongoRepository } from './infrastructure/mongo/categoria-finanzas.mongo-repository';
 import { GastoMongoRepository } from './infrastructure/mongo/gasto.mongo-repository';
 import { GastoRecurrenteMongoRepository } from './infrastructure/mongo/gasto-recurrente.mongo-repository';
@@ -64,6 +64,14 @@ import { CuentaPagarMongoRepository } from './infrastructure/mongo/cuenta-pagar.
 import { CuentaCobrarMongoRepository } from './infrastructure/mongo/cuenta-cobrar.mongo-repository';
 import { PresupuestoMongoRepository } from './infrastructure/mongo/presupuesto.mongo-repository';
 import { ConciliacionPagoMongoRepository } from './infrastructure/mongo/conciliacion-pago.mongo-repository';
+import { CategoriaFinanzasPgRepository } from './infrastructure/postgres/categoria-finanzas.pg-repository';
+import { GastoPgRepository } from './infrastructure/postgres/gasto.pg-repository';
+import { GastoRecurrentePgRepository } from './infrastructure/postgres/gasto-recurrente.pg-repository';
+import { CuentaPagarPgRepository } from './infrastructure/postgres/cuenta-pagar.pg-repository';
+import { CuentaCobrarPgRepository } from './infrastructure/postgres/cuenta-cobrar.pg-repository';
+import { PresupuestoPgRepository } from './infrastructure/postgres/presupuesto.pg-repository';
+import { ConciliacionPagoPgRepository } from './infrastructure/postgres/conciliacion-pago.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 import { FinanceController } from './infrastructure/finance.controller';
 
 @Module({
@@ -104,13 +112,13 @@ import { FinanceController } from './infrastructure/finance.controller';
     FinanceService,
     PaymentReconciliationService,
     RecurringExpenseScheduler,
-    { provide: CATEGORIA_FINANZAS_REPOSITORY, useClass: CategoriaFinanzasMongoRepository },
-    { provide: GASTO_REPOSITORY, useClass: GastoMongoRepository },
-    { provide: GASTO_RECURRENTE_REPOSITORY, useClass: GastoRecurrenteMongoRepository },
-    { provide: CUENTA_PAGAR_REPOSITORY, useClass: CuentaPagarMongoRepository },
-    { provide: CUENTA_COBRAR_REPOSITORY, useClass: CuentaCobrarMongoRepository },
-    { provide: PRESUPUESTO_REPOSITORY, useClass: PresupuestoMongoRepository },
-    { provide: CONCILIACION_PAGO_REPOSITORY, useClass: ConciliacionPagoMongoRepository },
+    repositorio<CategoriaFinanzasRepository>(CATEGORIA_FINANZAS_REPOSITORY, CategoriaFinanzasMongoRepository, CategoriaFinanzasPgRepository),
+    repositorio<GastoRepository>(GASTO_REPOSITORY, GastoMongoRepository, GastoPgRepository),
+    repositorio<GastoRecurrenteRepository>(GASTO_RECURRENTE_REPOSITORY, GastoRecurrenteMongoRepository, GastoRecurrentePgRepository),
+    repositorio<CuentaPagarRepository>(CUENTA_PAGAR_REPOSITORY, CuentaPagarMongoRepository, CuentaPagarPgRepository),
+    repositorio<CuentaCobrarRepository>(CUENTA_COBRAR_REPOSITORY, CuentaCobrarMongoRepository, CuentaCobrarPgRepository),
+    repositorio<PresupuestoRepository>(PRESUPUESTO_REPOSITORY, PresupuestoMongoRepository, PresupuestoPgRepository),
+    repositorio<ConciliacionPagoRepository>(CONCILIACION_PAGO_REPOSITORY, ConciliacionPagoMongoRepository, ConciliacionPagoPgRepository),
   ],
   // Lo usa el módulo de facturas por foto para registrar los renglones que no
   // son mercancía (fletes, servicios).
