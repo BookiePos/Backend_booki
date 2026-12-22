@@ -46,6 +46,7 @@ export * from '../../modules/core-tax/infrastructure/postgres/core-tax.schema';
 export * from '../../modules/customers/infrastructure/postgres/customers.schema';
 export * from '../../modules/delivery/infrastructure/postgres/delivery.schema';
 export * from '../../modules/discounts/infrastructure/postgres/discounts.schema';
+export * from '../../modules/einvoicing/infrastructure/postgres/einvoicing.schema';
 export * from '../../modules/employees/infrastructure/postgres/employees.schema';
 export * from '../../modules/finance/infrastructure/postgres/finance.schema';
 export * from '../../modules/inventory/infrastructure/postgres/inventory.schema';

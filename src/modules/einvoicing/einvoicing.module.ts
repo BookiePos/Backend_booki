@@ -18,13 +18,15 @@ import {
 } from './infrastructure/schemas/payroll-e-document.schema';
 import { PayrollHabilitacion, PayrollHabilitacionSchema } from './infrastructure/schemas/payroll-habilitacion.schema';
 import { PayrollModule } from '../payroll/payroll.module';
-import { DOCUMENTO_ELECTRONICO_REPOSITORY } from './domain/repositories/documento-electronico.repository';
-import { DOCUMENTO_NOMINA_REPOSITORY } from './domain/repositories/documento-nomina.repository';
-import { EMISOR_FISCAL_REPOSITORY } from './domain/repositories/emisor-fiscal.repository';
-import { FOLIO_REPOSITORY } from './domain/repositories/folio.repository';
+import { DOCUMENTO_ELECTRONICO_REPOSITORY, type DocumentoElectronicoRepository } from './domain/repositories/documento-electronico.repository';
+import { DOCUMENTO_NOMINA_REPOSITORY, type DocumentoNominaRepository } from './domain/repositories/documento-nomina.repository';
+import { EMISOR_FISCAL_REPOSITORY, type EmisorFiscalRepository } from './domain/repositories/emisor-fiscal.repository';
+import { FOLIO_REPOSITORY, type FolioRepository } from './domain/repositories/folio.repository';
 import {
   HABILITACION_FACTURA_REPOSITORY,
   HABILITACION_NOMINA_REPOSITORY,
+  type HabilitacionFacturaRepository,
+  type HabilitacionNominaRepository,
 } from './domain/repositories/habilitacion.repository';
 import { DocumentoElectronicoMongoRepository } from './infrastructure/mongo/documento-electronico.mongo-repository';
 import { DocumentoNominaMongoRepository } from './infrastructure/mongo/documento-nomina.mongo-repository';
@@ -34,6 +36,15 @@ import {
   HabilitacionFacturaMongoRepository,
   HabilitacionNominaMongoRepository,
 } from './infrastructure/mongo/habilitacion.mongo-repository';
+import { DocumentoElectronicoPgRepository } from './infrastructure/postgres/documento-electronico.pg-repository';
+import { DocumentoNominaPgRepository } from './infrastructure/postgres/documento-nomina.pg-repository';
+import { EmisorFiscalPgRepository } from './infrastructure/postgres/emisor-fiscal.pg-repository';
+import { FolioPgRepository } from './infrastructure/postgres/folio.pg-repository';
+import {
+  HabilitacionFacturaPgRepository,
+  HabilitacionNominaPgRepository,
+} from './infrastructure/postgres/habilitacion.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 import { EmployeesModule } from '../employees/employees.module';
 import { NominaPeriodoService } from './application/nomina-periodo.service';
 import { HabilitacionNominaService } from './application/habilitacion-nomina.service';
@@ -95,12 +106,12 @@ import { ControlModule } from '../control/control.module';
   ],
   controllers: [EinvoicingController],
   providers: [
-    { provide: DOCUMENTO_ELECTRONICO_REPOSITORY, useClass: DocumentoElectronicoMongoRepository },
-    { provide: DOCUMENTO_NOMINA_REPOSITORY, useClass: DocumentoNominaMongoRepository },
-    { provide: EMISOR_FISCAL_REPOSITORY, useClass: EmisorFiscalMongoRepository },
-    { provide: FOLIO_REPOSITORY, useClass: FolioMongoRepository },
-    { provide: HABILITACION_FACTURA_REPOSITORY, useClass: HabilitacionFacturaMongoRepository },
-    { provide: HABILITACION_NOMINA_REPOSITORY, useClass: HabilitacionNominaMongoRepository },
+    repositorio<DocumentoElectronicoRepository>(DOCUMENTO_ELECTRONICO_REPOSITORY, DocumentoElectronicoMongoRepository, DocumentoElectronicoPgRepository),
+    repositorio<DocumentoNominaRepository>(DOCUMENTO_NOMINA_REPOSITORY, DocumentoNominaMongoRepository, DocumentoNominaPgRepository),
+    repositorio<EmisorFiscalRepository>(EMISOR_FISCAL_REPOSITORY, EmisorFiscalMongoRepository, EmisorFiscalPgRepository),
+    repositorio<FolioRepository>(FOLIO_REPOSITORY, FolioMongoRepository, FolioPgRepository),
+    repositorio<HabilitacionFacturaRepository>(HABILITACION_FACTURA_REPOSITORY, HabilitacionFacturaMongoRepository, HabilitacionFacturaPgRepository),
+    repositorio<HabilitacionNominaRepository>(HABILITACION_NOMINA_REPOSITORY, HabilitacionNominaMongoRepository, HabilitacionNominaPgRepository),
     EinvoicingService,
     FiscalEmittersService,
     CertificadoEmisorService,

@@ -6,6 +6,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaEmpresa,
   ref,
 } from '../../../../shared/db/base';
@@ -127,6 +128,9 @@ export const fiscalEmitters = app
       // Un emisor por NIT normalizado en cada empresa (`nit_norm_unico` de Mongo).
       uniqueIndex('fiscal_emitters_nit_norm_unico').on(t.businessId, t.nitNorm),
       index('fiscal_emitters_business_id_idx').on(t.businessId),
+      // `required: true` de Mongoose en `nit` y `nitNorm` (einvoicing, fase 3).
+      noVacio('fiscal_emitters', t.nit),
+      noVacio('fiscal_emitters', t.nitNorm),
       politicaEmpresa('fiscal_emitters'),
     ],
   )
