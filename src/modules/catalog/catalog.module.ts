@@ -18,10 +18,13 @@ import {
 } from './infrastructure/schemas/price-list.schema';
 import { CatalogService } from './application/catalog.service';
 import { PriceListsService } from './application/price-lists.service';
-import { PRODUCTO_VENDIBLE_REPOSITORY } from './domain/repositories/producto-vendible.repository';
-import { LISTA_PRECIOS_REPOSITORY } from './domain/repositories/lista-precios.repository';
+import { PRODUCTO_VENDIBLE_REPOSITORY, type ProductoVendibleRepository } from './domain/repositories/producto-vendible.repository';
+import { LISTA_PRECIOS_REPOSITORY, type ListaPreciosRepository } from './domain/repositories/lista-precios.repository';
 import { ProductoVendibleMongoRepository } from './infrastructure/mongo/producto-vendible.mongo-repository';
 import { ListaPreciosMongoRepository } from './infrastructure/mongo/lista-precios.mongo-repository';
+import { ProductoVendiblePgRepository } from './infrastructure/postgres/producto-vendible.pg-repository';
+import { ListaPreciosPgRepository } from './infrastructure/postgres/lista-precios.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 import { CatalogController } from './infrastructure/catalog.controller';
 import { InventoryModule } from '../inventory/inventory.module';
 import { StorageModule } from '../../shared/storage/storage.module';
@@ -45,8 +48,8 @@ import { StorageModule } from '../../shared/storage/storage.module';
   providers: [
     CatalogService,
     PriceListsService,
-    { provide: PRODUCTO_VENDIBLE_REPOSITORY, useClass: ProductoVendibleMongoRepository },
-    { provide: LISTA_PRECIOS_REPOSITORY, useClass: ListaPreciosMongoRepository },
+    repositorio<ProductoVendibleRepository>(PRODUCTO_VENDIBLE_REPOSITORY, ProductoVendibleMongoRepository, ProductoVendiblePgRepository),
+    repositorio<ListaPreciosRepository>(LISTA_PRECIOS_REPOSITORY, ListaPreciosMongoRepository, ListaPreciosPgRepository),
   ],
   // `PriceListsService` sale del módulo porque la venta y la comanda resuelven
   // el precio con él: las dos tienen que cobrar exactamente igual.

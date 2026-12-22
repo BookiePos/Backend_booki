@@ -8,8 +8,10 @@ import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { CustomersService } from './application/customers.service';
 import { CustomersController } from './infrastructure/customers.controller';
 
-import { CLIENTE_REPOSITORY } from './domain/repositories/cliente.repository';
+import { CLIENTE_REPOSITORY, type ClienteRepository } from './domain/repositories/cliente.repository';
 import { ClienteMongoRepository } from './infrastructure/mongo/cliente.mongo-repository';
+import { ClientePgRepository } from './infrastructure/postgres/cliente.pg-repository';
+import { repositorio } from '../../shared/db/motor';
 
 @Module({
   imports: [
@@ -19,7 +21,7 @@ import { ClienteMongoRepository } from './infrastructure/mongo/cliente.mongo-rep
   controllers: [CustomersController],
   providers: [
     CustomersService,
-    { provide: CLIENTE_REPOSITORY, useClass: ClienteMongoRepository },
+    repositorio<ClienteRepository>(CLIENTE_REPOSITORY, ClienteMongoRepository, ClientePgRepository),
   ],
   exports: [CustomersService],
 })
