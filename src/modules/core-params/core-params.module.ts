@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { repositorio } from '../../shared/db/motor';
+import { ParametroPgRepository } from './infrastructure/postgres/parametro.pg-repository';
 import { TenantMongooseModule } from '../../shared/tenancy/tenant-mongoose.module';
 import {
   Parameter,
@@ -7,6 +9,7 @@ import {
 import { CoreAuthModule } from '../core-auth/core-auth.module';
 import { ParamsService } from './application/params.service';
 import { ParamsController } from './infrastructure/params.controller';
+import type { ParametroRepository } from './domain/repositories/parametro.repository';
 import { PARAMETRO_REPOSITORY } from './domain/repositories/parametro.repository';
 import { ParametroMongoRepository } from './infrastructure/mongo/parametro.mongo-repository';
 
@@ -20,7 +23,7 @@ import { ParametroMongoRepository } from './infrastructure/mongo/parametro.mongo
   controllers: [ParamsController],
   providers: [
     ParamsService,
-    { provide: PARAMETRO_REPOSITORY, useClass: ParametroMongoRepository },
+    repositorio<ParametroRepository>(PARAMETRO_REPOSITORY, ParametroMongoRepository, ParametroPgRepository),
   ],
   exports: [ParamsService],
 })
