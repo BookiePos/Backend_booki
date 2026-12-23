@@ -256,4 +256,21 @@ describe('VentaPgRepository', () => {
     expect((await en(A, () => repo.buscarPorId(v.id)))!.components).toHaveLength(1);
     await en(B, () => repo.crear(venta({ saleNumber: 'FV-Z', offlineId: 'off-z', platform: { code: 'rappi', externalId: 'Z' }, caja: CAJA })));
   });
+
+  it('un número, un cajero, o el SKU, nombre o unidad de una línea o componente en blanco se rechaza como en Mongoose', async () => {
+    const linea = { productId: PROD, sku: 'S1', name: 'Café', unit: 'und', qty: 2, unitPrice: 3000, lineTotal: 6000, consumedLots: [] };
+    const componente = { productId: INSUMO, sku: 'I1', name: 'Grano', unit: 'g', qty: 40, cost: 800, consumedLots: [] };
+    const casos: Record<string, unknown>[] = [
+      { saleNumber: '' },
+      { cashierId: '' },
+      { cashierEmail: '' },
+      ...(['sku', 'name', 'unit'] as const).flatMap((c) => [
+        { lines: [{ ...linea, [c]: '' }] },
+        { components: [{ ...componente, [c]: '' }] },
+      ]),
+    ];
+    for (const caso of casos) {
+      await expect(en(A, () => repo.crear(venta(caso)))).rejects.toBeInstanceOf(Error);
+    }
+  });
 });

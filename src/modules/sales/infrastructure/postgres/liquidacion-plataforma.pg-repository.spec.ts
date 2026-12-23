@@ -92,4 +92,8 @@ describe('LiquidacionPlataformaPgRepository', () => {
     expect(await en(B, () => repo.totalesPorPlataforma(SEDE, {}))).toEqual([]);
     expect((await en(A, () => repo.buscarPorId(l.id)))?.status).toBe('active');
   });
+
+  it('una fecha en blanco se rechaza como en Mongoose', async () => {
+    await expect(en(A, () => repo.crear(liq({ date: '' })))).rejects.toBeInstanceOf(Error);
+  });
 });

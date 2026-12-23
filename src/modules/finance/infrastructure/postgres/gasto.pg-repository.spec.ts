@@ -172,4 +172,14 @@ describe('GastoPgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(g.id)))?.amount).toBe(1_000_000);
   });
+
+  it('una categoría, un concepto, una fecha o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['categoryName', 'concept', 'date', 'createdByEmail'] as const) {
+        const err = await repo.crear(nuevo({ [campo]: '' })).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(RegistroDuplicadoError);
+      }
+    });
+  });
 });

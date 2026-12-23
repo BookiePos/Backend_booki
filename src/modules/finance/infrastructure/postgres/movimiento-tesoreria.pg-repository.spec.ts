@@ -166,4 +166,14 @@ describe('MovimientoTesoreriaPgRepository', () => {
     const [intacto] = await enA(() => repo.listarDeCuenta(CUENTA, {}));
     expect(intacto).toMatchObject({ id: m.id, reconciled: false });
   });
+
+  it('una fecha, un concepto o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['date', 'concept', 'createdByEmail'] as const) {
+        const err = await repo.crear(nuevo({ [campo]: '' })).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(RegistroDuplicadoError);
+      }
+    });
+  });
 });

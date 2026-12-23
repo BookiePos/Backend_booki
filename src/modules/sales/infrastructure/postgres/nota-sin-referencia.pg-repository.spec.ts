@@ -99,4 +99,12 @@ describe('NotaSinReferenciaPgRepository', () => {
     expect((await en(A, () => repo.buscarPorId(n.id)))!.asignaciones).toHaveLength(1);
     await en(B, () => repo.crear(nota()));
   });
+
+  it('un campo de texto obligatorio en blanco se rechaza como en Mongoose', async () => {
+    for (const campo of ['docNumber', 'desde', 'hasta', 'reason', 'idempotencyKey', 'userId', 'userEmail']) {
+      const err = await en(A, () => repo.crear(nota({ [campo]: '' }))).catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(ClaveDuplicadaError);
+    }
+  });
 });

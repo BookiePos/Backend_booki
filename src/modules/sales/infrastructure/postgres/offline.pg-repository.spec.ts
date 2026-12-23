@@ -134,4 +134,13 @@ describe('Registros del modo sin conexión (Postgres)', () => {
     await en(A, () => conflictos.guardarAbierto('off-comun', conflicto));
     await expect(en(B, () => conflictos.guardarAbierto('off-comun', conflicto))).resolves.not.toThrow();
   });
+
+  it('un número, un usuario o un terminal en blanco se rechaza como en Mongoose', async () => {
+    for (const campo of ['userId', 'userEmail', 'deviceId', 'prefix']) {
+      await expect(en(A, () => reservas.crear(reserva({ [campo]: '' })))).rejects.toBeInstanceOf(Error);
+    }
+    const datos = { id: 'uuid-9', sedeId: SEDE, saleNumber: 'FVC-000009', reservationId: CAJA, userId: 'u1' };
+    await expect(en(A, () => reclamos.tomar({ ...datos, saleNumber: '' }))).rejects.toBeInstanceOf(Error);
+    await expect(en(A, () => reclamos.tomar({ ...datos, userId: '' }))).rejects.toBeInstanceOf(Error);
+  });
 });

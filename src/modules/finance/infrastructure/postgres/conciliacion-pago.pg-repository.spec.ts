@@ -115,4 +115,14 @@ describe('ConciliacionPagoPgRepository', () => {
     });
     expect(await enA(() => repo.buscarPorId(c.id))).not.toBeNull();
   });
+
+  it('una fecha, una llave o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['date', 'key', 'createdByEmail'] as const) {
+        const err = await repo.crear(nueva({ [campo]: '' })).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(RegistroDuplicadoError);
+      }
+    });
+  });
 });
