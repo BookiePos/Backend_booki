@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, customType, index, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, idPk, marcasDeTiempo, noVacio, politicaEmpresa, ref } from '../../../../shared/db/base';
 import type { ParamGroup, ParamValueType } from '../../domain/params.constants';
 import type { ParamValue } from '../../domain/parameter';
 
@@ -54,6 +54,9 @@ export const coreParameters = app
       ),
       index('core_parameters_business_id_idx').on(t.businessId),
       index('core_parameters_business_group_idx').on(t.businessId, t.group),
+      noVacio('core_parameters', t.key),
+      noVacio('core_parameters', t.label),
+      noVacio('core_parameters', t.effectiveFrom),
       politicaEmpresa('core_parameters'),
     ],
   )

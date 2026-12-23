@@ -1,5 +1,5 @@
 import { boolean, index, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, idPk, marcasDeTiempo, politicaEmpresa } from '../../../../shared/db/base';
+import { app, businessId, dinero, idPk, marcasDeTiempo, noVacio, politicaEmpresa } from '../../../../shared/db/base';
 import type { TaxBasis, TaxKind } from '../../domain/tax.constants';
 
 /**
@@ -31,6 +31,8 @@ export const coreTaxRates = app
       uniqueIndex('core_tax_rates_business_code_vigencia_uq').on(t.businessId, t.code, t.effectiveFrom),
       index('core_tax_rates_business_id_idx').on(t.businessId),
       index('core_tax_rates_business_kind_idx').on(t.businessId, t.kind),
+      noVacio('core_tax_rates', t.code),
+      noVacio('core_tax_rates', t.effectiveFrom),
       politicaEmpresa('core_tax_rates'),
     ],
   )
