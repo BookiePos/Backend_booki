@@ -34,7 +34,8 @@ import { EXISTENCIA_REPOSITORY, type ExistenciaRepository } from './domain/repos
 import { LOTE_REPOSITORY, type LoteRepository } from './domain/repositories/lote.repository';
 import { MOVIMIENTO_REPOSITORY, type MovimientoRepository } from './domain/repositories/movimiento.repository';
 import { TRANSACCION_INVENTARIO, type TransaccionInventario } from './domain/repositories/unidad-de-trabajo';
-import { FUSION_PRODUCTOS_REPOSITORY } from './domain/repositories/fusion-productos.repository';
+import { FUSION_PRODUCTOS_REPOSITORY, type FusionProductosRepository } from './domain/repositories/fusion-productos.repository';
+import { FusionProductosPgRepository } from './infrastructure/postgres/fusion-productos.pg-repository';
 import { ProductoMongoRepository } from './infrastructure/mongo/producto.mongo-repository';
 import { CategoriaProductoMongoRepository } from './infrastructure/mongo/categoria-producto.mongo-repository';
 import { ExistenciaMongoRepository } from './infrastructure/mongo/existencia.mongo-repository';
@@ -76,8 +77,8 @@ import { TransaccionInventarioPg } from './infrastructure/postgres/unidad-pg';
     repositorio<ExistenciaRepository>(EXISTENCIA_REPOSITORY, ExistenciaMongoRepository, ExistenciaPgRepository),
     repositorio<LoteRepository>(LOTE_REPOSITORY, LoteMongoRepository, LotePgRepository),
     repositorio<MovimientoRepository>(MOVIMIENTO_REPOSITORY, MovimientoMongoRepository, MovimientoPgRepository),
-    // Fusión: toca colecciones de otros módulos que aún no tienen tablas Postgres; sigue solo en Mongo.
-    { provide: FUSION_PRODUCTOS_REPOSITORY, useClass: FusionProductosMongoRepository },
+    // Fusión: repunta referencias en catálogo, recetas, compras, producción, facturas y alias.
+    repositorio<FusionProductosRepository>(FUSION_PRODUCTOS_REPOSITORY, FusionProductosMongoRepository, FusionProductosPgRepository),
     repositorio<TransaccionInventario>(TRANSACCION_INVENTARIO, TransaccionInventarioMongo, TransaccionInventarioPg),
   ],
   // EXISTENCIA_REPOSITORY: la lee `sales` para saber qué se puede vender.
