@@ -103,10 +103,21 @@ triggers también corren en los specs.
   kardex) llevan una columna identidad `seq`; nunca se desempata solo con `created_at`.
 - **Transacciones:** las de inventario reintentan interbloqueos (40P01/40001) hasta 3 veces,
   como `withTransaction` de Mongo.
-- **Repositorio en Mongo dentro de una transacción Postgres:** se rechaza con 501
-  (`inventory/infrastructure/mongo/sesion.ts`). Hoy afecta a la fusión de productos hasta que
-  catálogo, recetas, compras y producción tengan tablas.
-
+- **Fusión de productos:** `FusionProductosPgRepository` repunta las referencias de catálogo, recetas,
+  compras, producción, facturas y alias en la MISMA transacción de la unidad de trabajo. Con
+  `BD_MOTOR=postgres` ningún repositorio Mongo recibe una unidad de Postgres (el interruptor es global),
+  así que se quitó el 501 de `inventory/infrastructure/mongo/sesion.ts`. Orden de bloqueos de la fusión:
+  `products` (por id) → `catalog_products` → `catalog_product_lines` → `bom_recipes` → `purchase_orders` →
+  `purchase_order_lines` → `production_orders` → `invoice_scans` → `supplier_item_aliases`. Los renglones en
+  `jsonb` (recetas, producción, decisiones de factura) se reescriben con SQL sobre el `jsonb`.
+- **Reporte de ventas:** `VentasReportePgRepository` traduce los `$facet` a SQL sobre `sales`, `sale_lines` y
+  `sale_returns`. El único redondeo es el `$round` de `byMethod`, que en Mongo es «mitad al par»
+  (500,5 → 500; 1.501,5 → 1.502): se imita explícitamente porque `round` de Postgres sube la mitad.
+- **Facturación (Wompi):** `subscriptions`, `billing_payments` y `billing_payment_methods` son de control
+  (`empresa_id`, `politicaControl`). La referencia única del pago traduce el 23505 al mismo `code: 11000`
+  que daba Mongo.
+- **Onboarding:** no tiene repositorio propio; solo orquesta servicios de otros módulos, así que funciona
+  con `BD_MOTOR=postgres` cuando esos módulos tienen versión Postgres.
 - **Checks de montos:** se ponen donde Mongoose tenía `min: 0` y la escritura era un documento
   completo. Donde Mongo hacía `$inc` (que no valida `min`) y el saldo puede quedar negativo
   con razón (p. ej. `saldo_favor_clientes.saldo` al deshacer un abono ya gastado), no se pone.

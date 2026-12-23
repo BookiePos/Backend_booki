@@ -11,12 +11,19 @@ import {
   PaymentMethod,
   PaymentMethodSchema,
 } from './infrastructure/schemas/payment-method.schema';
+import type { SuscripcionRepository } from './domain/repositories/suscripcion.repository';
+import type { PagoRepository } from './domain/repositories/pago.repository';
+import type { MetodoPagoRepository } from './domain/repositories/metodo-pago.repository';
 import { SUSCRIPCION_REPOSITORY } from './domain/repositories/suscripcion.repository';
 import { PAGO_REPOSITORY } from './domain/repositories/pago.repository';
 import { METODO_PAGO_REPOSITORY } from './domain/repositories/metodo-pago.repository';
 import { SuscripcionMongoRepository } from './infrastructure/mongo/suscripcion.mongo-repository';
 import { PagoMongoRepository } from './infrastructure/mongo/pago.mongo-repository';
 import { MetodoPagoMongoRepository } from './infrastructure/mongo/metodo-pago.mongo-repository';
+import { repositorio } from '../../shared/db/motor';
+import { MetodoPagoPgRepository } from './infrastructure/postgres/metodo-pago.pg-repository';
+import { PagoPgRepository } from './infrastructure/postgres/pago.pg-repository';
+import { SuscripcionPgRepository } from './infrastructure/postgres/suscripcion.pg-repository';
 import { WompiClient } from './infrastructure/wompi.client';
 import { BillingService } from './application/billing.service';
 import { BillingScheduler } from './application/billing.scheduler';
@@ -44,9 +51,9 @@ import { BillingController } from './infrastructure/billing.controller';
     WompiClient,
     BillingService,
     BillingScheduler,
-    { provide: SUSCRIPCION_REPOSITORY, useClass: SuscripcionMongoRepository },
-    { provide: PAGO_REPOSITORY, useClass: PagoMongoRepository },
-    { provide: METODO_PAGO_REPOSITORY, useClass: MetodoPagoMongoRepository },
+    repositorio<SuscripcionRepository>(SUSCRIPCION_REPOSITORY, SuscripcionMongoRepository, SuscripcionPgRepository),
+    repositorio<PagoRepository>(PAGO_REPOSITORY, PagoMongoRepository, PagoPgRepository),
+    repositorio<MetodoPagoRepository>(METODO_PAGO_REPOSITORY, MetodoPagoMongoRepository, MetodoPagoPgRepository),
   ],
   // El scheduler se exporta para que CronModule lo dispare desde Vercel Cron.
   exports: [BillingService, BillingScheduler],

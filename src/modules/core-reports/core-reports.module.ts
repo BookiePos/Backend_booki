@@ -12,7 +12,12 @@ import { ProductionModule } from '../production/production.module';
 import { SalesModule } from '../sales/sales.module';
 import { ReportsService } from './application/reports.service';
 import { TraceabilityService } from './application/traceability.service';
-import { VENTAS_REPORTE_REPOSITORY } from './domain/repositories/ventas-reporte.repository';
+import { repositorio } from '../../shared/db/motor';
+import {
+  VENTAS_REPORTE_REPOSITORY,
+  type VentasReporteRepository,
+} from './domain/repositories/ventas-reporte.repository';
+import { VentasReportePgRepository } from './infrastructure/postgres/ventas-reporte.pg-repository';
 import { VentasReporteMongoRepository } from './infrastructure/mongo/ventas-reporte.mongo-repository';
 import { ReportsController } from './infrastructure/reports.controller';
 
@@ -35,7 +40,7 @@ import { ReportsController } from './infrastructure/reports.controller';
   providers: [
     ReportsService,
     TraceabilityService,
-    { provide: VENTAS_REPORTE_REPOSITORY, useClass: VentasReporteMongoRepository },
+    repositorio<VentasReporteRepository>(VENTAS_REPORTE_REPOSITORY, VentasReporteMongoRepository, VentasReportePgRepository),
   ],
   exports: [ReportsService, TraceabilityService],
 })
