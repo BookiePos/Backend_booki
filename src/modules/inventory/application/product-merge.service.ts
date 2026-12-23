@@ -117,11 +117,20 @@ export class ProductMergeService {
       scans: 0,
     };
 
-    await this.transaccion.ejecutar(async (unidad) => {
+    // La transacción puede REPETIR el callback (interbloqueo, error transitorio):
+    // cada intento parte de una copia limpia del destino y de contadores en cero,
+    // y solo el intento que confirma los publica. Si no, el segundo intento veía
+    // el costo heredado en memoria por el primero (ya revertido), no lo volvía a
+    // escribir y el destino quedaba sin costo; y los conteos salían dobles.
+    const conteos = await this.transaccion.ejecutar(async (unidad) => {
+      const destino = { ...target };
+      const parcial: MergeProductsResult = { ...result, mergedIds: [...ids] };
       for (const source of sources) {
-        await this.absorb(target, source, user, result, unidad);
+        await this.absorb(destino, source, user, parcial, unidad);
       }
+      return parcial;
     });
+    Object.assign(result, conteos);
 
     // El vendible automático del POS se rehace fuera de la transacción, como
     // en el resto del inventario: el catálogo no participa del arrastre.

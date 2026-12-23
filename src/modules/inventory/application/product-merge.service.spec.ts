@@ -134,6 +134,31 @@ describe('ProductMergeService.merge', () => {
     );
   });
 
+  it('si la transacción repite el callback, el reintento vuelve a heredar y no duplica los conteos', async () => {
+    // Una transacción que aborta el primer intento (interbloqueo) y repite: lo
+    // que el primer intento dejó en memoria no puede contar para el segundo.
+    const repetidora = {
+      ejecutar: async <T>(fn: (u?: never) => Promise<T>): Promise<T> => {
+        await fn(undefined);
+        return fn(undefined);
+      },
+    };
+    service = new ProductMergeService(
+      productos as never,
+      fakes.existencias,
+      fakes.lotes,
+      fakes.movimientos,
+      fusion as never,
+      repetidora as never,
+      products,
+    );
+    const result = await merge();
+
+    expect(productos.fijarCampos).toHaveBeenCalledTimes(2);
+    expect(productos.fijarCampos).toHaveBeenLastCalledWith(targetId.toString(), { barcode: '7702535011119' }, undefined);
+    expect(result).toMatchObject({ catalog: 1, recipes: 2, purchaseOrders: 1, productionOrders: 1, scans: 1, aliases: 1 });
+  });
+
   it('reasigna lo abierto con el repositorio de referencias, dentro de la transacción', async () => {
     await merge();
 

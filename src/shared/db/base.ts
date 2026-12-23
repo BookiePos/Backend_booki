@@ -76,8 +76,14 @@ export const ref = (nombre: string) => text(nombre);
  */
 export const dinero = (nombre: string) => numeric(nombre, { mode: 'number' });
 
-/** Fechas con zona, como `Date` de JS. */
-export const fecha = (nombre: string) => timestamp(nombre, { withTimezone: true, mode: 'date' });
+/**
+ * Fechas con zona, como `Date` de JS, con precisión de MILISEGUNDO (`timestamptz(3)`),
+ * la misma de `Date` y de Mongo. Con la precisión por defecto (microsegundos) un
+ * `defaultNow()` a las 23:59:59.9995 quedaba fuera del filtro `hasta …T23:59:59.999`
+ * de ese día y antes del `desde` del siguiente: la venta no salía en ningún reporte
+ * (auditoría de la tanda final).
+ */
+export const fecha = (nombre: string) => timestamp(nombre, { withTimezone: true, mode: 'date', precision: 3 });
 
 /**
  * `createdAt`/`updatedAt` de `timestamps: true` de Mongoose. `updatedAt` se
