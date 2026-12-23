@@ -74,4 +74,18 @@ describe("PasswordResetPgRepository", () => {
     await expect(repo.findByTokenHash("h1")).resolves.not.toBeNull();
     await expect(repo.findByTokenHash("h3")).resolves.not.toBeNull();
   });
+
+  it("un campo en blanco se rechaza como en Mongoose", async () => {
+    const datos = {
+      email: "ana@x.com",
+      businessId: A,
+      dbName: `biz_${A}`,
+      userId: U1,
+      tokenHash: "h1",
+      expiresAt: new Date("2030-01-01T00:00:00Z"),
+    };
+    for (const campo of ["email", "businessId", "dbName", "userId", "tokenHash"] as const) {
+      await expect(repo.create({ ...datos, [campo]: "" })).rejects.toBeInstanceOf(Error);
+    }
+  });
 });

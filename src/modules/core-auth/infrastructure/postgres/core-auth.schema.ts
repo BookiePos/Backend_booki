@@ -5,6 +5,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaEmpresa,
   ref,
 } from "../../../../shared/db/base";
@@ -41,6 +42,10 @@ export const users = app
       uniqueIndex("users_business_email_uq").on(t.businessId, t.email),
       // Único por empresa; los NULL no chocan (equivale al `sparse` de Mongo).
       uniqueIndex("users_business_username_uq").on(t.businessId, t.username),
+      noVacio("users", t.email),
+      noVacio("users", t.passwordHash),
+      noVacio("users", t.name),
+      noVacio("users", t.role),
       politicaEmpresa("users"),
     ],
   )
@@ -94,6 +99,9 @@ export const invitations = app
       index("invitations_business_id_idx").on(t.businessId),
       index("invitations_business_token_idx").on(t.businessId, t.tokenHash),
       index("invitations_business_email_idx").on(t.businessId, t.email),
+      noVacio("invitations", t.email),
+      noVacio("invitations", t.role),
+      noVacio("invitations", t.tokenHash),
       politicaEmpresa("invitations"),
     ],
   )
@@ -122,6 +130,7 @@ export const refreshTokens = app
       uniqueIndex("refresh_tokens_business_jti_uq").on(t.businessId, t.jti),
       index("refresh_tokens_business_user_idx").on(t.businessId, t.userId),
       index("refresh_tokens_expires_idx").on(t.expiresAt),
+      noVacio("refresh_tokens", t.jti),
       politicaEmpresa("refresh_tokens"),
     ],
   )

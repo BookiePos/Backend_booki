@@ -168,4 +168,18 @@ describe("BusinessPgRepository · operaciones atómicas de cupo", () => {
     await repo.refundDocCredit(id, "2026-11"); // otro mes: el uso del mes no cambia
     expect(await fila()).toMatchObject({ docCredits: 3, docsThisMonth: 1 });
   });
+
+  it("un nombre o un correo del dueño en blanco se rechaza como en Mongoose", async () => {
+    const base0 = {
+      nit: "900",
+      plan: "punto" as const,
+      tipoNegocio: "retail" as const,
+      status: "trial" as const,
+      ownerEmail: "dueno@x.com",
+    };
+    await expect(repo.create({ ...base0, name: "" })).rejects.toBeInstanceOf(Error);
+    await expect(
+      repo.create({ ...base0, name: "Tienda", ownerEmail: "" }),
+    ).rejects.toBeInstanceOf(Error);
+  });
 });

@@ -6,6 +6,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaControl,
   ref,
 } from "../../../../shared/db/base";
@@ -60,6 +61,9 @@ export const businesses = app
       uniqueIndex("businesses_db_name_uq").on(t.dbName),
       index("businesses_nit_idx").on(t.nit),
       index("businesses_status_idx").on(t.status),
+      noVacio("businesses", t.name),
+      noVacio("businesses", t.dbName),
+      noVacio("businesses", t.ownerEmail),
       politicaControl("businesses"),
     ],
   )
@@ -110,6 +114,11 @@ export const passwordResets = app
       // Mongo la borraba por TTL (`expiresAt` + 1 día). Postgres no tiene TTL: la
       // limpieza va en `/cron/diario` (borrar `expires_at < now() - interval '1 day'`).
       index("password_resets_expires_idx").on(t.expiresAt),
+      noVacio("password_resets", t.email),
+      noVacio("password_resets", t.businessId),
+      noVacio("password_resets", t.dbName),
+      noVacio("password_resets", t.userId),
+      noVacio("password_resets", t.tokenHash),
       politicaControl("password_resets"),
     ],
   )
