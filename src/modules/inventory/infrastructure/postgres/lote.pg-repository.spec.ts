@@ -267,4 +267,10 @@ describe('LotePgRepository', () => {
     expect(esConflictoTransitorio({ code: '40001' })).toBe(true);
     expect(esConflictoTransitorio(null)).toBe(false);
   });
+
+  it('un código de lote en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear(lote({ lotCode: '' }))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

@@ -192,4 +192,12 @@ describe('ProductoPgRepository', () => {
     });
     expect(await enA(() => repo.buscarPorId(p.id))).toMatchObject({ name: 'Uno', active: true });
   });
+
+  it('un SKU, un nombre o una unidad en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear({ sku: '', name: 'Harina' })).rejects.toBeInstanceOf(Error);
+      await expect(repo.crear({ sku: 'ABC-9', name: '' })).rejects.toBeInstanceOf(Error);
+      await expect(repo.crear({ sku: 'ABC-9', name: 'Harina', unit: '' })).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

@@ -7,6 +7,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaEmpresa,
   ref,
 } from '../../../../shared/db/base';
@@ -60,6 +61,8 @@ export const cajaSessions = app
         .where(sql`${t.status} = 'open'`),
       index('caja_sessions_business_sede_opened_idx').on(t.businessId, t.sedeId, sql`${t.openedAt} desc`),
       index('caja_sessions_business_status_closed_idx').on(t.businessId, t.status, t.closedAt),
+      noVacio('caja_sessions', t.openedById),
+      noVacio('caja_sessions', t.openedByEmail),
       politicaEmpresa('caja_sessions'),
     ],
   )
@@ -86,6 +89,8 @@ export const cajaMovements = app
     },
     (t) => [
       index('caja_movements_business_session_created_idx').on(t.businessId, t.sessionId, sql`${t.createdAt} desc`),
+      noVacio('caja_movements', t.userId),
+      noVacio('caja_movements', t.userEmail),
       politicaEmpresa('caja_movements'),
     ],
   )

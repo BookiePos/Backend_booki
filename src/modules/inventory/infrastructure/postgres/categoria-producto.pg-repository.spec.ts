@@ -91,4 +91,10 @@ describe('CategoriaProductoPgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(c.id)))?.name).toBe('Granos');
   });
+
+  it('un nombre en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear('')).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

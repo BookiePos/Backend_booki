@@ -391,4 +391,31 @@ describe('AsientoPgRepository', () => {
       expect((await enA(() => repo.buscarPorId(a.id)))!.reversedBy).toBeNull();
     });
   });
+
+  it('una fecha, un origen o un código de cuenta en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.registrar(nuevo({ date: '' }))).rejects.toBeInstanceOf(Error);
+      await expect(repo.registrar(nuevo({ sourceType: '' }))).rejects.toBeInstanceOf(Error);
+      await expect(
+        repo.registrar(
+          nuevo({
+            lines: [
+              { accountCode: '', accountName: 'Caja', debit: 1000, credit: 0 },
+              { accountCode: '4135', accountName: 'Ventas', debit: 0, credit: 1000 },
+            ],
+          }),
+        ),
+      ).rejects.toBeInstanceOf(Error);
+      await expect(
+        repo.registrar(
+          nuevo({
+            lines: [
+              { accountCode: '1105', accountName: '', debit: 1000, credit: 0 },
+              { accountCode: '4135', accountName: 'Ventas', debit: 0, credit: 1000 },
+            ],
+          }),
+        ),
+      ).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

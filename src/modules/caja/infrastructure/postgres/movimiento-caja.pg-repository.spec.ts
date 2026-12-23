@@ -63,4 +63,11 @@ describe('MovimientoCajaPgRepository', () => {
     expect(await enA(() => repo.listarDeSesion(SESION))).toHaveLength(1);
     expect(await en(B, () => repo.listarDeSesion(SESION))).toHaveLength(1);
   });
+
+  it('un usuario en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.registrar(mov({ userId: '' }))).rejects.toBeInstanceOf(Error);
+      await expect(repo.registrar(mov({ userEmail: '' }))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });
