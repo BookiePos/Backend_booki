@@ -50,6 +50,13 @@
       "when": 1797982643070,
       "tag": "0006_tanda6_personal_einvoicing",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797987368629,
+      "tag": "0007_tanda7_resto_novacio_ms",
+      "breakpoints": true
     }
   ]
 }
