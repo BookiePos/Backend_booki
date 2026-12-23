@@ -94,4 +94,12 @@ describe('CuentaPgRepository', () => {
     expect((await en(A, () => repo.buscarPorId(c.id)))!.saleIds).toEqual([]);
     await en(B, () => repo.crear(nueva()));
   });
+
+  it('un número o un responsable en blanco se rechaza como en Mongoose', async () => {
+    for (const campo of ['orderNumber', 'openedById', 'openedByEmail']) {
+      const err = await en(A, () => repo.crear(nueva({ [campo]: '' }))).catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(ClaveDuplicadaError);
+    }
+  });
 });

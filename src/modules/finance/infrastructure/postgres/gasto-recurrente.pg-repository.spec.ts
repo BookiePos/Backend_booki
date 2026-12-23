@@ -119,4 +119,12 @@ describe('GastoRecurrentePgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(p.id)))?.amount).toBe(1_000_000);
   });
+
+  it('una categoría, un concepto, una fecha o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['categoryName', 'concept', 'startDate', 'createdByEmail'] as const) {
+        await expect(repo.crear(nueva({ [campo]: '' }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

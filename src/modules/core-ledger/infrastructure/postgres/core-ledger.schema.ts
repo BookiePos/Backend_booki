@@ -8,6 +8,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   ref,
   politicaEmpresa,
 } from '../../../../shared/db/base';
@@ -91,6 +92,9 @@ export const ledgerJournalEntries = app
       // Cuadre y no negativos también en la base (los `min: 0` de Mongoose más
       // débitos = créditos, que hoy valida `LedgerService`). Un asiento viejo
       // descuadrado hará fallar la copia de la fase 4: es lo que se quiere.
+      noVacio('ledger_journal_entries', t.number),
+      noVacio('ledger_journal_entries', t.date),
+      noVacio('ledger_journal_entries', t.sourceType),
       check('ledger_je_totales_ok', sql`${t.totalDebit} >= 0 and ${t.totalCredit} >= 0 and ${t.totalDebit} = ${t.totalCredit}`),
       pgPolicy('ledger_journal_entries_lectura', { as: 'permissive', for: 'select', using: deLaEmpresaActual }),
       pgPolicy('ledger_journal_entries_insercion', { as: 'permissive', for: 'insert', withCheck: deLaEmpresaActual }),
@@ -128,6 +132,8 @@ export const ledgerJournalLines = app
     (t) => [
       uniqueIndex('ledger_journal_lines_entry_position_uq').on(t.businessId, t.entryId, t.position),
       index('ledger_journal_lines_business_account_idx').on(t.businessId, t.accountCode),
+      noVacio('ledger_journal_lines', t.accountCode),
+      noVacio('ledger_journal_lines', t.accountName),
       check('ledger_jl_montos_no_neg', sql`${t.debit} >= 0 and ${t.credit} >= 0`),
       pgPolicy('ledger_journal_lines_lectura', { as: 'permissive', for: 'select', using: deLaEmpresaActual }),
       pgPolicy('ledger_journal_lines_insercion', { as: 'permissive', for: 'insert', withCheck: deLaEmpresaActual }),

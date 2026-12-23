@@ -138,4 +138,12 @@ describe('TarifaImpuestoPgRepository', () => {
     });
     expect(await enA(() => repo.ultimaVersion('IVA_19'))).toMatchObject({ rate: 19, active: true });
   });
+
+  it('un código o una vigencia en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['code', 'effectiveFrom'] as const) {
+        await expect(repo.crear(t({ [campo]: '' }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

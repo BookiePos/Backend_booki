@@ -167,4 +167,10 @@ describe('MovimientoPgRepository', () => {
     });
     expect((await enA(() => repo.listarPaginado({}, 1, 10))).total).toBe(1);
   });
+
+  it('un usuario en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.registrar([mov({ userId: '' })])).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

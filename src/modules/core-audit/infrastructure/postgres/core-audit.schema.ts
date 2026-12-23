@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, index, integer, jsonb, pgPolicy, text } from 'drizzle-orm/pg-core';
-import { app, businessId, deLaEmpresaActual, fecha, idPk, ref } from '../../../../shared/db/base';
+import { app, businessId, deLaEmpresaActual, fecha, idPk, noVacio, ref } from '../../../../shared/db/base';
 
 /**
  * Registro de auditoría (`core_audit_logs` en Mongo): quién, qué, cuándo, desde
@@ -46,6 +46,8 @@ export const coreAuditLogs = app
       index('core_audit_logs_business_module_at_idx').on(t.businessId, t.module, sql`${t.at} desc`),
       index('core_audit_logs_business_user_email_idx').on(t.businessId, t.userEmail),
       index('core_audit_logs_business_action_idx').on(t.businessId, t.action),
+      noVacio('core_audit_logs', t.method),
+      noVacio('core_audit_logs', t.path),
       pgPolicy('core_audit_logs_lectura', { as: 'permissive', for: 'select', using: deLaEmpresaActual }),
       pgPolicy('core_audit_logs_insercion', { as: 'permissive', for: 'insert', withCheck: deLaEmpresaActual }),
     ],

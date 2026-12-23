@@ -138,4 +138,12 @@ describe('CuentaPagarPgRepository', () => {
     });
     expect(await enA(() => repo.buscarPorId(c.id))).toMatchObject({ paidAmount: 0, payments: [] });
   });
+
+  it('un proveedor, una fecha o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['supplierName', 'issueDate', 'dueDate', 'createdByEmail'] as const) {
+        await expect(repo.crear(nueva({ [campo]: '' }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

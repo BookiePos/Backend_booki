@@ -152,4 +152,12 @@ describe("UserPgRepository", () => {
   it("sin empresa en el contexto se niega a consultar", async () => {
     await expect(repo.findById("0".repeat(24))).rejects.toThrow(/empresa/);
   });
+
+  it("un correo, una contraseña, un nombre o un rol en blanco se rechaza como en Mongoose", async () => {
+    await enA(async () => {
+      for (const campo of ["email", "passwordHash", "name", "role"] as const) {
+        await expect(repo.create(nuevo({ [campo]: "" }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

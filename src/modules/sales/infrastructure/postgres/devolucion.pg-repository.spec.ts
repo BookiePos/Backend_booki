@@ -137,4 +137,10 @@ describe('DevolucionPgRepository', () => {
     expect((await en(B, () => repo.listarAbiertas(null, 1, 10))).total).toBe(0);
     await en(B, () => repo.crear(dev({ idempotencyKey: 'k1' })));
   });
+
+  it('un número de venta o un usuario en blanco se rechaza como en Mongoose', async () => {
+    for (const campo of ['saleNumber', 'userId', 'userEmail']) {
+      await expect(en(A, () => repo.crear(dev({ [campo]: '' })))).rejects.toBeInstanceOf(Error);
+    }
+  });
 });

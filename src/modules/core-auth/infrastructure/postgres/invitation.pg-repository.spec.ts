@@ -147,4 +147,14 @@ describe("InvitationPgRepository", () => {
       expect((await repo.findById(i.id))?.status).toBe("pending"),
     );
   });
+
+  it("un correo, un rol o un hash en blanco se rechaza como en Mongoose", async () => {
+    await enA(async () => {
+      await expect(nueva("")).rejects.toBeInstanceOf(Error);
+      await expect(
+        repo.create({ email: "a@x.com", role: "", tokenHash: "h9", expiresAt: futuro }),
+      ).rejects.toBeInstanceOf(Error);
+      await expect(nueva("a@x.com", { tokenHash: "" })).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

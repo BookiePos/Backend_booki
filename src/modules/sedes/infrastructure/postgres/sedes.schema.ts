@@ -68,6 +68,8 @@ export const sedes = app
       uniqueIndex('sedes_business_code_uq').on(t.businessId, t.code),
       index('sedes_business_id_idx').on(t.businessId),
       index('sedes_business_emisor_idx').on(t.businessId, t.emisorId),
+      noVacio('sedes', t.code),
+      noVacio('sedes', t.name),
       politicaEmpresa('sedes'),
     ],
   )

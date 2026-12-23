@@ -123,4 +123,12 @@ describe("RefreshTokenPgRepository", () => {
       expect((await repo.findByJti("j1", U))?.revoked).toBe(false),
     );
   });
+
+  it("un jti en blanco se rechaza como en Mongoose", async () => {
+    await enA(async () => {
+      await expect(
+        repo.create({ jti: "", userId: U, expiresAt: futuro }),
+      ).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

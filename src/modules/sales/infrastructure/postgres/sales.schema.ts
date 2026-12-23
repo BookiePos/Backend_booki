@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, integer, jsonb, primaryKey, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import { app, businessId, dinero, fecha, idPk, marcasDeTiempo, politicaEmpresa, ref } from '../../../../shared/db/base';
+import { app, businessId, dinero, fecha, idPk, marcasDeTiempo, noVacio, politicaEmpresa, ref } from '../../../../shared/db/base';
 import type { CuentaData } from '../../domain/cuenta';
 import type { ComponenteDevolucionData, LineaDevolucionData } from '../../domain/devolucion';
 import type {
@@ -118,7 +118,12 @@ export const sales = app
         .on(t.businessId, t.sedeId, t.platformCode, t.platformSettlementId, sql`${t.createdAt} desc`)
         .where(sql`${t.platformCode} is not null`),
       index('sales_business_caja_idx').on(t.businessId, t.cajaSessionId),
-      check('sales_importes_no_negativos', sql`(${t.subtotal} is null or ${t.subtotal} >= 0) and (${t.discountTotal} is null or ${t.discountTotal} >= 0) and (${t.taxableBase} is null or ${t.taxableBase} >= 0) and (${t.taxTotal} is null or ${t.taxTotal} >= 0) and (${t.total} is null or ${t.total} >= 0) and (${t.bagTaxTotal} is null or ${t.bagTaxTotal} >= 0) and (${t.tip} is null or ${t.tip} >= 0) and (${t.deliveryFee} is null or ${t.deliveryFee} >= 0) and (${t.deliveryTaxRate} is null or ${t.deliveryTaxRate} >= 0) and (${t.deliveryTaxBase} is null or ${t.deliveryTaxBase} >= 0) and (${t.deliveryTax} is null or ${t.deliveryTax} >= 0) and (${t.platformCommissionEstimate} is null or ${t.platformCommissionEstimate} >= 0)`), politicaEmpresa('sales'),
+      check('sales_importes_no_negativos', sql`(${t.subtotal} is null or ${t.subtotal} >= 0) and (${t.discountTotal} is null or ${t.discountTotal} >= 0) and (${t.taxableBase} is null or ${t.taxableBase} >= 0) and (${t.taxTotal} is null or ${t.taxTotal} >= 0) and (${t.total} is null or ${t.total} >= 0) and (${t.bagTaxTotal} is null or ${t.bagTaxTotal} >= 0) and (${t.tip} is null or ${t.tip} >= 0) and (${t.deliveryFee} is null or ${t.deliveryFee} >= 0) and (${t.deliveryTaxRate} is null or ${t.deliveryTaxRate} >= 0) and (${t.deliveryTaxBase} is null or ${t.deliveryTaxBase} >= 0) and (${t.deliveryTax} is null or ${t.deliveryTax} >= 0) and (${t.platformCommissionEstimate} is null or ${t.platformCommissionEstimate} >= 0)`), noVacio('sales', t.saleNumber),
+      noVacio('sales', t.cashierId),
+      noVacio('sales', t.cashierEmail),
+      noVacio('sales', t.offlineOverrideByUserId),
+      noVacio('sales', t.platformExternalId),
+      politicaEmpresa('sales'),
     ],
   )
   .enableRLS();
@@ -156,7 +161,10 @@ export const saleLines = app
     (t) => [
       uniqueIndex('sale_lines_sale_position_uq').on(t.businessId, t.saleId, t.position),
       index('sale_lines_business_product_idx').on(t.businessId, t.productId),
-      check('sale_lines_importes_no_negativos', sql`(${t.qty} is null or ${t.qty} >= 0) and (${t.unitPrice} is null or ${t.unitPrice} >= 0) and (${t.lineTotal} is null or ${t.lineTotal} >= 0) and (${t.discountAmount} is null or ${t.discountAmount} >= 0) and (${t.ivaRate} is null or ${t.ivaRate} >= 0) and (${t.taxRate} is null or ${t.taxRate} >= 0) and (${t.taxBase} is null or ${t.taxBase} >= 0) and (${t.taxAmount} is null or ${t.taxAmount} >= 0) and (${t.bagTaxUnit} is null or ${t.bagTaxUnit} >= 0) and (${t.bagTax} is null or ${t.bagTax} >= 0)`), politicaEmpresa('sale_lines'),
+      check('sale_lines_importes_no_negativos', sql`(${t.qty} is null or ${t.qty} >= 0) and (${t.unitPrice} is null or ${t.unitPrice} >= 0) and (${t.lineTotal} is null or ${t.lineTotal} >= 0) and (${t.discountAmount} is null or ${t.discountAmount} >= 0) and (${t.ivaRate} is null or ${t.ivaRate} >= 0) and (${t.taxRate} is null or ${t.taxRate} >= 0) and (${t.taxBase} is null or ${t.taxBase} >= 0) and (${t.taxAmount} is null or ${t.taxAmount} >= 0) and (${t.bagTaxUnit} is null or ${t.bagTaxUnit} >= 0) and (${t.bagTax} is null or ${t.bagTax} >= 0)`), noVacio('sale_lines', t.sku),
+      noVacio('sale_lines', t.name),
+      noVacio('sale_lines', t.unit),
+      politicaEmpresa('sale_lines'),
     ],
   )
   .enableRLS();
@@ -179,7 +187,10 @@ export const saleComponents = app
     },
     (t) => [
       uniqueIndex('sale_components_sale_position_uq').on(t.businessId, t.saleId, t.position),
-      check('sale_components_importes_no_negativos', sql`(${t.qty} is null or ${t.qty} >= 0) and (${t.cost} is null or ${t.cost} >= 0)`), politicaEmpresa('sale_components'),
+      check('sale_components_importes_no_negativos', sql`(${t.qty} is null or ${t.qty} >= 0) and (${t.cost} is null or ${t.cost} >= 0)`), noVacio('sale_components', t.sku),
+      noVacio('sale_components', t.name),
+      noVacio('sale_components', t.unit),
+      politicaEmpresa('sale_components'),
     ],
   )
   .enableRLS();
@@ -279,7 +290,10 @@ export const saleReturns = app
       uniqueIndex('sale_returns_devolucion_idempotente')
         .on(t.businessId, t.saleId, t.idempotencyKey)
         .where(sql`${t.idempotencyKey} is not null`),
-      check('sale_returns_importes_no_negativos', sql`(${t.refundTotal} is null or ${t.refundTotal} >= 0) and (${t.refundTax} is null or ${t.refundTax} >= 0) and (${t.tipRefund} is null or ${t.tipRefund} >= 0) and (${t.abonoCartera} is null or ${t.abonoCartera} >= 0) and (${t.aSaldoFavor} is null or ${t.aSaldoFavor} >= 0)`), politicaEmpresa('sale_returns'),
+      check('sale_returns_importes_no_negativos', sql`(${t.refundTotal} is null or ${t.refundTotal} >= 0) and (${t.refundTax} is null or ${t.refundTax} >= 0) and (${t.tipRefund} is null or ${t.tipRefund} >= 0) and (${t.abonoCartera} is null or ${t.abonoCartera} >= 0) and (${t.aSaldoFavor} is null or ${t.aSaldoFavor} >= 0)`), noVacio('sale_returns', t.saleNumber),
+      noVacio('sale_returns', t.userId),
+      noVacio('sale_returns', t.userEmail),
+      politicaEmpresa('sale_returns'),
     ],
   )
   .enableRLS();
@@ -310,7 +324,10 @@ export const salesOrders = app
     (t) => [
       uniqueIndex('sales_orders_business_sede_numero_uq').on(t.businessId, t.sedeId, t.orderNumber),
       index('sales_orders_business_sede_estado_idx').on(t.businessId, t.sedeId, t.status, sql`${t.updatedAt} desc`),
-      check('sales_orders_importes_no_negativos', sql`(${t.paymentSeq} is null or ${t.paymentSeq} >= 0)`), politicaEmpresa('sales_orders'),
+      check('sales_orders_importes_no_negativos', sql`(${t.paymentSeq} is null or ${t.paymentSeq} >= 0)`), noVacio('sales_orders', t.orderNumber),
+      noVacio('sales_orders', t.openedById),
+      noVacio('sales_orders', t.openedByEmail),
+      politicaEmpresa('sales_orders'),
     ],
   )
   .enableRLS();
@@ -357,7 +374,11 @@ export const offlineReservations = app
     (t) => [
       index('offline_reservations_business_sede_creada_idx').on(t.businessId, t.sedeId, sql`${t.createdAt} desc`),
       index('offline_reservations_business_caja_idx').on(t.businessId, t.cajaSessionId),
-      check('offline_reservations_rango', sql`${t.from} >= 1 and ${t.to} >= 1`), politicaEmpresa('offline_reservations'),
+      check('offline_reservations_rango', sql`${t.from} >= 1 and ${t.to} >= 1`), noVacio('offline_reservations', t.userId),
+      noVacio('offline_reservations', t.userEmail),
+      noVacio('offline_reservations', t.deviceId),
+      noVacio('offline_reservations', t.prefix),
+      politicaEmpresa('offline_reservations'),
     ],
   )
   .enableRLS();
@@ -390,6 +411,8 @@ export const offlineSaleClaims = app
       primaryKey({ name: 'offline_sale_claims_pk', columns: [t.businessId, t.id] }),
       uniqueIndex('offline_sale_claims_sede_numero_uq').on(t.businessId, t.sedeId, t.saleNumber),
       index('offline_sale_claims_business_reserva_idx').on(t.businessId, t.reservationId, t.status),
+      noVacio('offline_sale_claims', t.saleNumber),
+      noVacio('offline_sale_claims', t.userId),
       politicaEmpresa('offline_sale_claims'),
     ],
   )
@@ -467,7 +490,8 @@ export const platformSettlements = app
         t.platform,
         sql`${t.date} desc`,
       ),
-      check('platform_settlements_importes_no_negativos', sql`(${t.gross} is null or ${t.gross} >= 0) and (${t.received} is null or ${t.received} >= 0) and (${t.commission} is null or ${t.commission} >= 0) and (${t.commissionIva} is null or ${t.commissionIva} >= 0) and (${t.retefuente} is null or ${t.retefuente} >= 0) and (${t.reteIca} is null or ${t.reteIca} >= 0) and (${t.reteIva} is null or ${t.reteIva} >= 0)`), politicaEmpresa('platform_settlements'),
+      check('platform_settlements_importes_no_negativos', sql`(${t.gross} is null or ${t.gross} >= 0) and (${t.received} is null or ${t.received} >= 0) and (${t.commission} is null or ${t.commission} >= 0) and (${t.commissionIva} is null or ${t.commissionIva} >= 0) and (${t.retefuente} is null or ${t.retefuente} >= 0) and (${t.reteIca} is null or ${t.reteIca} >= 0) and (${t.reteIva} is null or ${t.reteIva} >= 0)`), noVacio('platform_settlements', t.date),
+      politicaEmpresa('platform_settlements'),
     ],
   )
   .enableRLS();
@@ -524,7 +548,10 @@ export const saldoFavorMovimientos = app
       index('saldo_favor_sin_aplicar')
         .on(t.businessId, t.aplicado, t.createdAt)
         .where(sql`${t.aplicado} = false`),
-      check('saldo_favor_movimientos_importes_no_negativos', sql`(${t.amount} is null or ${t.amount} >= 0)`), politicaEmpresa('saldo_favor_movimientos'),
+      check('saldo_favor_movimientos_importes_no_negativos', sql`(${t.amount} is null or ${t.amount} >= 0)`), noVacio('saldo_favor_movimientos', t.sourceType),
+      noVacio('saldo_favor_movimientos', t.sourceId),
+      noVacio('saldo_favor_movimientos', t.fecha),
+      politicaEmpresa('saldo_favor_movimientos'),
     ],
   )
   .enableRLS();
@@ -567,7 +594,14 @@ export const notasSinReferencia = app
       index('notas_sin_referencia_business_abiertas_idx')
         .on(t.businessId, t.estado, t.createdAt)
         .where(sql`${t.estado} = 'en_curso'`),
-      check('notas_sin_referencia_importes_no_negativos', sql`(${t.amount} is null or ${t.amount} >= 0) and (${t.iva} is null or ${t.iva} >= 0) and (${t.inc} is null or ${t.inc} >= 0) and (${t.abonoCartera} is null or ${t.abonoCartera} >= 0)`), politicaEmpresa('notas_sin_referencia'),
+      check('notas_sin_referencia_importes_no_negativos', sql`(${t.amount} is null or ${t.amount} >= 0) and (${t.iva} is null or ${t.iva} >= 0) and (${t.inc} is null or ${t.inc} >= 0) and (${t.abonoCartera} is null or ${t.abonoCartera} >= 0)`), noVacio('notas_sin_referencia', t.docNumber),
+      noVacio('notas_sin_referencia', t.desde),
+      noVacio('notas_sin_referencia', t.hasta),
+      noVacio('notas_sin_referencia', t.reason),
+      noVacio('notas_sin_referencia', t.idempotencyKey),
+      noVacio('notas_sin_referencia', t.userId),
+      noVacio('notas_sin_referencia', t.userEmail),
+      politicaEmpresa('notas_sin_referencia'),
     ],
   )
   .enableRLS();

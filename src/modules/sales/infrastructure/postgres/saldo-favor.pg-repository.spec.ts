@@ -126,4 +126,10 @@ describe('Saldo a favor (Postgres)', () => {
     expect(await en(B, () => movs.reservar(mov()))).not.toBeNull();
     await en(B, () => clientes.sumar(CLI, M1, 5));
   });
+
+  it('un origen o una fecha en blanco se rechaza como en Mongoose', async () => {
+    for (const campo of ['sourceType', 'sourceId', 'fecha']) {
+      await expect(en(A, () => movs.reservar(mov({ [campo]: '' })))).rejects.toBeInstanceOf(Error);
+    }
+  });
 });

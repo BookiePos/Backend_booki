@@ -239,4 +239,12 @@ describe('CuentaCobrarPgRepository', () => {
     });
     expect(await enA(() => repo.buscarPorId(c.id))).toMatchObject({ status: 'open', amount: 500_000, payments: [], ajustes: [ajuste('r1')] });
   });
+
+  it('un cliente, una fecha o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['customerName', 'issueDate', 'dueDate', 'createdByEmail'] as const) {
+        await expect(repo.crear(nueva({ [campo]: '' }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

@@ -7,6 +7,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaEmpresa,
   ref,
 } from '../../../../shared/db/base';
@@ -55,6 +56,7 @@ export const financeCategories = app
     (t) => [
       index('finance_categories_business_kind_active_idx').on(t.businessId, t.kind, t.active),
       index('finance_categories_business_system_idx').on(t.businessId, t.system),
+      noVacio('finance_categories', t.name),
       politicaEmpresa('finance_categories'),
     ],
   )
@@ -98,6 +100,10 @@ export const financeExpenses = app
       check('finance_expenses_amount_check', sql`${t.amount} >= 0`),
       check('finance_expenses_tax_check', sql`${t.taxAmount} >= 0`),
       check('finance_expenses_withholding_check', sql`${t.withholdingAmount} >= 0`),
+      noVacio('finance_expenses', t.categoryName),
+      noVacio('finance_expenses', t.concept),
+      noVacio('finance_expenses', t.date),
+      noVacio('finance_expenses', t.createdByEmail),
       politicaEmpresa('finance_expenses'),
     ],
   )
@@ -137,6 +143,10 @@ export const financeRecurringExpenses = app
       check('finance_recurring_expenses_amount_check', sql`${t.amount} >= 0`),
       check('finance_recurring_expenses_tax_check', sql`${t.taxAmount} >= 0`),
       check('finance_recurring_expenses_day_check', sql`${t.dayOfMonth} between 1 and 28`),
+      noVacio('finance_recurring_expenses', t.categoryName),
+      noVacio('finance_recurring_expenses', t.concept),
+      noVacio('finance_recurring_expenses', t.startDate),
+      noVacio('finance_recurring_expenses', t.createdByEmail),
       politicaEmpresa('finance_recurring_expenses'),
     ],
   )
@@ -168,6 +178,10 @@ export const financePayables = app
       index('finance_payables_business_status_due_idx').on(t.businessId, t.status, t.dueDate),
       check('finance_payables_amount_check', sql`${t.amount} >= 0`),
       check('finance_payables_paid_check', sql`${t.paidAmount} >= 0`),
+      noVacio('finance_payables', t.supplierName),
+      noVacio('finance_payables', t.issueDate),
+      noVacio('finance_payables', t.dueDate),
+      noVacio('finance_payables', t.createdByEmail),
       politicaEmpresa('finance_payables'),
     ],
   )
@@ -227,6 +241,10 @@ export const financeReceivables = app
       index('finance_receivables_business_sale_idx').on(t.businessId, t.saleId),
       check('finance_receivables_amount_check', sql`${t.amount} >= 0`),
       check('finance_receivables_paid_check', sql`${t.paidAmount} >= 0`),
+      noVacio('finance_receivables', t.customerName),
+      noVacio('finance_receivables', t.issueDate),
+      noVacio('finance_receivables', t.dueDate),
+      noVacio('finance_receivables', t.createdByEmail),
       politicaEmpresa('finance_receivables'),
     ],
   )
@@ -308,6 +326,7 @@ export const financeAccounts = app
     },
     (t) => [
       index('finance_accounts_business_sede_active_idx').on(t.businessId, t.sedeId, t.active),
+      noVacio('finance_accounts', t.name),
       politicaEmpresa('finance_accounts'),
     ],
   )
@@ -342,6 +361,9 @@ export const financeMovements = app
         .on(t.businessId, t.sourceType, t.sourceId)
         .where(sql`${t.auto} = true and ${t.sourceId} is not null`),
       check('finance_movements_amount_check', sql`${t.amount} >= 0`),
+      noVacio('finance_movements', t.date),
+      noVacio('finance_movements', t.concept),
+      noVacio('finance_movements', t.createdByEmail),
       politicaEmpresa('finance_movements'),
     ],
   )
@@ -365,6 +387,8 @@ export const financeBudgets = app
     },
     (t) => [
       index('finance_budgets_business_year_sede_idx').on(t.businessId, t.fiscalYear, t.sedeId),
+      noVacio('finance_budgets', t.name),
+      noVacio('finance_budgets', t.createdByEmail),
       politicaEmpresa('finance_budgets'),
     ],
   )
@@ -408,6 +432,9 @@ export const paymentSettlements = app
       check('payment_settlements_retefuente_check', sql`${t.retefuente} >= 0`),
       check('payment_settlements_rete_ica_check', sql`${t.reteIca} >= 0`),
       check('payment_settlements_rete_iva_check', sql`${t.reteIva} >= 0`),
+      noVacio('payment_settlements', t.date),
+      noVacio('payment_settlements', t.key),
+      noVacio('payment_settlements', t.createdByEmail),
       politicaEmpresa('payment_settlements'),
     ],
   )

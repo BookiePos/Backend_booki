@@ -121,4 +121,12 @@ describe('ParametroPgRepository', () => {
     });
     expect((await enA(() => repo.ultimaVersion('caja.tolerancia')))!.value).toBe(500);
   });
+
+  it('una clave, una etiqueta o una vigencia en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      for (const campo of ['key', 'label', 'effectiveFrom'] as const) {
+        await expect(repo.crear(v({ [campo]: '' }))).rejects.toBeInstanceOf(Error);
+      }
+    });
+  });
 });

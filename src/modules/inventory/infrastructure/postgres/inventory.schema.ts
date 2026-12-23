@@ -7,6 +7,7 @@ import {
   fecha,
   idPk,
   marcasDeTiempo,
+  noVacio,
   politicaEmpresa,
   ref,
 } from '../../../../shared/db/base';
@@ -32,6 +33,7 @@ export const productCategories = app
       // `name` único por empresa (en Mongo, `unique: true` dentro de la base de la empresa).
       uniqueIndex('product_categories_business_name_uq').on(t.businessId, t.name),
       index('product_categories_business_id_idx').on(t.businessId),
+      noVacio('product_categories', t.name),
       politicaEmpresa('product_categories'),
     ],
   )
@@ -82,6 +84,9 @@ export const products = app
       index('products_business_barcode_idx').on(t.businessId, t.barcode).where(sql`${t.barcode} is not null`),
       index('products_business_variant_of_idx').on(t.businessId, t.variantOf).where(sql`${t.variantOf} is not null`),
       index('products_business_category_idx').on(t.businessId, t.categoryId),
+      noVacio('products', t.sku),
+      noVacio('products', t.name),
+      noVacio('products', t.unit),
       politicaEmpresa('products'),
     ],
   )
@@ -138,6 +143,7 @@ export const stockLots = app
       index('stock_lots_business_id_idx').on(t.businessId),
       index('stock_lots_business_product_sede_exp_idx').on(t.businessId, t.productId, t.sedeId, t.expiresAt),
       index('stock_lots_business_sede_exp_idx').on(t.businessId, t.sedeId, t.expiresAt),
+      noVacio('stock_lots', t.lotCode),
       politicaEmpresa('stock_lots'),
     ],
   )
@@ -176,6 +182,7 @@ export const stockMovements = app
       index('stock_movements_business_sede_created_idx').on(t.businessId, t.sedeId, t.createdAt),
       index('stock_movements_business_product_sede_created_idx').on(t.businessId, t.productId, t.sedeId, t.createdAt),
       index('stock_movements_business_lot_idx').on(t.businessId, t.lotId),
+      noVacio('stock_movements', t.userId),
       politicaEmpresa('stock_movements'),
     ],
   )

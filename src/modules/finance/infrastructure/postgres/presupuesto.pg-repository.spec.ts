@@ -94,4 +94,11 @@ describe('PresupuestoPgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(p.id)))?.name).toBe('2026');
   });
+
+  it('un nombre o un autor en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear(nuevo({ name: '' }))).rejects.toBeInstanceOf(Error);
+      await expect(repo.crear(nuevo({ createdByEmail: '' }))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

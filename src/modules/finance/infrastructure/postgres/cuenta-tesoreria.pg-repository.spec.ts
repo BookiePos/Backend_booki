@@ -109,4 +109,10 @@ describe('CuentaTesoreriaPgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(c.id)))?.name).toBe('Bancolombia');
   });
+
+  it('un nombre en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear(nueva({ name: '' }))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

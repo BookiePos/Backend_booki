@@ -165,4 +165,11 @@ describe('SesionCajaPgRepository', () => {
     expect(ajeno).toMatchObject({ status: 'open' });
     expect(ajeno!.offlineNotes).toBeUndefined();
   });
+
+  it('quien abre el turno en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.abrir(nueva({ openedById: '' }))).rejects.toBeInstanceOf(Error);
+      await expect(repo.abrir(nueva({ openedByEmail: '' }))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

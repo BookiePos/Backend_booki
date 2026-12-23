@@ -131,4 +131,9 @@ describe('RegistroAuditoriaPgRepository', () => {
     expect((await enA(() => repo.listar({ limit: 10 }))).map((x) => x.path)).toEqual(['/de-a']);
     expect(await enA(() => repo.modulos())).toEqual(['sales']);
   });
+
+  it('un método o una ruta en blanco se rechaza como en Mongoose', async () => {
+    await expect(enA(() => repo.registrar({ method: '', path: '/x', success: true }))).rejects.toBeInstanceOf(Error);
+    await expect(enA(() => repo.registrar({ method: 'POST', path: '', success: true }))).rejects.toBeInstanceOf(Error);
+  });
 });

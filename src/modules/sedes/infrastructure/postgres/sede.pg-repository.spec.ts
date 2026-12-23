@@ -213,4 +213,11 @@ describe('SedePgRepository', () => {
     expect(sede).not.toHaveProperty('emisorId');
     expect(sede!.resolucionFe).toBeUndefined();
   });
+
+  it('un código o un nombre de sede en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear(ID, { id: ID, code: '', name: 'Centro' })).rejects.toBeInstanceOf(Error);
+      await expect(repo.crear(ID, { id: ID, code: 'C1', name: '' })).rejects.toBeInstanceOf(Error);
+    });
+  });
 });

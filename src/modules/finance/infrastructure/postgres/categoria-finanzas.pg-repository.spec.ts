@@ -86,4 +86,10 @@ describe('CategoriaFinanzasPgRepository', () => {
     });
     expect((await enA(() => repo.buscarPorId(c.id)))?.name).toBe('De A');
   });
+
+  it('un nombre en blanco se rechaza como en Mongoose', async () => {
+    await enA(async () => {
+      await expect(repo.crear(nueva(''))).rejects.toBeInstanceOf(Error);
+    });
+  });
 });
