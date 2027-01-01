@@ -83,7 +83,8 @@ export function mapearConHijas(
   hijas: HijaEmbebida[],
   opciones: OpcionesFila = {},
 ): ResultadoMapeo {
-  const cab = filaDirecta(tabla, doc, ctx, opciones);
+  const aparte = [...(opciones.aparte ?? []), ...hijas.map((h) => h.arreglo.split('.')[0]!)];
+  const cab = filaDirecta(tabla, doc, ctx, { ...opciones, aparte });
   const idCab = typeof cab.fila.id === 'string' ? cab.fila.id : '';
   const h = filasHijas(doc, idCab, ctx, hijas);
   return { filas: [{ tabla, fila: cab.fila }, ...h.filas], problemas: [...cab.problemas, ...h.problemas] };

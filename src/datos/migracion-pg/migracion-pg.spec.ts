@@ -134,3 +134,24 @@ describe('datos que ningún copiador lee', () => {
     expect(formatearInforme(i)).toContain('cosa_vieja: 3 documento(s)');
   });
 });
+
+describe('avisos: lo que se copia pero hay que revisar', () => {
+  const recoger = (fn: (avisar: (a: string) => void) => void): string[] => {
+    const avisos: string[] = [];
+    fn((a) => avisos.push(a));
+    return avisos;
+  };
+  const usuario = { _id: new ObjectId(), __v: 0, email: 'a@a.co', passwordHash: 'h', name: 'A', createdAt: new Date(), updatedAt: new Date() };
+
+  it('un campo con valor y sin columna se avisa; null, `__v` y los declarados aparte, no', () => {
+    const avisos = recoger((avisar) => filaDirecta(users, { ...usuario, viejo: 1, vacio: null, lista: [1] }, { businessId: EMPRESA, avisar }, { aparte: ['lista'] }));
+    expect(avisos).toEqual(['users: el campo «viejo» no tiene columna y no se copia']);
+  });
+
+  it('una fecha ausente que tomaría la hora de la copia se avisa', () => {
+    const { createdAt: _c, ...sinFecha } = usuario;
+    expect(recoger((avisar) => filaDirecta(users, sinFecha, { businessId: EMPRESA, avisar }))).toEqual([
+      'users: «createdAt» ausente, queda con la fecha de la copia',
+    ]);
+  });
+});

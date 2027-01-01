@@ -113,6 +113,13 @@ export async function copiarColeccion(
     insertados: 0,
     yaEstaban: 0,
     problemas: [],
+    avisos: {},
+  };
+  const conAvisos: ContextoMapeo = {
+    ...ctx,
+    avisar: (a) => {
+      res.avisos[a] = (res.avisos[a] ?? 0) + 1;
+    },
   };
   const problema = (doc: Documento, motivo: string): void => {
     res.problemas.push({ coleccion: cop.coleccion, id: idComoTexto(doc._id) ?? '(sin _id)', motivo } satisfies Problema);
@@ -124,7 +131,7 @@ export async function copiarColeccion(
     for (const doc of lote) {
       let m: ResultadoMapeo;
       try {
-        m = cop.mapear(doc, ctx);
+        m = cop.mapear(doc, conAvisos);
       } catch (err) {
         problema(doc, `no se pudo convertir: ${err instanceof Error ? err.message : String(err)}`);
         continue;

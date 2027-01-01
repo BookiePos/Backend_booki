@@ -30,6 +30,8 @@ export interface FilaDestino {
 export interface ContextoMapeo {
   /** Empresa de la copia en curso (`null` en las colecciones de control). */
   businessId: string | null;
+  /** Recibe lo que se copia pero alguien debe saber (campo sin columna, fecha ausente). */
+  avisar?: (aviso: string) => void;
 }
 
 /**
@@ -127,6 +129,8 @@ export interface ResultadoCopiador {
   /** Ya estaban (copia repetida). */
   yaEstaban: number;
   problemas: Problema[];
+  /** Aviso → cuántas veces salió. No impiden la copia; salen en el informe para revisarlos. */
+  avisos: Record<string, number>;
 }
 
 export interface FilaVerificada {

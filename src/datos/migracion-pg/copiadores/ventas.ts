@@ -78,7 +78,7 @@ function aplanarVenta(doc: Documento): Documento {
 
 /** Venta de Mongo → cabecera + líneas + componentes + lotes de los componentes + faltantes offline. */
 function mapearVenta(doc: Documento, ctx: ContextoMapeo): ResultadoMapeo {
-  const cab = filaDirecta(sales, aplanarVenta(doc), ctx);
+  const cab = filaDirecta(sales, aplanarVenta(doc), ctx, { aparte: ['lines', 'components', 'platform', 'documentoFiscal', 'offlineOverride'] });
   const problemas = [...cab.problemas];
   const idVenta = typeof cab.fila.id === 'string' ? cab.fila.id : '';
   const filas: ResultadoMapeo['filas'] = [{ tabla: sales, fila: cab.fila }];
@@ -97,7 +97,7 @@ function mapearVenta(doc: Documento, ctx: ContextoMapeo): ResultadoMapeo {
       return;
     }
     const idComp = idDeterminista('componente-venta', idVenta, String(i));
-    const r = filaDirecta(saleComponents, { ...c, _id: undefined }, ctx, { fijas: { id: idComp, saleId: idVenta, position: i } });
+    const r = filaDirecta(saleComponents, { ...c, _id: undefined }, ctx, { aparte: ['consumedLots'], fijas: { id: idComp, saleId: idVenta, position: i } });
     problemas.push(...r.problemas.map((p) => `components[${i}]: ${p}`));
     filas.push({ tabla: saleComponents, fila: r.fila });
     const lotes = filasHijas(c, idComp, ctx, [
@@ -259,7 +259,7 @@ export const copiadoresVentas: Copiador[] = [
     sumas: ['amount', 'iva', 'inc', 'abonoCartera'],
     hijas: [{ tabla: notasSinReferenciaAsignaciones, arreglo: 'asignaciones', sumas: ['amount', 'tax'] }],
     mapear(doc, ctx) {
-      const cab = filaDirecta(notasSinReferencia, doc, ctx);
+      const cab = filaDirecta(notasSinReferencia, doc, ctx, { aparte: ['asignaciones'] });
       const id = typeof cab.fila.id === 'string' ? cab.fila.id : '';
       const h = filasHijas(doc, id, ctx, [
         { tabla: notasSinReferenciaAsignaciones, arreglo: 'asignaciones', fk: 'notaId', posicion: 'position', etiqueta: 'asignacion-nota' },

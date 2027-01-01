@@ -33,6 +33,10 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
 - **Verificación** al terminar cada alcance, con una fila OK/DIFERENCIA por cifra: conteos por
   colección y tabla (incluidas hijas), sumas de dinero y cantidades, libro cuadrado y el
   siguiente consecutivo que daría Postgres contra el que daría Mongo.
+- **Avisos:** un campo con valor y sin columna, o una fecha ausente que tomaría la hora de la copia,
+  salen contados en el informe. No impiden copiar: hay que leerlos antes de `--aplicar`.
+- **Repetir no actualiza:** lo que ya estaba se deja igual aunque haya cambiado en Mongo. El corte se
+  hace sobre tablas vacías.
 - **Contadores:** `seq = greatest(contador de Mongo, mayor consecutivo existente)`, nunca
   «mayor + 1». Un contador copiado jamás baja.
 

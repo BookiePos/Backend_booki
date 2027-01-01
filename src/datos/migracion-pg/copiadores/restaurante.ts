@@ -13,7 +13,7 @@ import type { ContextoMapeo, Copiador, Documento, ResultadoMapeo } from '../tipo
  * ítems lo da `seq`, que se llena en el orden del arreglo.
  */
 function mapearComanda(doc: Documento, ctx: ContextoMapeo): ResultadoMapeo {
-  const cab = filaDirecta(C, doc, ctx);
+  const cab = filaDirecta(C, doc, ctx, { aparte: ['items'] });
   const problemas = [...cab.problemas];
   const idComanda = typeof cab.fila.id === 'string' ? cab.fila.id : '';
   const filas: ResultadoMapeo['filas'] = [{ tabla: C, fila: cab.fila }];

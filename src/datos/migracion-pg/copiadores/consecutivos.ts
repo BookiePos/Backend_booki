@@ -60,7 +60,12 @@ async function mayoresMongo(c: ContextoVerificacion, o: OrigenConsecutivo): Prom
     { $group: { _id: o.porSede ? `$${o.campoSede ?? 'sedeId'}` : null, max: { $max: o.numeroMongo } } },
   ]);
   const mapa = new Map<string, number>();
-  for (const f of filas) if (f.max !== null && f.max !== undefined) mapa.set(claveDe(o, o.porSede ? (idComoTexto(f._id) ?? '') : null), numero(f.max));
+  for (const f of filas) {
+    if (f.max === null || f.max === undefined) continue;
+    // La misma sede puede venir en dos grupos (ObjectId y cadena): manda el mayor.
+    const clave = claveDe(o, o.porSede ? (idComoTexto(f._id) ?? '') : null);
+    mapa.set(clave, Math.max(mapa.get(clave) ?? 0, numero(f.max)));
+  }
   return mapa;
 }
 

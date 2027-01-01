@@ -10,7 +10,7 @@ import {
 } from '../../../modules/einvoicing/infrastructure/postgres/einvoicing.schema';
 import { salesCounters } from '../../../modules/sales/infrastructure/postgres/sales.schema';
 import { directo } from '../definir';
-import { filaDirecta, idComoTexto, normalizar } from '../mapeo';
+import { avisarSobrantes, filaDirecta, idComoTexto, normalizar } from '../mapeo';
 import {
   contadoresMongo,
   idContador,
@@ -39,6 +39,8 @@ function mapearFiscal(
   return (doc, ctx) => {
     const n = normalizar(doc) as Documento;
     const v = valores(n, ctx.businessId ?? '');
+    // `valores` solo toma las columnas conocidas: lo demás se avisa aquí.
+    avisarSobrantes(tabla, n, ctx);
     const problemas: string[] = [];
     if (typeof n.prefix === 'string' && v.prefix !== n.prefix) {
       problemas.push(`prefix «${n.prefix}» sin normalizar (trim/mayúsculas): un prefijo DIAN no se reescribe`);

@@ -29,6 +29,11 @@ export function formatearInforme(i: InformeAlcance): string {
   for (const c of i.copias) {
     lineas.push(`  ${c.nombre}: leídos ${c.leidos}, nuevos ${c.insertados}, ya estaban ${c.yaEstaban}, sin copiar ${c.problemas.length}`);
   }
+  const avisos = i.copias.flatMap((c) => Object.entries(c.avisos).map(([a, n]) => `  - ${c.coleccion}: ${a} (${n} vez/veces)`));
+  if (avisos.length > 0) lineas.push('Avisos (se copió, pero revisa):', ...avisos);
+  if (i.copias.some((c) => c.yaEstaban > 0)) {
+    lineas.push('Había filas de una copia anterior: no se actualizan. Para el corte, copia sobre tablas vacías.');
+  }
   const problemas = i.copias.flatMap((c) => c.problemas);
   if (problemas.length > 0) {
     lineas.push('Documentos que NO se copiaron (no se tocaron ni se saltaron en silencio):');

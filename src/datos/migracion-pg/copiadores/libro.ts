@@ -29,7 +29,7 @@ const numero = (v: unknown): number => (typeof v === 'number' ? v : Number(v ?? 
  * llega a medias (cabecera sin renglones).
  */
 function mapearAsiento(doc: Documento, ctx: ContextoMapeo): ResultadoMapeo {
-  const cab = filaDirecta(E, doc, ctx);
+  const cab = filaDirecta(E, doc, ctx, { aparte: ['lines'] });
   const problemas = [...cab.problemas];
   const crudos = Array.isArray(doc.lines) ? (doc.lines as Documento[]) : [];
   const idAsiento = typeof cab.fila.id === 'string' ? cab.fila.id : '';

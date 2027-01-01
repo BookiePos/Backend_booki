@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getTableColumns } from 'drizzle-orm';
-import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
 import type { ContextoMapeo, Documento } from './tipos';
 
 /**
@@ -64,6 +64,21 @@ export interface OpcionesFila {
   renombres?: Record<string, string>;
   /** Columnas que el mapeo propio ya llenó: se salta la lectura del documento. */
   fijas?: Record<string, unknown>;
+  /** Campos del documento que el mapeo propio lleva a otra parte (hijas, aplanados): no son sobrantes. */
+  aparte?: string[];
+}
+
+/**
+ * Avisa de cada campo con valor que no tiene columna: se perdería en silencio.
+ * `__v` (versión de Mongoose) y `_id` (va a `id`) no cuentan.
+ */
+export function avisarSobrantes(tabla: PgTable, doc: Documento, ctx: ContextoMapeo, opciones: OpcionesFila = {}): void {
+  if (!ctx.avisar) return;
+  const conocidos = new Set(['_id', '__v', ...(opciones.aparte ?? []), ...Object.values(opciones.renombres ?? {})]);
+  for (const [clave, col] of columnasDe(tabla)) if (!sePuebla(col) && !opciones.renombres?.[clave]) conocidos.add(clave);
+  for (const [k, v] of Object.entries(doc)) {
+    if (v !== undefined && v !== null && !conocidos.has(k)) ctx.avisar(`${getTableConfig(tabla).name}: el campo «${k}» no tiene columna y no se copia`);
+  }
 }
 
 /** `[clave, columna]` de una tabla, en el orden declarado. */
@@ -87,6 +102,7 @@ export function filaDirecta(
 ): { fila: Record<string, unknown>; problemas: string[] } {
   const fila: Record<string, unknown> = {};
   const problemas: string[] = [];
+  avisarSobrantes(tabla, doc, ctx, opciones);
   for (const [clave, col] of columnasDe(tabla)) {
     if (sePuebla(col)) continue;
     if (opciones.fijas && clave in opciones.fijas) {
@@ -110,6 +126,10 @@ export function filaDirecta(
       if (valor === null && !col.notNull) fila[clave] = null;
       else if (valor === null) problemas.push(`${campo}: null en una columna no nula`);
       else if (col.notNull && !col.hasDefault) problemas.push(`${campo}: campo obligatorio ausente`);
+      else if (col.notNull && col.dataType === 'date') {
+        // El default es `now()`: quedaría con la fecha de la copia.
+        ctx.avisar?.(`${getTableConfig(tabla).name}: «${campo}» ausente, queda con la fecha de la copia`);
+      }
       continue;
     }
     const r = coaccionar(col, valor, campo);
