@@ -35,8 +35,13 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
   siguiente consecutivo que daría Postgres contra el que daría Mongo.
 - **Avisos:** un campo con valor y sin columna, o una fecha ausente que tomaría la hora de la copia,
   salen contados en el informe. No impiden copiar: hay que leerlos antes de `--aplicar`.
-- **Repetir no actualiza:** lo que ya estaba se deja igual aunque haya cambiado en Mongo. El corte se
-  hace sobre tablas vacías.
+- **Solo confirma si todo cuadra:** con `--aplicar`, cualquier DIFERENCIA, documento sin copiar o dato
+  sin copiador deshace la empresa completa. `--aceptar-diferencias` confirma igual, tras revisarlas.
+- **Exige tablas vacías:** lo que ya está no se actualiza aunque haya cambiado en Mongo, así que copiar
+  encima mezclaría versiones. `--sobre-existente` lo permite; no se usa en el corte.
+- **La app debe estar en mantenimiento** durante la copia real: las colecciones se leen una tras otra,
+  sin una foto única de Mongo.
+- **Dos servidores:** el control sale de `CONTROL_MONGODB_URI` y las empresas de `MONGODB_URI`, como en la app.
 - **Contadores:** `seq = greatest(contador de Mongo, mayor consecutivo existente)`, nunca
   «mayor + 1». Un contador copiado jamás baja.
 

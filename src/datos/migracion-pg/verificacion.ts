@@ -9,8 +9,38 @@ import type { ContextoVerificacion, Copiador, FilaVerificada, Verificacion } fro
  * cantidades, y las verificaciones propias de cada copiador.
  */
 
-/** Tolerancia: los `sum` de Mongo son double; los de Postgres, decimal exacto. */
-const iguales = (a: number, b: number): boolean => Math.abs(a - b) <= 1e-6 + 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+/** Tolerancia: los `sum` de Mongo son double; los de Postgres, decimal exacto. Nunca pasa de un centavo. */
+export const iguales = (a: number, b: number): boolean =>
+  Math.abs(a - b) <= Math.min(0.01, 1e-6 + 1e-9 * Math.max(Math.abs(a), Math.abs(b)));
+
+/** Campo de Mongo para sumar: si falta, el default de la columna (lo que Mongoose aplicaba al leer). */
+const sumando = (ruta: string, col: PgColumn): unknown => ({ $ifNull: [`$${ruta}`, typeof col.default === 'number' ? col.default : 0] });
+
+/** Columnas de estado: dos filas con los mismos importes pueden diferir solo en esto (venta anulada, asiento reversado). */
+const CAMPOS_DE_ESTADO = ['status', 'estado'];
+
+/** Cuántos valores de `campo` tienen distinto número de filas en las dos bases (Mongo = 0). */
+function mismosEstados(cop: Copiador, campo: string, col: PgColumn): Verificacion {
+  const porDefecto = typeof col.default === 'string' ? col.default : '';
+  return {
+    nombre: `valores de ${campo} con distinto conteo`,
+    mongo: async () => 0,
+    async pg(c) {
+      const deMongo = await c.fuente.agregar(c.base, cop.coleccion, [
+        { $match: cop.filtro ?? {} },
+        { $group: { _id: { $ifNull: [`$${campo}`, porDefecto] }, n: { $sum: 1 } } },
+      ]);
+      const dePg = await c.tx
+        .select({ v: sql<string>`coalesce(${col}, '')`, n: sql<string>`count(*)` })
+        .from(cop.tabla)
+        .where(and(dondeEmpresa(cop.tabla, c), cop.filtroPg))
+        .groupBy(sql`1`);
+      const m = new Map(deMongo.map((f) => [String(f._id), Number(f.n)]));
+      const p = new Map(dePg.map((f) => [f.v, Number(f.n)]));
+      return [...new Set([...m.keys(), ...p.keys()])].filter((k) => m.get(k) !== p.get(k)).length;
+    },
+  };
+}
 
 const nombreTabla = (t: PgTable): string => getTableConfig(t).name;
 
@@ -53,9 +83,12 @@ export function verificacionesDe(cop: Copiador): Array<Verificacion & { tabla: s
     agregar(nombreTabla(cop.tabla), {
       nombre: `suma ${campo}`,
       mongo: async (c) =>
-        primero(await c.fuente.agregar(c.base, cop.coleccion, [{ $match: filtro }, { $group: { _id: null, s: { $sum: `$${campo}` } } }]), 's'),
+        primero(await c.fuente.agregar(c.base, cop.coleccion, [{ $match: filtro }, { $group: { _id: null, s: { $sum: sumando(campo, columna(cop.tabla, campo)) } } }]), 's'),
       pg: (c) => sumarEnPg(cop.tabla, columna(cop.tabla, campo), c, cop.filtroPg),
     });
+  }
+  for (const [clave, col] of columnasDe(cop.tabla)) {
+    if (CAMPOS_DE_ESTADO.includes(clave)) agregar(nombreTabla(cop.tabla), mismosEstados(cop, clave, col));
   }
   for (const h of cop.hijas ?? []) {
     const arreglo = h.arreglo;
@@ -80,7 +113,7 @@ export function verificacionesDe(cop: Copiador): Array<Verificacion & { tabla: s
               await c.fuente.agregar(c.base, cop.coleccion, [
                 { $match: filtro },
                 { $unwind: `$${arreglo}` },
-                { $group: { _id: null, s: { $sum: `$${arreglo}.${campo}` } } },
+                { $group: { _id: null, s: { $sum: sumando(`${arreglo}.${campo}`, columna(h.tabla, campo)) } } },
               ]),
               's',
             ),

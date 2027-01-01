@@ -52,17 +52,28 @@ async function main(): Promise<void> {
   const urlPg = leerConfigPostgres().urlMigraciones;
   if (!urlPg) throw new Error('Falta DATABASE_URL_MIGRACIONES (la conexión con el rol dueño de las tablas).');
   const urlMongo = uriDeControl(process.env);
-  console.log(`Mongo: ${uriSinCredenciales(urlMongo)} · Postgres: ${uriSinCredenciales(urlPg)}`);
+  const urlEmpresas = process.env.MONGODB_URI;
+  if (!urlEmpresas) throw new Error('Falta MONGODB_URI (las bases de las empresas).');
+  console.log(`Mongo control: ${uriSinCredenciales(urlMongo)} · empresas: ${uriSinCredenciales(urlEmpresas)} · Postgres: ${uriSinCredenciales(urlPg)}`);
 
   const clienteMongo = new mongo.MongoClient(urlMongo);
+  const clienteEmpresas = new mongo.MongoClient(urlEmpresas);
   const clientePg = postgres(urlPg, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10 });
   try {
     await clienteMongo.connect();
+    await clienteEmpresas.connect();
     const informes = await migrar(
       drizzle(clientePg),
-      fuenteDesdeCliente(clienteMongo),
+      fuenteDesdeCliente(clienteMongo, undefined, clienteEmpresas),
       opciones.alcances,
-      { aplicar: opciones.aplicar, copiadores, registro: COPIADORES, lote: opciones.lote ?? undefined },
+      {
+        aplicar: opciones.aplicar,
+        aceptarDiferencias: opciones.aceptarDiferencias,
+        sobreExistente: opciones.sobreExistente,
+        copiadores,
+        registro: COPIADORES,
+        lote: opciones.lote ?? undefined,
+      },
       (i) => console.log(formatearInforme(i)),
     );
     const mal = hayDiferencias(informes);
@@ -74,6 +85,7 @@ async function main(): Promise<void> {
     if (mal) process.exitCode = 1;
   } finally {
     await clienteMongo.close();
+    await clienteEmpresas.close();
     await clientePg.end({ timeout: 5 });
   }
 }

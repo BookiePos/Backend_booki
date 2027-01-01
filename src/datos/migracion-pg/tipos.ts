@@ -151,6 +151,8 @@ export interface InformeAlcance {
   /** `control` o el id de la empresa. */
   alcance: string;
   aplicado: boolean;
+  /** Se pidió escribir, pero había diferencias: la transacción se deshizo. */
+  revertido?: boolean;
   copias: ResultadoCopiador[];
   verificaciones: FilaVerificada[];
   /** Colecciones (o claves de `counters`) con datos que nadie copia. */

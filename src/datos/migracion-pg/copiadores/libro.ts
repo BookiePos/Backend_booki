@@ -127,6 +127,16 @@ const contadoresNoBajan: Verificacion = {
   },
 };
 
+/** Asientos reversados: el importe no cambia al reversar, así que las sumas no lo verían. */
+const reversados: Verificacion = {
+  nombre: 'asientos con reversedBy',
+  mongo: (c) => c.fuente.contar(c.base, 'ledger_journal_entries', { reversedBy: { $nin: [null, ''] } }),
+  async pg(c) {
+    const [f] = await c.tx.select({ n: sql<string>`count(nullif(${E.reversedBy}, ''))` }).from(E).where(eq(E.businessId, c.businessId!));
+    return Number(f?.n ?? 0);
+  },
+};
+
 /** core-ledger: cuentas, asientos con renglones, contadores y pendientes de conciliación. */
 export const copiadoresLibro: Copiador[] = [
   directo({ nombre: 'ledger_accounts', alcance: 'empresa', coleccion: 'ledger_accounts', tabla: ledgerAccounts }),
@@ -138,7 +148,7 @@ export const copiadoresLibro: Copiador[] = [
     sumas: ['totalDebit', 'totalCredit'],
     hijas: [{ tabla: L, arreglo: 'lines', sumas: ['debit', 'credit'] }],
     mapear: mapearAsiento,
-    verificaciones: [libroCuadrado, siguienteConsecutivo],
+    verificaciones: [libroCuadrado, reversados, siguienteConsecutivo],
   },
   {
     // `counters` también guarda las claves de ventas (`sale:<sedeId>`…): aquí solo las del libro.

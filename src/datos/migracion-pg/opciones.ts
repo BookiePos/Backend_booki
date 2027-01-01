@@ -2,6 +2,8 @@ import type { Alcances } from './ejecutar';
 
 export interface OpcionesMigracion {
   aplicar: boolean;
+  aceptarDiferencias: boolean;
+  sobreExistente: boolean;
   alcances: Alcances;
   /** Nombres de copiadores (`--solo users,roles`); `null` = todos. */
   solo: string[] | null;
@@ -15,6 +17,9 @@ export const USO =
   '  --empresa id  solo esa empresa (con --control también copia el control)\n' +
   '  --aplicar     escribe. Sin él corre en seco: copia dentro de una transacción que se deshace\n' +
   '                y muestra el informe (verificaciones y documentos que no caben).\n' +
+  '                Si algo no cuadra o no cabe, deshace ese alcance completo.\n' +
+  '  --aceptar-diferencias  confirma aunque haya diferencias (solo tras revisarlas)\n' +
+  '  --sobre-existente      permite tablas con filas; lo que ya está NO se actualiza\n' +
   '  --solo a,b    solo esos copiadores (por nombre)\n' +
   'Variables: MONGODB_URI (y CONTROL_MONGODB_URI) y DATABASE_URL_MIGRACIONES (conexión con el rol dueño).';
 
@@ -39,6 +44,8 @@ export function leerOpcionesMigracion(argv: string[]): OpcionesMigracion | null 
   if (n !== null && (!Number.isInteger(n) || n < 1)) return null;
   return {
     aplicar: argv.includes('--aplicar'),
+    aceptarDiferencias: argv.includes('--aceptar-diferencias'),
+    sobreExistente: argv.includes('--sobre-existente'),
     alcances: { control: todas || control, empresas: todas ? 'todas' : (empresa ?? null) },
     solo: solo ? solo.split(',').map((s) => s.trim()).filter(Boolean) : null,
     lote: n,

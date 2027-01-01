@@ -1,3 +1,4 @@
+import { and, inArray, ne } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
 import { columnasDe, idComoTexto } from './mapeo';
 import type {
@@ -58,36 +59,83 @@ export function motivoDe(err: unknown): string {
 }
 
 /** Los códigos 22 (dato inválido) y 23 (integridad) son del documento; el resto (conexión, permisos) aborta. */
-const esFalloDelDocumento = (err: unknown): boolean => /^2[23]/.test(errorDePg(err).code ?? '');
+const esFalloDelDocumento = (err: unknown): boolean => err instanceof HijaRepetida || /^2[23]/.test(errorDePg(err).code ?? '');
 
-/** Inserta las filas de varios documentos: cada tabla en su orden (principal, hijas), por tandas. */
-async function insertarDocumentos(tx: TxCopia, cop: Copiador, mapeados: ResultadoMapeo[]): Promise<{ nuevos: number; tocados: number }> {
+/** `[clave, columna]` de la llave. Por nombre: en una llave compuesta Drizzle da otros objetos de columna. */
+const columnasDeLlave = (pk: PgColumn[], tabla: PgTable): Array<[string, PgColumn]> =>
+  columnasDe(tabla).filter(([, c]) => pk.some((p) => p.name === c.name));
+
+const llave = (pk: PgColumn[], fila: Record<string, unknown>, tabla: PgTable): string => {
+  return JSON.stringify(columnasDeLlave(pk, tabla).map(([k]) => fila[k]));
+};
+
+/**
+ * Inserta varios documentos: primero la tabla principal y después las hijas, SOLO de las
+ * cabeceras que entraron (una hija nueva bajo una cabecera vieja dejaría el documento a medias).
+ * Devuelve los ids de las cabeceras que ya estaban.
+ */
+async function insertarDocumentos(tx: TxCopia, cop: Copiador, mapeados: ResultadoMapeo[]): Promise<{ nuevos: number; existentes: string[] }> {
+  const pk = llavePrimaria(cop.tabla);
+  const principales = mapeados.map((m) => m.filas.find((f) => f.tabla === cop.tabla)!.fila);
+  const entraron = await insertarFilas(tx, cop, cop.tabla, principales);
+  const nuevos = mapeados.filter((_, i) => entraron.has(llave(pk, principales[i]!, cop.tabla)));
+  await insertarHijas(tx, cop, nuevos);
+  const existentes = principales.filter((f) => !entraron.has(llave(pk, f, cop.tabla))).map((f) => String(f.id));
+  return { nuevos: nuevos.length, existentes };
+}
+
+/** Inserta por tandas y devuelve las llaves de las filas que entraron (o se actualizaron). */
+async function insertarFilas(tx: TxCopia, cop: Copiador, tabla: PgTable, filas: Record<string, unknown>[]): Promise<Set<string>> {
+  const entraron = new Set<string>();
+  const pk = llavePrimaria(tabla);
+  const columnas = Object.fromEntries(columnasDeLlave(pk, tabla));
+  const porSentencia = Math.max(1, Math.floor(PARAMETROS_MAXIMOS / columnasDe(tabla).length));
+  for (let i = 0; i < filas.length; i += porSentencia) {
+    const q = tx.insert(tabla).values(filas.slice(i, i + porSentencia) as never);
+    const conflicto =
+      tabla === cop.tabla && cop.alConflicto
+        ? q.onConflictDoUpdate({ target: pk, set: cop.alConflicto(tabla) as never })
+        : q.onConflictDoNothing({ target: pk });
+    for (const f of await conflicto.returning(columnas)) entraron.add(llave(pk, f as Record<string, unknown>, tabla));
+  }
+  return entraron;
+}
+
+/** Hijas de los documentos, cada tabla en su orden. */
+async function insertarHijas(tx: TxCopia, cop: Copiador, mapeados: ResultadoMapeo[]): Promise<void> {
   const porTabla = new Map<PgTable, Record<string, unknown>[]>();
-  const orden: PgTable[] = [cop.tabla, ...(cop.hijas ?? []).map((h) => h.tabla)];
-  for (const t of orden) porTabla.set(t, []);
+  for (const h of cop.hijas ?? []) porTabla.set(h.tabla, []);
   for (const m of mapeados) {
     for (const { tabla, fila } of m.filas) {
+      if (tabla === cop.tabla) continue;
       const lista = porTabla.get(tabla);
       if (!lista) throw new Error(`El copiador ${cop.nombre} produjo filas para una tabla no declarada.`);
       lista.push(fila);
     }
   }
-  let tocados = 0;
   for (const [tabla, filas] of porTabla) {
     if (filas.length === 0) continue;
-    const pk = llavePrimaria(tabla);
-    const porSentencia = Math.max(1, Math.floor(PARAMETROS_MAXIMOS / columnasDe(tabla).length));
-    for (let i = 0; i < filas.length; i += porSentencia) {
-      const q = tx.insert(tabla).values(filas.slice(i, i + porSentencia) as never);
-      const conflicto =
-        tabla === cop.tabla && cop.alConflicto
-          ? q.onConflictDoUpdate({ target: pk, set: cop.alConflicto(tabla) as never })
-          : q.onConflictDoNothing({ target: pk });
-      const devueltas = await conflicto.returning({ pk: pk[0]! });
-      if (tabla === cop.tabla) tocados += devueltas.length;
-    }
+    const entraron = await insertarFilas(tx, cop, tabla, filas);
+    // La cabecera es nueva: si una hija choca, su id es de otro documento. No se descarta en silencio.
+    if (entraron.size !== filas.length) throw new HijaRepetida(getTableConfig(tabla).name);
   }
-  return { nuevos: tocados, tocados };
+}
+
+/** Una hija cuyo id ya existía bajo otra cabecera (p. ej. una base clonada de otra empresa). */
+class HijaRepetida extends Error {
+  constructor(tabla: string) {
+    super(`el id de una fila de ${tabla} ya existe en otro documento`);
+  }
+}
+
+/** De esos ids, los que pertenecen a OTRA empresa: no «ya estaban», es un choque de ids. */
+async function idsDeOtraEmpresa(tx: TxCopia, tabla: PgTable, ids: string[], businessId: string | null): Promise<Set<string>> {
+  const columnas = new Map(columnasDe(tabla).map(([, c]) => [c.name, c]));
+  const [id, empresa] = [columnas.get('id'), columnas.get('business_id')];
+  if (!businessId || !id || !empresa || ids.length === 0) return new Set();
+  const filas = await tx.select({ id }).from(tabla).where(and(inArray(id, ids), ne(empresa, businessId)));
+  // Con llave compuesta (empresa, id) el mismo id en otra empresa es legítimo.
+  return llavePrimaria(tabla).length > 1 ? new Set() : new Set(filas.map((f) => String(f.id)));
 }
 
 /**
@@ -142,24 +190,31 @@ export async function copiarColeccion(
     if (buenos.length === 0) continue;
 
     let insertados = 0;
-    let fallidos = 0;
+    const existentes: string[] = [];
+    const anotar = (r: { nuevos: number; existentes: string[] }): void => {
+      insertados += r.nuevos;
+      existentes.push(...r.existentes);
+    };
     try {
-      insertados = (await tx.transaction((sp) => insertarDocumentos(sp, cop, buenos.map((b) => b.m)))).nuevos;
+      anotar(await tx.transaction((sp) => insertarDocumentos(sp, cop, buenos.map((b) => b.m))));
     } catch (err) {
       if (!esFalloDelDocumento(err)) throw err;
       // Algún documento del lote no cabe: se prueba uno por uno para saber cuál.
       for (const { doc, m } of buenos) {
         try {
-          insertados += (await tx.transaction((sp) => insertarDocumentos(sp, cop, [m]))).nuevos;
+          anotar(await tx.transaction((sp) => insertarDocumentos(sp, cop, [m])));
         } catch (e) {
           if (!esFalloDelDocumento(e)) throw e;
-          fallidos++;
           problema(doc, motivoDe(e));
         }
       }
     }
     res.insertados += insertados;
-    res.yaEstaban += buenos.length - insertados - fallidos;
+    const ajenos = await idsDeOtraEmpresa(tx, cop.tabla, existentes, ctx.businessId);
+    for (const id of ajenos) {
+      res.problemas.push({ coleccion: cop.coleccion, id, motivo: 'el id ya existe en otra empresa (¿base clonada?)' });
+    }
+    res.yaEstaban += existentes.length - ajenos.size;
   }
   if (cop.despues) await cop.despues(tx, ctx);
   return res;

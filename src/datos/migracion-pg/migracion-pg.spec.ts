@@ -13,6 +13,7 @@ import * as esquema from '../../shared/db/schema';
 import { formatearInforme, hayDiferencias } from './informe';
 import { buscarSinCopiador } from './sin-copiador';
 import type { FuenteMongo } from './tipos';
+import { iguales } from './verificacion';
 
 const { ObjectId, Decimal128 } = mongo;
 const EMPRESA = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -71,9 +72,11 @@ describe('opciones de la línea de comandos', () => {
   });
 
   it('en seco por defecto; --aplicar escribe', () => {
-    expect(leerOpcionesMigracion(['--todas'])).toEqual({ aplicar: false, alcances: { control: true, empresas: 'todas' }, solo: null, lote: null });
+    expect(leerOpcionesMigracion(['--todas'])).toEqual({ aplicar: false, aceptarDiferencias: false, sobreExistente: false, alcances: { control: true, empresas: 'todas' }, solo: null, lote: null });
     expect(leerOpcionesMigracion(['--empresa', 'e1', '--aplicar', '--solo', 'users, roles', '--lote', '100'])).toEqual({
       aplicar: true,
+      aceptarDiferencias: false,
+      sobreExistente: false,
       alcances: { control: false, empresas: 'e1' },
       solo: ['users', 'roles'],
       lote: 100,
@@ -153,5 +156,12 @@ describe('avisos: lo que se copia pero hay que revisar', () => {
     expect(recoger((avisar) => filaDirecta(users, sinFecha, { businessId: EMPRESA, avisar }))).toEqual([
       'users: «createdAt» ausente, queda con la fecha de la copia',
     ]);
+  });
+});
+
+describe('tolerancia de las sumas', () => {
+  it('absorbe el ruido del double, pero nunca un peso, por grande que sea el total', () => {
+    expect(iguales(0.1 + 0.2, 0.3)).toBe(true);
+    expect(iguales(5_000_000_000, 5_000_000_001)).toBe(false);
   });
 });

@@ -77,7 +77,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
     TenantContext.run({ businessId: empresa, dbName: dbNameForBusiness(empresa) }, fn);
 
   const correr = (aplicar: boolean): Promise<InformeAlcance[]> =>
-    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, copiadores: COPIADORES, registro: COPIADORES });
+    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, aceptarDiferencias: true, sobreExistente: true, copiadores: COPIADORES, registro: COPIADORES });
   const de = (informes: InformeAlcance[], alcance: string) => informes.find((i) => i.alcance === alcance)!;
 
   beforeAll(async () => {

@@ -5,11 +5,16 @@ import { idComoTexto } from './mapeo';
 
 /**
  * Lectura de Mongo con el driver nativo (sin modelos de Mongoose: se copia lo
- * que HAY en la base, no lo que el esquema actual esperaría). Una sola conexión
- * al servidor: la base de control y las `biz_<id>` salen de ella.
+ * que HAY en la base, no lo que el esquema actual esperaría). La base de control y las
+ * `biz_<id>` pueden estar en servidores distintos (`CONTROL_MONGODB_URI` y `MONGODB_URI`),
+ * igual que en la app.
  */
-export function fuenteDesdeCliente(cliente: mongo.MongoClient, dbControl?: string): FuenteMongo {
-  const baseDe = (b: BaseMongo) => (b.tipo === 'control' ? cliente.db(dbControl) : cliente.db(b.dbName));
+export function fuenteDesdeCliente(
+  cliente: mongo.MongoClient,
+  dbControl?: string,
+  clienteEmpresas: mongo.MongoClient = cliente,
+): FuenteMongo {
+  const baseDe = (b: BaseMongo) => (b.tipo === 'control' ? cliente.db(dbControl) : clienteEmpresas.db(b.dbName));
   const col = (b: BaseMongo, c: string) => baseDe(b).collection<Documento>(c);
   return {
     async empresas() {

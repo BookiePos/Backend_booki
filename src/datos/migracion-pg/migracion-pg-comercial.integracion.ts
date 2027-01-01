@@ -201,7 +201,7 @@ describe('migración Mongo → Postgres: tanda comercial (finance, sales, catál
   let informes: InformeAlcance[];
   const mongoDe = (id: string) => cliente.db(dbNameForBusiness(id));
   const en = <T>(empresa: string, fn: () => Promise<T>) => TenantContext.run({ businessId: empresa, dbName: dbNameForBusiness(empresa) }, fn);
-  const correr = (aplicar: boolean) => migrar(bd, fuente, { control: false, empresas: 'todas' }, { aplicar, copiadores: SOLO_COMERCIAL });
+  const correr = (aplicar: boolean) => migrar(bd, fuente, { control: false, empresas: 'todas' }, { aplicar, aceptarDiferencias: true, sobreExistente: true, copiadores: SOLO_COMERCIAL });
   const de = (inf: InformeAlcance[], alcance: string) => inf.find((i) => i.alcance === alcance)!;
   const contar = async (tabla: string, empresa?: string): Promise<number> =>
     (await base.pg.query<{ n: number }>(`select count(*)::int as n from app.${tabla}${empresa ? ` where business_id = '${empresa}'` : ''}`)).rows[0]!.n;
@@ -228,6 +228,8 @@ describe('migración Mongo → Postgres: tanda comercial (finance, sales, catál
     bd = base.db as unknown as BdPg;
     fuente = fuenteDesdeCliente(cliente, 'bookipos_control');
 
+    // Toda empresa real tiene sedes: sin ellas la copia se niega (base equivocada).
+    for (const e of [A, B]) await cliente.db(dbNameForBusiness(e)).collection('sedes').insertOne({ _id: oid(), code: 'P01' });
     await cliente.db('bookipos_control').collection('businesses').insertMany([
       { _id: new ObjectId(A), name: 'Empresa A', dbName: dbNameForBusiness(A), ...marcas },
       { _id: new ObjectId(B), name: 'Empresa B', dbName: dbNameForBusiness(B), ...marcas },

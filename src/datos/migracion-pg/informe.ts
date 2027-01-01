@@ -16,7 +16,7 @@ const formato = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFi
 /** Una tabla por alcance (control o empresa) con OK/DIFERENCIA, y debajo los documentos que no cupieron. */
 export function formatearInforme(i: InformeAlcance): string {
   const t = i.alcance === 'control' ? 'control' : `empresa ${i.alcance}`;
-  const lineas: string[] = [`\n== ${t} — ${i.aplicado ? 'APLICADO' : 'EN SECO (nada quedó escrito)'} ==`];
+  const lineas: string[] = [`\n== ${t} — ${i.aplicado ? 'APLICADO' : i.revertido ? 'NO APLICADO: había diferencias y se deshizo' : 'EN SECO (nada quedó escrito)'} ==`];
   if (i.fallo) {
     lineas.push(`FALLÓ: ${i.fallo}`);
     return lineas.join('\n');

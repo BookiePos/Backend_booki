@@ -145,7 +145,7 @@ describe('migración Mongo → Postgres, tanda 3 (resto)', () => {
   const en = <T>(empresa: string, fn: () => Promise<T>) =>
     TenantContext.run({ businessId: empresa, dbName: dbNameForBusiness(empresa) }, fn);
   const correr = (aplicar: boolean) =>
-    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, copiadores: COPIADORES, registro: COPIADORES });
+    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, aceptarDiferencias: true, sobreExistente: true, copiadores: COPIADORES, registro: COPIADORES });
   const de = (lista: InformeAlcance[], alcance: string) => lista.find((i) => i.alcance === alcance)!;
   const contar = async (tabla: string): Promise<number> =>
     (await base.pg.query<{ n: number }>(`select count(*)::int as n from app.${tabla}`)).rows[0]!.n;
@@ -176,6 +176,7 @@ describe('migración Mongo → Postgres, tanda 3 (resto)', () => {
 
     // ── Empresa A (limpia) ──────────────────────────────────────────────────
     const a = mongoDe(A);
+    await a.collection('sedes').insertOne({ _id: oid(), code: 'P01', name: 'Principal', ...marcas }); // sin sedes ni usuarios la copia se niega
     await a.collection('bom_recipes').insertOne({ _id: oid(), productId: TERMINADO, name: 'Pan', outputQty: 10, lines: [{ productId: INSUMO, qty: 2, unit: 'kg' }], extraCost: 500, packagingCost: 0, active: true, ...marcas });
     const orden = (n: number) => ({
       _id: oid(), number: `OP-${String(n).padStart(6, '0')}`, sedeId: SEDE, status: 'done', date: '2026-10-14', productId: TERMINADO, productName: 'Pan', unit: 'und',
@@ -234,6 +235,7 @@ describe('migración Mongo → Postgres, tanda 3 (resto)', () => {
 
     // ── Empresa B (lo que no cabe) ──────────────────────────────────────────
     const b = mongoDe(B);
+    await b.collection('sedes').insertOne({ _id: oid(), code: 'P01', name: 'Principal', ...marcas }); // sin sedes ni usuarios la copia se niega
     await b.collection('employees').insertOne({ _id: EMP_BLANCO, docNumber: '9', firstName: '', lastName: 'Sin nombre', ...marcas });
     await b.collection('restaurant_orders').insertOne({ _id: COMANDA_MALA, number: 'CMD-000001', sedeId: SEDE, tableId: MESA, tableName: 'Mesa 1', items: [{ _id: oid(), name: 'Café', qty: 0, unitPrice: 3000 }], waiterEmail: 'm@b.co', ...marcas });
     await b.collection('electronic_documents').insertOne({ _id: DOC_PREFIJO, ...documentoFe, prefix: 'setp ', saleId: oid(), ventaFiscal: undefined, ...marcas });
