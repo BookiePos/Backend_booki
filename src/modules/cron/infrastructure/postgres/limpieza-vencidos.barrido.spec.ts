@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { basePrueba, type BasePrueba } from '../../../../shared/db/testing/base-prueba.test';
+import { dbNameForBusiness } from '../../../../shared/tenancy/tenant-context';
 import { refreshTokens } from '../../../core-auth/infrastructure/postgres/core-auth.schema';
 import {
   businesses,
@@ -31,7 +32,7 @@ describe('LimpiezaVencidosBarrido', () => {
   const sembrar = async () => {
     await base.db.insert(businesses).values(
       [A, B].map((id, i) => ({
-        id, name: id, plan: 'basico', tipoNegocio: 'retail', dbName: `biz_${id}`, ownerEmail: 'a@a.co',
+        id, name: id, plan: 'basico', tipoNegocio: 'retail', dbName: dbNameForBusiness(id), ownerEmail: 'a@a.co',
         status: i === 0 ? 'active' : 'suspended',
       })) as never,
     );
