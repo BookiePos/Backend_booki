@@ -1,10 +1,14 @@
 import { copiadoresAuth } from './copiadores/auth';
 import { copiadoresCaja } from './copiadores/caja';
+import { copiadoresCatalogo } from './copiadores/catalogo';
+import { copiadoresCompras } from './copiadores/compras';
 import { copiadoresControl } from './copiadores/control';
+import { copiadoresFinanzas } from './copiadores/finanzas';
 import { copiadoresInventario } from './copiadores/inventario';
 import { copiadoresLibro } from './copiadores/libro';
 import { copiadoresParametros } from './copiadores/parametros';
 import { copiadoresSedes } from './copiadores/sedes';
+import { copiadoresVentas } from './copiadores/ventas';
 import type { Copiador } from './tipos';
 
 /**
@@ -20,6 +24,11 @@ export const COPIADORES: Copiador[] = [
   ...copiadoresLibro,
   ...copiadoresCaja,
   ...copiadoresInventario,
+  // Tanda 3 (comercial): las compras antes que el contador de ventas no importan; cada contador va tras su origen.
+  ...copiadoresCatalogo,
+  ...copiadoresFinanzas,
+  ...copiadoresVentas,
+  ...copiadoresCompras,
 ];
 
 /** Falla pronto si dos copiadores se llaman igual (`--solo` los elige por nombre). */

@@ -62,7 +62,7 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
    `migracion-pg.integracion.ts` (documento real con ObjectId y cadenas mezcladas, ausentes y
    `Mixed`; comprueba la fila contra la que escribiría el repositorio).
 
-## Cubierto hoy (tandas 1 y 2: 26 tablas)
+## Cubierto hoy (tandas 1 a 3)
 
 - **control:** `businesses`, `business_directory`, `password_resets`, `registros_pendientes`, `login_fallos`.
 - **core-auth:** `users`, `roles`, `invitations`, `refresh_tokens`.
@@ -72,11 +72,16 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
   `ledger_counters` (claves `ledger:*` de `counters`), `ledger_conciliacion_pendientes`.
 - **caja:** `caja_sessions`, `caja_movements`.
 - **inventory:** `product_categories`, `products`, `stock_items`, `stock_lots`, `stock_movements`.
+- **finance** (`copiadores/finanzas.ts`): categorías, gastos y recurrentes, `finance_payables` + abonos, `finance_receivables` + abonos + descuentos de cartera, cuentas y movimientos de tesorería, presupuestos (líneas en jsonb), conciliaciones de pagos.
+- **sales** (`copiadores/ventas.ts`): `sales` + líneas, componentes, lotes de componentes y faltantes offline (`platform`, `documentoFiscal` y `offlineOverride` aplanados como los aplana el repositorio), devoluciones, cuentas, liquidaciones de plataforma, saldo a favor, notas sin referencia + asignaciones, reservas, candados y conflictos offline, y los contadores `sale:*`, `order:*`, `sale-offline:*`, `idem:*` de `counters` en `sales_counters`.
+- **catálogo, clientes, proveedores, descuentos, domicilios** (`copiadores/catalogo.ts`): productos vendibles (receta y empaque) y listas de precios con renglones, `customers`, `suppliers`, `discounts`, `delivery_zones` (el domicilio de cada venta va en `sales.delivery`).
+- **compras** (`copiadores/compras.ts`): órdenes de compra con renglones y recepciones, y el contador `purchase_order`.
+
+Los contadores de `sales_counters` se reparten por prefijo de clave entre copiadores (`filtroPg` limita sus conteos); producción, restaurante y factura electrónica deben tomar sus claves (`production_order`, `restaurant_order`, `fe:`, `nc:`, `nomina:`) con filtros disjuntos de los de ventas y compras.
 
 ## Pendiente
 
-finance, sales (incluye los contadores `sale:*` de `counters` y `sales_counters`), catálogo,
-clientes, proveedores, descuentos, domicilios, compras, producción, restaurante, empleados,
+producción, restaurante, empleados,
 asistencia, nómina, factura electrónica (también los folios de `counters`), billing e invoice-scan.
 
 ## Datos reales que pueden no caber
@@ -86,3 +91,7 @@ asistencia, nómina, factura electrónica (también los folios de `counters`), b
 - Textos obligatorios en blanco (`''`) donde la tabla exige `noVacio`.
 - Más de un `registros_pendientes` de tipo `aviso` por correo (Postgres exige uno).
 - Campos obligatorios ausentes o `null` en columnas `notNull`, valores de otro tipo (fecha como número, etc.).
+- Importes negativos donde hay `CHECK >= 0` (ventas, líneas, cuentas por cobrar y pagar, órdenes de compra…).
+- Dos ventas con el mismo `(sede, número)`, dos clientes o proveedores con el mismo `(tipo, documento)`, dos pedidos de plataforma completados iguales, dos órdenes de compra con el mismo número.
+- Abonos, renglones o recepciones con campos obligatorios ausentes (`userEmail`, `description`…): se rechaza el documento entero, con sus hijas.
+- `counters` con claves que ningún copiador reclama (otro prefijo) no se copian: revisa el conteo de `counters` en Mongo contra la suma de los grupos.

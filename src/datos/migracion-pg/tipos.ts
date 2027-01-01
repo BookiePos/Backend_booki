@@ -1,3 +1,4 @@
+import type { SQL } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT, PgTable, PgTransaction } from 'drizzle-orm/pg-core';
 
 /**
@@ -77,6 +78,12 @@ export interface Copiador {
   coleccion: string;
   /** Filtro Mongo (p. ej. solo las claves `ledger:*` de `counters`). */
   filtro?: Documento;
+  /**
+   * El mismo filtro del lado Postgres, para tablas que comparten varios copiadores
+   * (p. ej. las claves `fe:*` de `sales_counters`): conteos y sumas de la tabla
+   * principal miran solo esas filas.
+   */
+  filtroPg?: SQL;
   /** Tabla destino principal. */
   tabla: PgTable;
   hijas?: HijaDeCopiador[];
