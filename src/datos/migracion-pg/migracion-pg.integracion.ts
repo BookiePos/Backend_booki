@@ -77,7 +77,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
     TenantContext.run({ businessId: empresa, dbName: dbNameForBusiness(empresa) }, fn);
 
   const correr = (aplicar: boolean): Promise<InformeAlcance[]> =>
-    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, copiadores: COPIADORES });
+    migrar(bd, fuente, { control: true, empresas: 'todas' }, { aplicar, copiadores: COPIADORES, registro: COPIADORES });
   const de = (informes: InformeAlcance[], alcance: string) => informes.find((i) => i.alcance === alcance)!;
 
   beforeAll(async () => {
@@ -144,7 +144,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
     // Contador ATRASADO respecto del mayor asiento (3): el siguiente debe ser el 4, no el 3.
     await a.collection('counters').insertMany([
       { _id: 'ledger:asiento' as never, seq: 2 },
-      { _id: `sale:${SEDE_A_HEX}` as never, seq: 77 }, // de ventas: no es de esta tanda
+      { _id: `sale:${SEDE_A_HEX}` as never, seq: 77 }, // de ventas: va a sales_counters
     ]);
     await a.collection('ledger_conciliacion_pendientes').insertOne({ _id: oid(), sourceType: 'sale', sourceId: 'v9', operacion: 'registrar', error: 'boom', intentos: 2, ultimoFallo: ahora, resuelto: false, ...marcas });
     const sesion = oid();
@@ -177,6 +177,8 @@ describe('migración Mongo → Postgres (fase 4)', () => {
       asiento(5, { lines: [{ accountCode: '1105', accountName: 'Caja', debit: 400, credit: 0 }, { accountCode: '4135', accountName: 'Ventas', debit: 0, credit: 400 }], totalDebit: 400, totalCredit: 400 }),
     ] as never);
     await b.collection('counters').insertOne({ _id: 'ledger:asiento' as never, seq: 10 }); // contador por delante del mayor (5)
+    await b.collection('counters').insertOne({ _id: 'nc:vieja' as never, seq: 2 }); // clave que nadie copia
+    await b.collection('cosa_vieja').insertOne({ x: 1 }); // colección que nadie copia
   }, 180_000);
 
   afterAll(async () => {
@@ -207,6 +209,11 @@ describe('migración Mongo → Postgres (fase 4)', () => {
       expect.arrayContaining([ASIENTO_DESCUADRADO.toHexString(), USUARIO_BLANCO.toHexString()]),
     );
     expect(formatearInforme(de(informes, B))).toContain('DIFERENCIA');
+    expect(de(informes, A).sinCopiador).toEqual([]);
+    expect(de(informes, B).sinCopiador).toEqual([
+      { coleccion: 'cosa_vieja', documentos: 1 },
+      { coleccion: 'counters', documentos: 1 },
+    ]);
   });
 
   describe('aplicando', () => {
@@ -271,7 +278,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
       const despues = await Promise.all(['users', 'ledger_journal_entries', 'ledger_journal_lines', 'stock_lots', 'businesses', 'ledger_counters'].map(contar));
       expect(despues).toEqual(antes);
       // (los contadores se «actualizan» al repetir: sube al mayor, no duplica)
-      expect(de(otra, A).copias.filter((c) => c.nombre !== 'ledger_counters').every((c) => c.insertados === 0 && c.problemas.length === 0)).toBe(true);
+      expect(de(otra, A).copias.filter((c) => c.coleccion !== 'counters').every((c) => c.insertados === 0 && c.problemas.length === 0)).toBe(true);
       expect(de(otra, A).copias.find((c) => c.nombre === 'users')?.yaEstaban).toBe(2);
       expect(de(otra, A).verificaciones.every((v) => v.ok)).toBe(true);
     });
@@ -346,7 +353,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
       const siguiente = (e: string) => en(e, () => (repo as unknown as { siguienteNumero(): Promise<string> }).siguienteNumero());
       // A: contador 2, mayor AS-3 → greatest = 3 → el siguiente es el 4 (no el 3, no el 5).
       const sembradoA = await base.db.select().from(ledgerCounters).where(eq(ledgerCounters.businessId, A));
-      expect(sembradoA.map((c) => [c.clave, c.seq])).toEqual([['ledger:asiento', 3]]); // sale:… no se copia aquí
+      expect(sembradoA.map((c) => [c.clave, c.seq])).toEqual([['ledger:asiento', 3]]); // sale:… va a sales_counters
       expect(await siguiente(A)).toBe('AS-000004');
       // B: contador 10 > mayor 4 copiado → el siguiente es el 11.
       expect((await base.db.select().from(ledgerCounters).where(eq(ledgerCounters.businessId, B)))[0]!.seq).toBe(10);

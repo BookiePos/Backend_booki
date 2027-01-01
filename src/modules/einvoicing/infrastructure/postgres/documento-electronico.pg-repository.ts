@@ -71,8 +71,8 @@ function quitarIndefinidos(o: Record<string, unknown>): Record<string, unknown> 
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 }
 
-/** Documento nuevo → valores de la fila: solo columnas conocidas, con el `trim`/`uppercase` del prefijo. */
-function valoresNuevos(datos: NuevoDocumentoElectronico, empresa: string): typeof D.$inferInsert {
+/** Documento nuevo → valores de la fila: solo columnas conocidas, con el `trim`/`uppercase` del prefijo. También lo usa la copia Mongo → Postgres (`datos/migracion-pg`). */
+export function valoresNuevos(datos: NuevoDocumentoElectronico, empresa: string): typeof D.$inferInsert {
   const columnas = COLUMNAS as Record<string, { columnType: string }>;
   const v: Record<string, unknown> = {};
   for (const [k, valor] of Object.entries(datos)) {

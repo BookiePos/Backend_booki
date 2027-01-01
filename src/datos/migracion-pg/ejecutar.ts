@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { copiarColeccion, motivoDe, TAMANO_LOTE } from './escritor';
+import { buscarSinCopiador } from './sin-copiador';
 import { verificar } from './verificacion';
 import type { BaseMongo, BdPg, Copiador, FuenteMongo, InformeAlcance, TxCopia } from './tipos';
 
@@ -7,6 +8,8 @@ export interface OpcionesCopia {
   /** Sin `aplicar` todo corre dentro de una transacción que se deshace al final (informe en seco). */
   aplicar: boolean;
   copiadores: Copiador[];
+  /** Registro completo: con él se reporta lo que hay en Mongo y ningún copiador lee (también con `--solo`). */
+  registro?: Copiador[];
   /** Documentos por lote (500 por defecto). */
   lote?: number;
 }
@@ -69,20 +72,21 @@ async function copiarYVerificar(
   base: BaseMongo,
   businessId: string | null,
   copiadores: Copiador[],
-  lote: number,
+  o: OpcionesCopia,
 ) {
   const copias = [];
-  for (const cop of copiadores) copias.push(await copiarColeccion(tx, fuente, base, cop, { businessId }, lote));
+  for (const cop of copiadores) copias.push(await copiarColeccion(tx, fuente, base, cop, { businessId }, o.lote ?? TAMANO_LOTE));
   const verificaciones = [];
   for (const cop of copiadores) verificaciones.push(...(await verificar(cop, { fuente, base, tx, businessId })));
-  return { copias, verificaciones };
+  const sinCopiador = o.registro ? await buscarSinCopiador(fuente, base, o.registro) : [];
+  return { copias, verificaciones, sinCopiador };
 }
 
 /** Copia el plano de control (una sola transacción). */
 export function copiarControl(bd: BdPg, fuente: FuenteMongo, o: OpcionesCopia): Promise<InformeAlcance> {
   const lista = o.copiadores.filter((c) => c.alcance === 'control');
   return enAlcance(bd, 'control', null, o.aplicar, (tx) =>
-    copiarYVerificar(tx, fuente, { tipo: 'control' }, null, lista, o.lote ?? TAMANO_LOTE),
+    copiarYVerificar(tx, fuente, { tipo: 'control' }, null, lista, o),
   );
 }
 
@@ -95,7 +99,7 @@ export function copiarEmpresa(
 ): Promise<InformeAlcance> {
   const lista = o.copiadores.filter((c) => c.alcance === 'empresa');
   return enAlcance(bd, empresa.id, empresa.id, o.aplicar, (tx) =>
-    copiarYVerificar(tx, fuente, { tipo: 'empresa', dbName: empresa.dbName }, empresa.id, lista, o.lote ?? TAMANO_LOTE),
+    copiarYVerificar(tx, fuente, { tipo: 'empresa', dbName: empresa.dbName }, empresa.id, lista, o),
   );
 }
 

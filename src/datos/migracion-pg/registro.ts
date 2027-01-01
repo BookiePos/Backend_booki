@@ -1,12 +1,20 @@
 import { copiadoresAuth } from './copiadores/auth';
+import { copiadoresBilling } from './copiadores/billing';
 import { copiadoresCaja } from './copiadores/caja';
 import { copiadoresCatalogo } from './copiadores/catalogo';
 import { copiadoresCompras } from './copiadores/compras';
 import { copiadoresControl } from './copiadores/control';
 import { copiadoresFinanzas } from './copiadores/finanzas';
+import { copiadoresContadoresResto } from './copiadores/contadores-resto';
+import { copiadoresEinvoicing } from './copiadores/einvoicing';
+import { copiadoresAsistencia, copiadoresEmpleados } from './copiadores/empleados';
 import { copiadoresInventario } from './copiadores/inventario';
+import { copiadoresInvoiceScan } from './copiadores/invoice-scan';
 import { copiadoresLibro } from './copiadores/libro';
+import { copiadoresNomina } from './copiadores/nomina';
 import { copiadoresParametros } from './copiadores/parametros';
+import { copiadoresProduccion } from './copiadores/produccion';
+import { copiadoresRestaurante } from './copiadores/restaurante';
 import { copiadoresSedes } from './copiadores/sedes';
 import { copiadoresVentas } from './copiadores/ventas';
 import type { Copiador } from './tipos';
@@ -24,11 +32,22 @@ export const COPIADORES: Copiador[] = [
   ...copiadoresLibro,
   ...copiadoresCaja,
   ...copiadoresInventario,
-  // Tanda 3 (comercial): las compras antes que el contador de ventas no importan; cada contador va tras su origen.
+  // Comercial: cada contador va después de los documentos que numera.
   ...copiadoresCatalogo,
   ...copiadoresFinanzas,
   ...copiadoresVentas,
   ...copiadoresCompras,
+  // Resto: producción, restaurante, personal, nómina, factura electrónica,
+  // billing e invoice-scan. Los contadores OP-n / CMD-n van después de sus órdenes.
+  ...copiadoresProduccion,
+  ...copiadoresRestaurante,
+  ...copiadoresEmpleados,
+  ...copiadoresAsistencia,
+  ...copiadoresNomina,
+  ...copiadoresEinvoicing,
+  ...copiadoresContadoresResto,
+  ...copiadoresInvoiceScan,
+  ...copiadoresBilling,
 ];
 
 /** Falla pronto si dos copiadores se llaman igual (`--solo` los elige por nombre). */

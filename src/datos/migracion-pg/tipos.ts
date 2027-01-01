@@ -107,6 +107,8 @@ export interface FuenteMongo {
   /** Documentos en orden de `_id`, por lotes. */
   lotes(base: BaseMongo, coleccion: string, tamano: number, filtro?: Documento): AsyncGenerator<Documento[]>;
   agregar(base: BaseMongo, coleccion: string, pipeline: Documento[]): Promise<Documento[]>;
+  /** Nombres de las colecciones que existen en la base (sin vistas ni `system.*`). */
+  colecciones(base: BaseMongo): Promise<string[]>;
 }
 
 /** Un documento que no se pudo copiar y por qué. */
@@ -135,12 +137,20 @@ export interface FilaVerificada {
   ok: boolean;
 }
 
+/** Documentos de Mongo que ningún copiador del registro lee. */
+export interface SinCopiador {
+  coleccion: string;
+  documentos: number;
+}
+
 export interface InformeAlcance {
   /** `control` o el id de la empresa. */
   alcance: string;
   aplicado: boolean;
   copias: ResultadoCopiador[];
   verificaciones: FilaVerificada[];
+  /** Colecciones (o claves de `counters`) con datos que nadie copia. */
+  sinCopiador?: SinCopiador[];
   /** Falla que abortó este alcance (la transacción se deshizo). */
   fallo?: string;
 }

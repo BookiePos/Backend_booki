@@ -62,7 +62,7 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
    `migracion-pg.integracion.ts` (documento real con ObjectId y cadenas mezcladas, ausentes y
    `Mixed`; comprueba la fila contra la que escribiría el repositorio).
 
-## Cubierto hoy (tandas 1 a 3)
+## Cubierto (todas las tablas)
 
 - **control:** `businesses`, `business_directory`, `password_resets`, `registros_pendientes`, `login_fallos`.
 - **core-auth:** `users`, `roles`, `invitations`, `refresh_tokens`.
@@ -77,12 +77,25 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
 - **catálogo, clientes, proveedores, descuentos, domicilios** (`copiadores/catalogo.ts`): productos vendibles (receta y empaque) y listas de precios con renglones, `customers`, `suppliers`, `discounts`, `delivery_zones` (el domicilio de cada venta va en `sales.delivery`).
 - **compras** (`copiadores/compras.ts`): órdenes de compra con renglones y recepciones, y el contador `purchase_order`.
 
-Los contadores de `sales_counters` se reparten por prefijo de clave entre copiadores (`filtroPg` limita sus conteos); producción, restaurante y factura electrónica deben tomar sus claves (`production_order`, `restaurant_order`, `fe:`, `nc:`, `nomina:`) con filtros disjuntos de los de ventas y compras.
+Los contadores de `sales_counters` se reparten por prefijo de clave entre copiadores (`filtroPg` limita sus conteos); los filtros de los distintos copiadores son disjuntos.
 
-## Pendiente
-
-producción, restaurante, empleados,
-asistencia, nómina, factura electrónica (también los folios de `counters`), billing e invoice-scan.
+- **producción:** `bom_recipes`, `production_orders`.
+- **restaurante:** `restaurant_tables`, `restaurant_orders` + `restaurant_order_items` (id = `_id` del ítem).
+- **empleados y asistencia:** `positions`, `employees`, `attendance_records`, `attendance_edit_requests`.
+- **nómina:** `payroll_settings`, `payroll_runs` + `payroll_run_slips`, `payroll_quincenas` +
+  `payroll_quincena_lineas`, `payroll_deductions`, `payroll_novedades`, `payroll_liquidaciones`,
+  `payroll_pagos_prestaciones`. Importes y `breakdown` tal cual; se verifican `totals.*` de la
+  corrida, devengado/deducciones/neto de colillas y líneas, `breakdown.total` de liquidaciones.
+- **factura electrónica:** `electronic_documents`, `payroll_e_documents` (fila = `valoresNuevos`
+  del repositorio; CUFE/CUNE, XML, números y totales tal cual; un prefijo que el repositorio
+  reescribiría se reporta), `einvoicing_habilitaciones`, `payroll_habilitaciones`.
+- **folios y contadores** (`counters` → `sales_counters`, filtrados también del lado Postgres con
+  `filtroPg`): `fe:*` tal cual; `nomina:<nit>:<prefijo>`, `production_order` (OP-n) y
+  `restaurant_order` (CMD-n) a `greatest(contador, mayor número copiado)`. Se verifica el
+  siguiente consecutivo por clave.
+- **billing** (control, sin `business_id` de tenancy; `empresa_id` es dato): `subscriptions`,
+  `billing_payments`, `billing_payment_methods`.
+- **invoice-scan:** `invoice_scans`, `supplier_item_aliases`.
 
 ## Datos reales que pueden no caber
 
@@ -94,4 +107,11 @@ asistencia, nómina, factura electrónica (también los folios de `counters`), b
 - Importes negativos donde hay `CHECK >= 0` (ventas, líneas, cuentas por cobrar y pagar, órdenes de compra…).
 - Dos ventas con el mismo `(sede, número)`, dos clientes o proveedores con el mismo `(tipo, documento)`, dos pedidos de plataforma completados iguales, dos órdenes de compra con el mismo número.
 - Abonos, renglones o recepciones con campos obligatorios ausentes (`userEmail`, `description`…): se rechaza el documento entero, con sus hijas.
-- `counters` con claves que ningún copiador reclama (otro prefijo) no se copian: revisa el conteo de `counters` en Mongo contra la suma de los grupos.
+- Colecciones o claves de `counters` que ningún copiador lee: salen en el informe como «datos que NINGÚN copiador lee» y la copia termina con código 1. Lo efímero que no se copia a propósito está en `COLECCIONES_IGNORADAS` (`sin-copiador.ts`).
+- Ítem de comanda con `qty` < 1, colilla o línea de quincena sin `employeeName`/`employeeId`.
+- Dos ajustes 103 vivos del mismo predecesor (`predecesor.cune`), dos 102 vigentes del mismo
+  (empleador, mes, trabajador), consecutivo DIAN repetido por (NIT, prefijo, número).
+- Prefijo de documento electrónico con espacios o minúsculas (el repositorio lo reescribiría).
+- Dos quincenas pagadas del mismo (mes, trabajador), dos liquidaciones aprobadas del mismo
+  empleado, dos pagos de prestación vivos del mismo tramo, dos `arrastre` vivos del mismo origen.
+- `einvoicing_habilitaciones` sin `clase` (legado) o dos sets del mismo (emisor, clase).

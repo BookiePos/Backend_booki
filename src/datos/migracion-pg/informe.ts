@@ -1,9 +1,13 @@
 import type { InformeAlcance } from './tipos';
 
-/** ¿Hay algo que revisar? Diferencia de cifras, documento que no cupo, o un alcance que falló. */
+/** ¿Hay algo que revisar? Diferencia de cifras, documento que no cupo, datos sin copiador, o un alcance que falló. */
 export function hayDiferencias(informes: InformeAlcance[]): boolean {
   return informes.some(
-    (i) => i.fallo !== undefined || i.verificaciones.some((v) => !v.ok) || i.copias.some((c) => c.problemas.length > 0),
+    (i) =>
+      i.fallo !== undefined ||
+      i.verificaciones.some((v) => !v.ok) ||
+      i.copias.some((c) => c.problemas.length > 0) ||
+      (i.sinCopiador?.length ?? 0) > 0,
   );
 }
 
@@ -29,6 +33,10 @@ export function formatearInforme(i: InformeAlcance): string {
   if (problemas.length > 0) {
     lineas.push('Documentos que NO se copiaron (no se tocaron ni se saltaron en silencio):');
     for (const p of problemas) lineas.push(`  - ${p.coleccion} ${p.id}: ${p.motivo}`);
+  }
+  if (i.sinCopiador?.length) {
+    lineas.push('Datos de Mongo que NINGÚN copiador lee:');
+    for (const s of i.sinCopiador) lineas.push(`  - ${s.coleccion}: ${s.documentos} documento(s)`);
   }
   return lineas.join('\n');
 }

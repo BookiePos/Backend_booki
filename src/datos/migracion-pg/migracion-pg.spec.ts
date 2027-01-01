@@ -1,3 +1,5 @@
+import { is } from 'drizzle-orm';
+import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import { mongo } from 'mongoose';
 import { ledgerJournalLines } from '../../modules/core-ledger/infrastructure/postgres/core-ledger.schema';
@@ -7,6 +9,10 @@ import { loginFallos } from '../../modules/control/infrastructure/postgres/contr
 import { COPIADORES, validarRegistro } from './registro';
 import { filaDirecta, idComoTexto, idDeterminista, normalizar } from './mapeo';
 import { leerOpcionesMigracion } from './opciones';
+import * as esquema from '../../shared/db/schema';
+import { formatearInforme, hayDiferencias } from './informe';
+import { buscarSinCopiador } from './sin-copiador';
+import type { FuenteMongo } from './tipos';
 
 const { ObjectId, Decimal128 } = mongo;
 const EMPRESA = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -77,10 +83,54 @@ describe('opciones de la línea de comandos', () => {
 });
 
 describe('registro', () => {
-  it('declara cada tabla de las tandas 1 y 2 y no repite nombres', () => {
+  const tablasCopiadas = new Set<PgTable>(COPIADORES.flatMap((c) => [c.tabla, ...(c.hijas ?? []).map((h) => h.tabla)]));
+
+  it('no repite nombres', () => {
     expect(() => validarRegistro()).not.toThrow();
     expect(() => validarRegistro([COPIADORES[0]!, COPIADORES[0]!])).toThrow(/repetido/);
-    const tablas = COPIADORES.flatMap((c) => [c.tabla, ...(c.hijas ?? []).map((h) => h.tabla)]);
-    expect(new Set(tablas).size).toBe(26);
+  });
+
+  it('toda tabla del esquema tiene copiador (menos la piloto de tenencia)', () => {
+    const faltan = (Object.values(esquema) as unknown[])
+      .filter((t): t is PgTable => is(t, PgTable))
+      .filter((t) => !tablasCopiadas.has(t))
+      .map((t) => getTableConfig(t).name);
+    expect(faltan).toEqual(['tenancy_probe']);
+  });
+});
+
+describe('datos que ningún copiador lee', () => {
+  const fuente = (docs: Record<string, number>, vistos: Array<[string, unknown]> = []): FuenteMongo =>
+    ({
+      colecciones: async () => Object.keys(docs),
+      contar: async (_b: unknown, c: string, filtro: unknown) => {
+        vistos.push([c, filtro]);
+        return docs[c]!;
+      },
+    }) as unknown as FuenteMongo;
+  const empresa = { tipo: 'empresa', dbName: 'biz_x' } as const;
+
+  it('reporta la colección desconocida y calla las copiadas, las vacías y las ignoradas', async () => {
+    const r = await buscarSinCopiador(fuente({ products: 9, cosa_vieja: 3, vacia: 0, throttle_ventanas: 5 }), empresa, COPIADORES);
+    expect(r).toEqual([{ coleccion: 'cosa_vieja', documentos: 3 }]);
+  });
+
+  it('en `counters` cuenta solo las claves fuera de todos los filtros', async () => {
+    const vistos: Array<[string, unknown]> = [];
+    expect(await buscarSinCopiador(fuente({ counters: 2 }, vistos), empresa, COPIADORES)).toEqual([{ coleccion: 'counters', documentos: 2 }]);
+    const filtros = COPIADORES.filter((c) => c.coleccion === 'counters').map((c) => c.filtro);
+    expect(filtros).toHaveLength(5);
+    expect(vistos).toEqual([['counters', { $nor: filtros }]]);
+  });
+
+  it('una colección de empresa no cuenta como cubierta en el control', async () => {
+    expect(await buscarSinCopiador(fuente({ products: 1 }), { tipo: 'control' }, COPIADORES)).toEqual([{ coleccion: 'products', documentos: 1 }]);
+  });
+
+  it('cuenta como diferencia y sale en el informe', () => {
+    const i = { alcance: 'x', aplicado: false, copias: [], verificaciones: [], sinCopiador: [{ coleccion: 'cosa_vieja', documentos: 3 }] };
+    expect(hayDiferencias([i])).toBe(true);
+    expect(hayDiferencias([{ ...i, sinCopiador: [] }])).toBe(false);
+    expect(formatearInforme(i)).toContain('cosa_vieja: 3 documento(s)');
   });
 });

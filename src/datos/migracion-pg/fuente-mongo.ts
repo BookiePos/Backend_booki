@@ -33,5 +33,9 @@ export function fuenteDesdeCliente(cliente: mongo.MongoClient, dbControl?: strin
       }
     },
     agregar: async (b, c, pipeline) => (await col(b, c).aggregate(pipeline as never).toArray()) as Documento[],
+    async colecciones(b) {
+      const lista = await baseDe(b).listCollections({ type: 'collection' }, { nameOnly: true }).toArray();
+      return lista.map((c) => c.name).filter((n) => !n.startsWith('system.')).sort();
+    },
   };
 }

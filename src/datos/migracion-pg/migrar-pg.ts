@@ -62,7 +62,7 @@ async function main(): Promise<void> {
       drizzle(clientePg),
       fuenteDesdeCliente(clienteMongo),
       opciones.alcances,
-      { aplicar: opciones.aplicar, copiadores, lote: opciones.lote ?? undefined },
+      { aplicar: opciones.aplicar, copiadores, registro: COPIADORES, lote: opciones.lote ?? undefined },
       (i) => console.log(formatearInforme(i)),
     );
     const mal = hayDiferencias(informes);
