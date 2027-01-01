@@ -177,7 +177,7 @@ describe('migración Mongo → Postgres (fase 4)', () => {
       asiento(5, { lines: [{ accountCode: '1105', accountName: 'Caja', debit: 400, credit: 0 }, { accountCode: '4135', accountName: 'Ventas', debit: 0, credit: 400 }], totalDebit: 400, totalCredit: 400 }),
     ] as never);
     await b.collection('counters').insertOne({ _id: 'ledger:asiento' as never, seq: 10 }); // contador por delante del mayor (5)
-    await b.collection('counters').insertOne({ _id: 'nc:vieja' as never, seq: 2 }); // clave que nadie copia
+    await b.collection('counters').insertOne({ _id: 'rara:vieja' as never, seq: 2 }); // clave que nadie copia
     await b.collection('cosa_vieja').insertOne({ x: 1 }); // colección que nadie copia
   }, 180_000);
 

@@ -1,5 +1,5 @@
 import type { SQL } from 'drizzle-orm';
-import type { PgDatabase, PgQueryResultHKT, PgTable, PgTransaction } from 'drizzle-orm/pg-core';
+import type { PgColumn, PgDatabase, PgQueryResultHKT, PgTable, PgTransaction } from 'drizzle-orm/pg-core';
 
 /**
  * Tipos de la copia Mongo → Postgres (fase 4 de la migración). Ver `README.md`.
@@ -86,6 +86,12 @@ export interface Copiador {
    * principal miran solo esas filas.
    */
   filtroPg?: SQL;
+  /**
+   * Columna que guarda el `_id` de Mongo, para contadores: `despues` crea el que falta en Mongo
+   * (empresa anterior al contador), así que el conteo mira solo las claves que Mongo tiene. El
+   * valor de las creadas lo comprueban las verificaciones del siguiente consecutivo.
+   */
+  clavePg?: PgColumn;
   /** Tabla destino principal. */
   tabla: PgTable;
   hijas?: HijaDeCopiador[];

@@ -124,6 +124,7 @@ export function contadorDeVentas(o: OpcionesContadorVentas): Copiador {
     filtro: { _id: { $regex: o.regex } },
     tabla: salesCounters,
     filtroPg: sql`${salesCounters.clave} ~ ${o.regex}`,
+    clavePg: salesCounters.clave,
     verificaciones: [contadoresNoBajan(`${o.nombre}: contadores por debajo de Mongo`, o.regex, salesCounters), ...(o.verificaciones ?? [])],
     mapear(doc, ctx) {
       const clave = idComoTexto(doc._id) ?? '';

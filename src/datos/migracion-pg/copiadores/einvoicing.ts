@@ -52,8 +52,9 @@ function mapearFiscal(
 
 // ─── Folios (`fe:*`, `nomina:*` de `counters`) → `sales_counters` ───────────────
 
-const FILTRO_FOLIOS: Documento = { _id: { $regex: '^(fe|nomina):' } };
-const FOLIOS_PG = sql`${salesCounters.clave} ~ '^(fe|nomina):'`;
+/** `nc:<sede>` es el contador antiguo de notas crédito: ya nadie lo lee, pero se copia para no perderlo. */
+const FILTRO_FOLIOS: Documento = { _id: { $regex: '^(fe|nc|nomina):' } };
+const FOLIOS_PG = sql`${salesCounters.clave} ~ '^(fe|nc|nomina):'`;
 
 /** Mayor número de nómina electrónica por `(nitNorm, prefijo)` en Mongo: clave del contador → mayor. */
 async function mayoresNominaMongo(c: ContextoVerificacion): Promise<Map<string, number>> {
@@ -131,6 +132,7 @@ export const copiadoresEinvoicing: Copiador[] = [
     coleccion: 'counters',
     filtro: FILTRO_FOLIOS,
     filtroPg: FOLIOS_PG,
+    clavePg: salesCounters.clave,
     tabla: salesCounters,
     mapear(doc, ctx) {
       const clave = idComoTexto(doc._id) ?? '';

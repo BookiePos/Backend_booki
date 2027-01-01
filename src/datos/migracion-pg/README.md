@@ -99,7 +99,7 @@ Los contadores de `sales_counters` se reparten por prefijo de clave entre copiad
   del repositorio; CUFE/CUNE, XML, números y totales tal cual; un prefijo que el repositorio
   reescribiría se reporta), `einvoicing_habilitaciones`, `payroll_habilitaciones`.
 - **folios y contadores** (`counters` → `sales_counters`, filtrados también del lado Postgres con
-  `filtroPg`): `fe:*` tal cual; `nomina:<nit>:<prefijo>`, `production_order` (OP-n) y
+  `filtroPg`): `fe:*` y `nc:*` (legado) tal cual; `nomina:<nit>:<prefijo>`, `production_order` (OP-n) y
   `restaurant_order` (CMD-n) a `greatest(contador, mayor número copiado)`. Se verifica el
   siguiente consecutivo por clave.
 - **billing** (control, sin `business_id` de tenancy; `empresa_id` es dato): `subscriptions`,

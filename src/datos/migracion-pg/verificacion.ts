@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
 import { columnasDe } from './mapeo';
 import type { ContextoVerificacion, Copiador, FilaVerificada, Verificacion } from './tipos';
@@ -77,7 +77,11 @@ export function verificacionesDe(cop: Copiador): Array<Verificacion & { tabla: s
   agregar(nombreTabla(cop.tabla), {
     nombre: 'conteo',
     mongo: (c) => c.fuente.contar(c.base, cop.coleccion, filtro),
-    pg: (c) => contarEnPg(cop.tabla, c, cop.filtroPg),
+    async pg(c) {
+      if (!cop.clavePg) return contarEnPg(cop.tabla, c, cop.filtroPg);
+      const claves = (await c.fuente.agregar(c.base, cop.coleccion, [{ $match: filtro }, { $project: { _id: 1 } }])).map((d) => String(d._id));
+      return claves.length === 0 ? 0 : contarEnPg(cop.tabla, c, and(cop.filtroPg, inArray(cop.clavePg, claves)));
+    },
   });
   for (const campo of cop.sumas ?? []) {
     agregar(nombreTabla(cop.tabla), {

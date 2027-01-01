@@ -157,6 +157,7 @@ export const copiadoresLibro: Copiador[] = [
     coleccion: 'counters',
     filtro: { _id: { $regex: '^ledger:' } },
     tabla: ledgerCounters,
+    clavePg: ledgerCounters.clave,
     verificaciones: [contadoresNoBajan],
     mapear(doc, ctx) {
       const clave = idComoTexto(doc._id) ?? '';

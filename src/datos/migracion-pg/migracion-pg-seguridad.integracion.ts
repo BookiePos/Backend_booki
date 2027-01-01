@@ -112,6 +112,21 @@ describe('copia Mongo → Postgres: cuándo confirma', () => {
     expect(i.aplicado).toBe(false);
   });
 
+  it('sin contador del libro en Mongo lo crea y cuadra; el contador antiguo nc: también se copia', async () => {
+    const renglon = (debit: number, credit: number) => ({ accountCode: '1105', accountName: 'Caja', debit, credit });
+    await db(A).collection('ledger_journal_entries').insertOne({
+      number: 'AS-000013', date: '2026-10-14', description: 'venta', sourceType: 'sale', sourceId: 'V1', createdByEmail: 'a@a.co',
+      lines: [renglon(100, 0), renglon(0, 100)], totalDebit: 100, totalCredit: 100, ...marcas,
+    });
+    await db(A).collection('counters').insertOne({ _id: `nc:${SEDE.toHexString()}` as never, seq: 1 });
+    const i = await correr(A, { copiadores: COPIADORES });
+    expect([i.fallo, i.copias.flatMap((c) => c.problemas), i.verificaciones.filter((v) => !v.ok), i.sinCopiador]).toEqual([undefined, [], [], []]);
+    expect(i.aplicado).toBe(true);
+    const seq = async (t: string) => (await base.pg.query(`select clave, seq::int from app.${t}`)).rows;
+    expect(await seq('ledger_counters')).toEqual([{ clave: 'ledger:asiento', seq: 13 }]);
+    expect(await seq('sales_counters')).toEqual([{ clave: `nc:${SEDE.toHexString()}`, seq: 1 }]);
+  });
+
   it('las empresas se leen de su servidor, no del de control', async () => {
     const usado: string[] = [];
     const falso = (nombre: string) =>

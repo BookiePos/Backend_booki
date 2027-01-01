@@ -53,6 +53,7 @@ export const copiadoresContadoresResto: Copiador[] = [
     coleccion: 'counters',
     filtro: FILTRO,
     filtroPg: FILTRO_PG,
+    clavePg: salesCounters.clave,
     tabla: salesCounters,
     mapear(doc, ctx) {
       const clave = idComoTexto(doc._id) ?? '';
