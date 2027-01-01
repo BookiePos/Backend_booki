@@ -118,7 +118,7 @@ describe('copia Mongo → Postgres: cuándo confirma', () => {
       ({ db: (d: string) => ({ collection: () => ({ countDocuments: async () => (usado.push(`${nombre}:${d}`), 0) }) }) }) as unknown as mongo.MongoClient;
     const f = fuenteDesdeCliente(falso('control'), 'ctl', falso('empresas'));
     await f.contar({ tipo: 'control' }, 'x');
-    await f.contar({ tipo: 'empresa', dbName: 'biz_1' }, 'x');
-    expect(usado).toEqual(['control:ctl', 'empresas:biz_1']);
+    await f.contar({ tipo: 'empresa', dbName: dbNameForBusiness(A) }, 'x');
+    expect(usado).toEqual(['control:ctl', `empresas:${dbNameForBusiness(A)}`]);
   });
 });
