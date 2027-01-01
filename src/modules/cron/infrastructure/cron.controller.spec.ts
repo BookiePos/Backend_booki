@@ -38,6 +38,7 @@ describe('CronController.diario', () => {
   const devoluciones = { barrer: vi.fn() };
   const notasColgadas = { barrer: vi.fn() };
   const contingencia = { barrer: vi.fn() };
+  const limpieza = { aplica: vi.fn(), barrer: vi.fn() };
   const conSecreto = (secreto?: string) =>
     new CronController(
       { get: () => secreto } as never,
@@ -48,6 +49,7 @@ describe('CronController.diario', () => {
       devoluciones as never,
       notasColgadas as never,
       contingencia as never,
+      limpieza as never,
     );
 
   beforeEach(() => {
@@ -58,6 +60,17 @@ describe('CronController.diario', () => {
     devoluciones.barrer.mockResolvedValue(ok);
     notasColgadas.barrer.mockResolvedValue(ok);
     contingencia.barrer.mockResolvedValue(ok);
+  });
+
+  it('limpia lo vencido solo con el motor Postgres', async () => {
+    limpieza.barrer.mockResolvedValue(ok);
+    limpieza.aplica.mockReturnValue(false);
+    const sin = await conSecreto('s3cr3t').diario('Bearer s3cr3t');
+    expect(limpieza.barrer).not.toHaveBeenCalled();
+    expect(sin.tareas).not.toHaveProperty('limpieza-vencidos');
+    limpieza.aplica.mockReturnValue(true);
+    const con = await conSecreto('s3cr3t').diario('Bearer s3cr3t');
+    expect(con.tareas['limpieza-vencidos']).toEqual(ok);
   });
 
   it('corre la alerta de contingencia (Fase 9); una alerta no pone el cron en rojo y un fallo sí', async () => {

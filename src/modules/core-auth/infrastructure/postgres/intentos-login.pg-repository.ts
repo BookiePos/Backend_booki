@@ -13,7 +13,7 @@ import type {
  * por UN `insert … on conflict do update` atómico: el bloqueo de fila que toma
  * Postgres en el conflicto serializa a dos instancias que abren la misma ventana.
  *
- * Sin TTL: las filas vencidas las borra `/cron/diario` (pendiente de agregar);
+ * Sin TTL: las filas vencidas las borra `/cron/diario` (`LimpiezaVencidosBarrido`);
  * mientras tanto no estorban, porque lectura y escritura comparan `hasta`.
  */
 @Injectable()

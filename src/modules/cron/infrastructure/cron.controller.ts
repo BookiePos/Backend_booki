@@ -16,6 +16,7 @@ import { ReconsultaDianService } from '../../einvoicing/application/reconsulta-d
 import { DevolucionesVaradasBarrido } from '../../sales/application/devoluciones-varadas.barrido';
 import { NotasColgadasBarrido } from '../../einvoicing/application/notas-colgadas.barrido';
 import { ContingenciaBarrido } from '../../einvoicing/application/contingencia.barrido';
+import { LimpiezaVencidosBarrido } from './postgres/limpieza-vencidos.barrido';
 import { secretoDeCronValido } from '../domain/cron-auth';
 import type { ResultadoBarrido } from '../../../shared/barridos/resultado-barrido';
 
@@ -52,6 +53,8 @@ export class CronController {
     private readonly notasColgadas?: NotasColgadasBarrido,
     /** Alerta de documentos y ventas de contingencia cerca del plazo legal (Fase 9). */
     private readonly contingencia?: ContingenciaBarrido,
+    /** Borra lo vencido que Mongo quitaba por TTL (solo con el motor Postgres). */
+    private readonly limpieza?: LimpiezaVencidosBarrido,
   ) {}
 
   @Public()
@@ -89,6 +92,11 @@ export class CronController {
     // Contingencia (Fase 9): lo que sigue abierto frente al plazo de 48 h.
     if (this.contingencia) {
       tareas['contingencia-fe'] = await this.contingencia.barrer({
+        hasta: inicio + PLAZO_BARRIDOS_MS,
+      });
+    }
+    if (this.limpieza?.aplica()) {
+      tareas['limpieza-vencidos'] = await this.limpieza.barrer({
         hasta: inicio + PLAZO_BARRIDOS_MS,
       });
     }
