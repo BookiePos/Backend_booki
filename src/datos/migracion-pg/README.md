@@ -73,11 +73,31 @@ código 1 si hay alguna `DIFERENCIA`, algún documento que no cupo o un alcance 
 - **caja:** `caja_sessions`, `caja_movements`.
 - **inventory:** `product_categories`, `products`, `stock_items`, `stock_lots`, `stock_movements`.
 
+## Cubierto en la tanda 3 («resto»)
+
+- **producción:** `bom_recipes`, `production_orders`.
+- **restaurante:** `restaurant_tables`, `restaurant_orders` + `restaurant_order_items` (id = `_id` del ítem).
+- **empleados y asistencia:** `positions`, `employees`, `attendance_records`, `attendance_edit_requests`.
+- **nómina:** `payroll_settings`, `payroll_runs` + `payroll_run_slips`, `payroll_quincenas` +
+  `payroll_quincena_lineas`, `payroll_deductions`, `payroll_novedades`, `payroll_liquidaciones`,
+  `payroll_pagos_prestaciones`. Importes y `breakdown` tal cual; se verifican `totals.*` de la
+  corrida, devengado/deducciones/neto de colillas y líneas, `breakdown.total` de liquidaciones.
+- **factura electrónica:** `electronic_documents`, `payroll_e_documents` (fila = `valoresNuevos`
+  del repositorio; CUFE/CUNE, XML, números y totales tal cual; un prefijo que el repositorio
+  reescribiría se reporta), `einvoicing_habilitaciones`, `payroll_habilitaciones`.
+- **folios y contadores** (`counters` → `sales_counters`, filtrados también del lado Postgres con
+  `filtroPg`): `fe:*` tal cual; `nomina:<nit>:<prefijo>`, `production_order` (OP-n) y
+  `restaurant_order` (CMD-n) a `greatest(contador, mayor número copiado)`. Se verifica el
+  siguiente consecutivo por clave.
+- **billing** (control, sin `business_id` de tenancy; `empresa_id` es dato): `subscriptions`,
+  `billing_payments`, `billing_payment_methods`.
+- **invoice-scan:** `invoice_scans`, `supplier_item_aliases`.
+
 ## Pendiente
 
-finance, sales (incluye los contadores `sale:*` de `counters` y `sales_counters`), catálogo,
-clientes, proveedores, descuentos, domicilios, compras, producción, restaurante, empleados,
-asistencia, nómina, factura electrónica (también los folios de `counters`), billing e invoice-scan.
+finance, sales (incluye los contadores `sale:*`, `order:*`, `idem:*`… de `counters` y
+`sales_counters`), catálogo, clientes, proveedores, descuentos, domicilios y compras
+(`purchase_order` de `counters`): los hace la otra mitad de la tanda 3.
 
 ## Datos reales que pueden no caber
 
@@ -86,3 +106,10 @@ asistencia, nómina, factura electrónica (también los folios de `counters`), b
 - Textos obligatorios en blanco (`''`) donde la tabla exige `noVacio`.
 - Más de un `registros_pendientes` de tipo `aviso` por correo (Postgres exige uno).
 - Campos obligatorios ausentes o `null` en columnas `notNull`, valores de otro tipo (fecha como número, etc.).
+- Ítem de comanda con `qty` < 1, colilla o línea de quincena sin `employeeName`/`employeeId`.
+- Dos ajustes 103 vivos del mismo predecesor (`predecesor.cune`), dos 102 vigentes del mismo
+  (empleador, mes, trabajador), consecutivo DIAN repetido por (NIT, prefijo, número).
+- Prefijo de documento electrónico con espacios o minúsculas (el repositorio lo reescribiría).
+- Dos quincenas pagadas del mismo (mes, trabajador), dos liquidaciones aprobadas del mismo
+  empleado, dos pagos de prestación vivos del mismo tramo, dos `arrastre` vivos del mismo origen.
+- `einvoicing_habilitaciones` sin `clase` (legado) o dos sets del mismo (emisor, clase).

@@ -49,8 +49,8 @@ function subdoc(v: unknown, refs: readonly string[] = []): unknown {
   return out;
 }
 
-/** Documento nuevo → fila: solo columnas conocidas, con el `trim`/`uppercase` del prefijo. */
-function valoresNuevos(datos: Record<string, unknown>, empresa: string): typeof N.$inferInsert {
+/** Documento nuevo → fila: solo columnas conocidas, con el `trim`/`uppercase` del prefijo. También lo usa la copia Mongo → Postgres (`datos/migracion-pg`). */
+export function valoresNuevos(datos: Record<string, unknown>, empresa: string): typeof N.$inferInsert {
   const columnas = COLUMNAS as Record<string, { columnType: string }>;
   const v: Record<string, unknown> = {};
   for (const [k, valor] of Object.entries(datos)) {

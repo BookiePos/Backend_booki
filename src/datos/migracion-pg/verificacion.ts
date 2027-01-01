@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
 import { columnasDe } from './mapeo';
 import type { ContextoVerificacion, Copiador, FilaVerificada, Verificacion } from './tipos';
@@ -20,13 +20,13 @@ function dondeEmpresa(tabla: PgTable, c: ContextoVerificacion) {
   return col && c.businessId ? eq(col, c.businessId) : undefined;
 }
 
-export async function contarEnPg(tabla: PgTable, c: ContextoVerificacion): Promise<number> {
-  const [f] = await c.tx.select({ n: sql<string>`count(*)` }).from(tabla).where(dondeEmpresa(tabla, c));
+export async function contarEnPg(tabla: PgTable, c: ContextoVerificacion, extra?: SQL): Promise<number> {
+  const [f] = await c.tx.select({ n: sql<string>`count(*)` }).from(tabla).where(and(dondeEmpresa(tabla, c), extra));
   return Number(f?.n ?? 0);
 }
 
-export async function sumarEnPg(tabla: PgTable, col: PgColumn, c: ContextoVerificacion): Promise<number> {
-  const [f] = await c.tx.select({ s: sql<string>`coalesce(sum(${col}), 0)` }).from(tabla).where(dondeEmpresa(tabla, c));
+export async function sumarEnPg(tabla: PgTable, col: PgColumn, c: ContextoVerificacion, extra?: SQL): Promise<number> {
+  const [f] = await c.tx.select({ s: sql<string>`coalesce(sum(${col}), 0)` }).from(tabla).where(and(dondeEmpresa(tabla, c), extra));
   return Number(f?.s ?? 0);
 }
 
@@ -47,14 +47,14 @@ export function verificacionesDe(cop: Copiador): Array<Verificacion & { tabla: s
   agregar(nombreTabla(cop.tabla), {
     nombre: 'conteo',
     mongo: (c) => c.fuente.contar(c.base, cop.coleccion, filtro),
-    pg: (c) => contarEnPg(cop.tabla, c),
+    pg: (c) => contarEnPg(cop.tabla, c, cop.filtroPg),
   });
   for (const campo of cop.sumas ?? []) {
     agregar(nombreTabla(cop.tabla), {
       nombre: `suma ${campo}`,
       mongo: async (c) =>
         primero(await c.fuente.agregar(c.base, cop.coleccion, [{ $match: filtro }, { $group: { _id: null, s: { $sum: `$${campo}` } } }]), 's'),
-      pg: (c) => sumarEnPg(cop.tabla, columna(cop.tabla, campo), c),
+      pg: (c) => sumarEnPg(cop.tabla, columna(cop.tabla, campo), c, cop.filtroPg),
     });
   }
   for (const h of cop.hijas ?? []) {
